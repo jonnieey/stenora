@@ -1,0 +1,20 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Rust
+target/
+
+# Reference only — the original Footswitch3 implementation and distribution
+fs3.py
+FS3_NON_DEBIAN/
+
+# Local issue tracker
+.scratch/
+
+# Agent and skill scaffolding, not implementation
+.agents/
+AGENTS.md
+docs/agents/
+skills-lock.json

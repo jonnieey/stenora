@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "stenora"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Stenora — cross-platform transcription driver (rewrite of Footswitch3)"
+license = "GPL-3.0-or-later"
+keywords = ["transcription", "audio", "cli"]
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"

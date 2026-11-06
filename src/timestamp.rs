@@ -1,0 +1,355 @@
+//! Timestamp rendering.
+//!
+//! Ground rules from the reference implementation, pinned by
+//! `fixtures/timestamp-golden.json`:
+//!
+//! * Time is milliseconds. The precision used for tenths and below is a
+//!   property of the style (`Precision`), not of the clock.
+//! * Formatting reproduces the reference decision tree exactly, including the
+//!   subtleties: `hmformat` 4/5 (SubRip/WebVTT subtitles) always render
+//!   milliseconds and ignore `Precision`; `hmformat` 6 renders total seconds
+//!   with a style-dependent field width; the collapse-to-minutes rule keys off
+//!   `hours > 0`, not "100 minutes".
+//! * Python's `%#` alternate form is a zero-padded fixed-precision `f64` whose
+//!   decimal point is always present; the integer conversions accept integral
+//!   floats and truncate.
+//!
+//! The module is internal to the crate; the public CLI surface lands with
+//! later tickets. It exists now so the golden table can gate changes.
+
+/// A timestamp style, mirroring the legacy `TimeStampStyles` columns.
+///
+/// Field names follow the legacy schema (`Stamp_*`) deliberately.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StampStyle {
+    pub prefix: String,
+    pub suffix: String,
+    pub delimiter: String,
+    pub weight: String,
+    pub slant: String,
+    pub underline: String,
+    pub font: String,
+    pub fontsize: i64,
+    pub textcolour: String,
+    pub bgcolour: String,
+    /// `Stamp_format` 0-3: 0 default (collapse to minutes), 1 full hh:mm:ss,
+    /// 2 hours digit unshortened, 3 collapse-to-minutes with unshortened hours.
+    pub format: u8,
+    /// `Stamp_hmformat` 0-6.
+    pub hmformat: u8,
+    /// `Precision` 0-3: decimals of a second when `hmformat > 1`.
+    pub precision: u8,
+}
+
+/// Everything the insertion path needs from the reference's
+/// `macro_calc_Timestamp` return tuple.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stamp {
+    pub timestamp: String,
+    pub weight: String,
+    pub slant: String,
+    pub underline: String,
+    pub font: String,
+    pub fontsize: i64,
+    pub textcolour: String,
+    pub bgcolour: String,
+    pub stamp_string: String,
+}
+
+/// Round half to even at `precision` decimals, like Python's `round(x, n)`.
+fn py_round(x: f64, precision: u8) -> f64 {
+    let rounded = format!("{:.prec$}", x, prec = precision as usize);
+    rounded.parse().unwrap_or(x)
+}
+
+/// Python's `divmod` for non-negative floats (floor semantics).
+fn divmod(x: f64, y: f64) -> (f64, f64) {
+    let q = (x / y).floor();
+    (q, x - q * y)
+}
+
+/// Integral float to integer. The reference never sees negative positions on
+/// the macro path; truncation matches Python's `int()` there.
+fn whole(x: f64) -> i64 {
+    x as i64
+}
+
+/// `%#0width.prec f`: alternate form (decimal point always present),
+/// zero padding to `width`, correctly rounded half to even — as Python does it.
+/// Values wider than `width` are not truncated, matching Python.
+fn format_fixed(x: f64, width: usize, precision: u8) -> String {
+    format!(
+        "{:0width$.prec$}",
+        x,
+        width = width,
+        prec = precision as usize
+    )
+}
+
+/// Format (position, style) the way the reference does.
+///
+/// `position_ms` is milliseconds, as passed on the macro path
+/// (`ctime` / 1000 in the reference). Negative positions are not supported
+/// (the reference never sees them on this path).
+pub fn format_timestamp(position_ms: f64, style: &StampStyle) -> Stamp {
+    let hm = style.hmformat;
+    let fmt = style.format;
+    let precision = style.precision;
+    let inc_tenths = hm > 1;
+    let subtitle_format = hm == 4 || hm == 5;
+
+    let sec = if !inc_tenths {
+        (position_ms / 1000.0).trunc()
+    } else if subtitle_format {
+        py_round(position_ms / 1000.0, 3)
+    } else {
+        py_round(position_ms / 1000.0, precision)
+    };
+
+    let (m0, s) = divmod(sec, 60.0);
+    let (h, m) = divmod(m0, 60.0);
+
+    // The reference computes sec_format here, forces "%#06.3f" for subtitles,
+    // and overrides it entirely inside the hmformat == 6 branch.
+    // !inc_tenths: "%02d" (integer seconds, no fraction, precision ignored).
+    // inc_tenths at precision 0: "%#02d" (alternate form adds no digits).
+    // Both collapse to (width 2, 0 decimals).
+    let (width, prec) = if subtitle_format {
+        (6, 3)
+    } else if !inc_tenths || precision == 0 {
+        (2, 0)
+    } else if precision == 1 {
+        (4, 1) // "%#04.1f"
+    } else if precision == 2 {
+        (5, 2) // "%#05.2f"
+    } else {
+        (6, 3) // "%#06.3f"
+    };
+    let sec_str = |value: f64| {
+        if precision == 0 && prec == 0 {
+            format!("{:02}", whole(value))
+        } else {
+            format_fixed(value, width, prec)
+        }
+    };
+
+    let hours_minutes_seconds = hm == 0 || hm == 2 || hm > 3;
+    let mut time_stamp = String::new();
+
+    if hours_minutes_seconds {
+        time_stamp = match fmt {
+            0 => {
+                if h > 0.0 {
+                    format!(
+                        "{p}{h:02}{d}{m:02}{d}{s}{sf}",
+                        p = style.prefix,
+                        h = whole(h),
+                        d = style.delimiter,
+                        m = whole(m),
+                        s = sec_str(s),
+                        sf = style.suffix,
+                    )
+                } else {
+                    format!(
+                        "{p}{m:02}{d}{s}{sf}",
+                        p = style.prefix,
+                        m = whole(m),
+                        d = style.delimiter,
+                        s = sec_str(s),
+                        sf = style.suffix,
+                    )
+                }
+            }
+            1 => format!(
+                "{p}{h:02}{d}{m:02}{d}{s}{sf}",
+                p = style.prefix,
+                h = whole(h),
+                d = style.delimiter,
+                m = whole(m),
+                s = sec_str(s),
+                sf = style.suffix,
+            ),
+            2 => format!(
+                "{p}{h}{d}{m:02}{d}{s}{sf}",
+                p = style.prefix,
+                h = whole(h),
+                d = style.delimiter,
+                m = whole(m),
+                s = sec_str(s),
+                sf = style.suffix,
+            ),
+            _ => {
+                if h > 0.0 {
+                    format!(
+                        "{p}{h}{d}{m:02}{d}{s}{sf}",
+                        p = style.prefix,
+                        h = whole(h),
+                        d = style.delimiter,
+                        m = whole(m),
+                        s = sec_str(s),
+                        sf = style.suffix,
+                    )
+                } else {
+                    format!(
+                        "{p}{m}{d}{s}{sf}",
+                        p = style.prefix,
+                        m = whole(m),
+                        d = style.delimiter,
+                        s = sec_str(s),
+                        sf = style.suffix,
+                    )
+                }
+            }
+        };
+    }
+
+    if hm == 1 || hm == 3 {
+        let mm = h * 60.0 + m;
+        time_stamp = match fmt {
+            0 => format!(
+                "{p}{mm:02}{d}{s}{sf}",
+                p = style.prefix,
+                mm = whole(mm),
+                d = style.delimiter,
+                s = sec_str(s),
+                sf = style.suffix,
+            ),
+            1 => format!(
+                "{p}{mm:03}{d}{s}{sf}",
+                p = style.prefix,
+                mm = whole(mm),
+                d = style.delimiter,
+                s = sec_str(s),
+                sf = style.suffix,
+            ),
+            _ => format!(
+                "{p}{mm}{d}{s}{sf}",
+                p = style.prefix,
+                mm = whole(mm),
+                d = style.delimiter,
+                s = sec_str(s),
+                sf = style.suffix,
+            ),
+        };
+    }
+
+    if hm == 6 {
+        // Seconds-only total; overrides the hours/minutes rendering above.
+        let (hwidth, hprec) = match precision {
+            0 => (2, 0), // "%#02d"
+            1 => (6, 1), // "%#06.1f"
+            2 => (7, 2), // "%#07.2f"
+            _ => (8, 3), // "%#08.3f"
+        };
+        let s = if hprec == 0 {
+            format!("{:02}", whole(sec))
+        } else {
+            format_fixed(sec, hwidth, hprec)
+        };
+        time_stamp = format!("{p}{s}{sf}", p = style.prefix, sf = style.suffix);
+    }
+
+    if subtitle_format && hm == 4 {
+        if let Some(idx) = time_stamp.rfind('.') {
+            time_stamp = format!("{},{}", &time_stamp[..idx], &time_stamp[idx + 1..]);
+        }
+    }
+
+    let stamp_string = if style.font.is_empty() {
+        format!(
+            "{ts}\n{weight}\n{slant}\n{underline}\nTextColour\n{fc}\nTextBgColour\n{bgc}\n",
+            ts = time_stamp,
+            weight = style.weight,
+            slant = style.slant,
+            underline = style.underline,
+            fc = style.textcolour,
+            bgc = style.bgcolour,
+        )
+    } else {
+        format!(
+            "{ts}\n{weight}\n{slant}\n{underline}\nFont\n{font}\nSize\n{size}\nTextColour\n{fc}\nTextBgColour\n{bgc}\n",
+            ts = time_stamp,
+            weight = style.weight,
+            slant = style.slant,
+            underline = style.underline,
+            font = style.font,
+            size = style.fontsize,
+            fc = style.textcolour,
+            bgc = style.bgcolour,
+        )
+    };
+
+    Stamp {
+        timestamp: time_stamp,
+        weight: style.weight.clone(),
+        slant: style.slant.clone(),
+        underline: style.underline.clone(),
+        font: style.font.clone(),
+        fontsize: style.fontsize,
+        textcolour: style.textcolour.clone(),
+        bgcolour: style.bgcolour.clone(),
+        stamp_string,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(hmformat: u8, format: u8, precision: u8) -> StampStyle {
+        StampStyle {
+            prefix: "(".into(),
+            suffix: ")".into(),
+            delimiter: ":".into(),
+            weight: "Normal".into(),
+            slant: "Normal".into(),
+            underline: "Normal".into(),
+            font: String::new(),
+            fontsize: 0,
+            textcolour: String::new(),
+            bgcolour: String::new(),
+            format,
+            hmformat,
+            precision,
+        }
+    }
+
+    #[test]
+    fn zero_position_minutes_collapse() {
+        assert_eq!(format_timestamp(0.0, &style(0, 0, 1)).timestamp, "(00:00)");
+        assert_eq!(format_timestamp(0.0, &style(1, 0, 1)).timestamp, "(00:00)");
+        assert_eq!(
+            format_timestamp(0.0, &style(2, 0, 1)).timestamp,
+            "(00:00.0)"
+        );
+        assert_eq!(
+            format_timestamp(0.0, &style(6, 0, 3)).timestamp,
+            "(0000.000)"
+        );
+    }
+
+    #[test]
+    fn exact_minute_boundary() {
+        // 2:00 exactly, hours>format rules apply at the boundary.
+        assert_eq!(
+            format_timestamp(120_000.0, &style(0, 0, 1)).timestamp,
+            "(02:00)"
+        );
+        assert_eq!(
+            format_timestamp(120_000.0, &style(0, 1, 1)).timestamp,
+            "(00:02:00)"
+        );
+    }
+
+    #[test]
+    fn subrip_uses_comma_webvtt_keeps_period() {
+        assert_eq!(
+            format_timestamp(1_234.0, &style(4, 0, 0)).timestamp,
+            "(00:01,234)"
+        );
+        assert_eq!(
+            format_timestamp(1_234.0, &style(5, 0, 0)).timestamp,
+            "(00:01.234)"
+        );
+    }
+}

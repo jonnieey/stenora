@@ -1,0 +1,40 @@
+This Stenora repository is licensed under the GNU General Public License,
+version 3 or (at your option) any later version, inherited from Footswitch3.
+GPL-3.0-or-later, file `LICENSE` in the repository root, applies to everything
+in this repository unless a file says otherwise.
+
+This repository contains no source code from Footswitch3. It retains the
+licence, the `copyright` notice below, and the compatibility anchors (TCP
+port 5005, the `footswitch3.oxt` extension filename) as a continuation of the
+same project in the same spirit.
+
+The copyright notice is:
+
+--------------------------------------------------------------
+This footswitch3 package was created by Anderson John Njahi <johnjahi55@gmail.com>
+
+Author:
+
+    Anderson John Njahi <johnjahi55@gmail.com>
+
+Copyright:
+
+    Copyright © 2026 Anderson John Njahi <johnjahi55@gmail.com>
+
+License:
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License with
+    the Debian GNU/Linux distribution in file /usr/share/common-licenses/GPL;
+    if not, write to the Free Software Foundation, Inc., 51 Franklin Street,
+    Fifth Floor, Boston, MA 02110-1301, USA
+--------------------------------------------------------------
