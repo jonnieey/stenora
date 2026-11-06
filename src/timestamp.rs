@@ -14,8 +14,8 @@
 //!   decimal point is always present; the integer conversions accept integral
 //!   floats and truncate.
 //!
-//! The module is internal to the crate; the public CLI surface lands with
-//! later tickets. It exists now so the golden table can gate changes.
+//! Not a stable API yet; hidden from docs until the timestamp ticket exposes
+//! it.
 
 /// A timestamp style, mirroring the legacy `TimeStampStyles` columns.
 ///
@@ -126,6 +126,9 @@ pub fn format_timestamp(position_ms: f64, style: &StampStyle) -> Stamp {
         (6, 3) // "%#06.3f"
     };
     let sec_str = |value: f64| {
+        // prec == 0 only ever sees whole values here: !inc_tenths paths were
+        // truncated above, and inc_tenths precision==0 was rounded with
+        // py_round(.., 0).
         if precision == 0 && prec == 0 {
             format!("{:02}", whole(value))
         } else {
@@ -136,19 +139,25 @@ pub fn format_timestamp(position_ms: f64, style: &StampStyle) -> Stamp {
     let hours_minutes_seconds = hm == 0 || hm == 2 || hm > 3;
     let mut time_stamp = String::new();
 
+    // Full "hh:mm:ss" rendering shared by the collapse-with-hours and the
+    // always-full cases (matches the reference's StampFormat 0/1 branches).
+    let full_hms = |h: f64, m: f64, s: f64| {
+        format!(
+            "{p}{h:02}{d}{m:02}{d}{s}{sf}",
+            p = style.prefix,
+            h = whole(h),
+            d = style.delimiter,
+            m = whole(m),
+            s = sec_str(s),
+            sf = style.suffix,
+        )
+    };
+
     if hours_minutes_seconds {
         time_stamp = match fmt {
             0 => {
                 if h > 0.0 {
-                    format!(
-                        "{p}{h:02}{d}{m:02}{d}{s}{sf}",
-                        p = style.prefix,
-                        h = whole(h),
-                        d = style.delimiter,
-                        m = whole(m),
-                        s = sec_str(s),
-                        sf = style.suffix,
-                    )
+                    full_hms(h, m, s)
                 } else {
                     format!(
                         "{p}{m:02}{d}{s}{sf}",
@@ -160,15 +169,7 @@ pub fn format_timestamp(position_ms: f64, style: &StampStyle) -> Stamp {
                     )
                 }
             }
-            1 => format!(
-                "{p}{h:02}{d}{m:02}{d}{s}{sf}",
-                p = style.prefix,
-                h = whole(h),
-                d = style.delimiter,
-                m = whole(m),
-                s = sec_str(s),
-                sf = style.suffix,
-            ),
+            1 => full_hms(h, m, s),
             2 => format!(
                 "{p}{h}{d}{m:02}{d}{s}{sf}",
                 p = style.prefix,

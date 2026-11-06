@@ -2,7 +2,7 @@
 //! generated from the reference Python implementation (see
 //! `docs/notes/timestamp-golden.md`).
 
-use stenora::timestamp::{format_timestamp, StampStyle};
+use super::timestamp::{format_timestamp, StampStyle};
 
 const GOLDEN: &str = include_str!("../fixtures/timestamp-golden.json");
 
@@ -24,10 +24,12 @@ fn formatter_matches_python_golden_table() {
     for hmformat in 0..=6u64 {
         for format in 0..=3u64 {
             for precision in 0..=3u64 {
-                assert!(
-                    seen.contains(&("default".to_string(), hmformat, format, precision)),
-                    "golden table is missing default style hmformat={hmformat} format={format} precision={precision}"
-                );
+                for style in ["default", "custom"] {
+                    assert!(
+                        seen.contains(&(style.to_string(), hmformat, format, precision)),
+                        "golden table is missing {style} style hmformat={hmformat} format={format} precision={precision}"
+                    );
+                }
             }
         }
     }

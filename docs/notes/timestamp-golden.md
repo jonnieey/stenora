@@ -54,7 +54,7 @@ formatting on insertion.
 
 ## How Rust consumes it
 
-`tests/golden_timestamps.rs` embeds the fixture with `include_str!`, asserts
+`src/golden_timestamps.rs` (a crate unit test) embeds the fixture with `include_str!`, asserts
 that every one of the 112 default combos appears, runs `format_timestamp` over
 every case, and fails with the list of mismatches. This is the gate for any
 change to `src/timestamp.rs`.
