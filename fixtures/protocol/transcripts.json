@@ -1,0 +1,2307 @@
+{
+ "meta": {
+  "description": "Replayable byte-level transcripts for the LibreOffice extension protocol on TCP 5005, derived by executing the 8.6.0 reference handler (OnTcpThreadEvent) with a mocked GStreamer/wx context. The 55 shipped macros in footswitch3.oxt are the clients; every request they emit and every handler branch they can reach is covered, plus no-media, position-zero, missing-style and unknown-request cases.",
+  "reference_sources": [
+   "Footswitch3 8.6.0 FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (sha256 831da70bed50b938cea69d734d95479b6a26bcb764cf7b49d387eb66f89619a2)",
+   "Footswitch3 8.6.0 FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt (sha256 9f829e66fecc065416f244dfa4b502d3ef09304bb4b72f609cb220672ee01e01)",
+   "Footswitch3 8.6.0 FS3_NON_DEBIAN/usr/share/footswitch3/speakers.txt (sha256 0ffb5dd6be8021cf81c9a36121e90863f2753215be2dd9b6e80d29104f344211; G_speakers source)",
+   "Footswitch3 8.1.0 fs3.py (sha256 5117a9ccbbfd06772f7b7a553c41b1e48360ee8da46b30e6ec809c7bc4b78557) - NOT the port target; handler deltas documented in docs/protocol.md §8"
+  ],
+  "extraction_method": "OnTcpThreadEvent and its callees (macro_calc_Timestamp, calc_Timestamp, GetMasterAudioId, OnMacroInvoice, OnMacroInvoiceUpdate, OnMacroClient, GetInvoiceNo, GetPedalList, database_UpdDocument, GetAudioFromDocumentName) were extracted with ast.get_source_segment and executed against a mock GStreamer/wx/cursor. The mock cursor answers with the synthetic fixtures/db/seed.sql rows. The harness reproduces all 2016 cases in fixtures/timestamp-golden.json byte-for-byte before any transcript was recorded (1792 default-style + 224 custom-style rows, 0 mismatches).",
+  "conventions": {
+   "request": "Exact bytes the client sends, decoded as UTF-8. \\n is a single LF; requests carry no CR.",
+   "response": "Exact bytes the server sends, or null when it closes the connection without sending anything.",
+   "closed": "True when the server closed the connection after the request.",
+   "error": "Python exception raised inside the reference handler, if any. The handler then never reaches its close() call.",
+   "response_bytes": "Byte length of response (0 when response is null).",
+   "preconditions": "State the reference observes: position_ns (nanoseconds, -1 = nothing loaded / stopped), running_length_s (SECONDS), stopped_length_ms (milliseconds), timecode_diff_ms, currentlyplaying, gplayer_uri, document (stored Fs3.Document), style_id_override, client_id, shortcuts_enabled, monitor_listener, shortcut_chars/shortcut, no_finished_jobs.",
+   "derived_from": "The macro(s) that emit the request (file:line inside footswitch3.oxt macros/) and the reference handler branch."
+  },
+  "case_count": 80
+ },
+ "cases": [
+  {
+   "name": "get_time-playing",
+   "request": "get_time\n",
+   "response": "(02:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n",
+   "response_bytes": 55,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeStamp.py:79",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsAnnotationTimeStamp.py:61",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStatistics.py:87",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTableAutoTimeStamp.py:84",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_time branch)"
+   ],
+   "notes": "Position 120000 ms; Timestamp style 0 as seeded in fixtures/db/seed.sql.",
+   "tags": [
+    "timestamp",
+    "media-playing"
+   ]
+  },
+  {
+   "name": "get_timeB-playing",
+   "request": "get_timeB\n",
+   "response": "(02:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n",
+   "response_bytes": 55,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [
+    [
+     "BookMark(02:00)",
+     ""
+    ]
+   ],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsBookmark.py:66",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_timeB branch)"
+   ],
+   "notes": "Bookmark variant; identical reply bytes to get_time, plus a desktop notification side effect.",
+   "tags": [
+    "timestamp",
+    "media-playing"
+   ]
+  },
+  {
+   "name": "get_timecode-playing",
+   "request": "get_timecode\n",
+   "response": "(01:00:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n",
+   "response_bytes": 58,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 3599500000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "timecode_diff_ms": 500
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeCode.py:76",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_timecode branch)"
+   ],
+   "notes": "3599.5 s + 500 ms timecode_diff = 3600.0 s (one hour exactly); OSD offset applied before formatting.",
+   "tags": [
+    "timestamp",
+    "media-playing",
+    "timecode"
+   ]
+  },
+  {
+   "name": "get_unclear-playing",
+   "request": "get_unclear\n",
+   "response": "[Unclear 02:00]\nNormal\nItalic\nNormal\nTextColour\n\nTextBgColour\n\n",
+   "response_bytes": 63,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsUnclear.py:78",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_unclear branch)"
+   ],
+   "notes": "Unclear style 0 ([Unclear ...], Italic slant) as seeded.",
+   "tags": [
+    "timestamp",
+    "media-playing"
+   ]
+  },
+  {
+   "name": "get_unclearends-playing",
+   "request": "get_unclearends\n",
+   "response": "[unclear 02:00]\nNormal\nItalic\nNormal\nTextColour\n\nTextBgColour\n\n",
+   "response_bytes": 63,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsunclearend.py:74",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_unclearends branch)"
+   ],
+   "notes": "Unclearends resolves its client style via the Unclear column; style 0 as seeded.",
+   "tags": [
+    "timestamp",
+    "media-playing"
+   ]
+  },
+  {
+   "name": "get_user1-missing-style",
+   "request": "get_user1\n",
+   "response": "(User1 02:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n",
+   "response_bytes": 61,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [
+    [
+     "TimeStamp",
+     "The requested Time Stamp is missing\nIssuing a default User1"
+    ]
+   ],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user1 branch)"
+   ],
+   "notes": "No User1 style row exists in the seed: the reference falls back to a generated default (prefix \"(User1 \") and raises a \"Time Stamp is missing\" notification.",
+   "tags": [
+    "timestamp",
+    "media-playing",
+    "missing-style"
+   ]
+  },
+  {
+   "name": "get_user2-missing-style",
+   "request": "get_user2\n",
+   "response": "(User2 02:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n",
+   "response_bytes": 61,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [
+    [
+     "TimeStamp",
+     "The requested Time Stamp is missing\nIssuing a default User2"
+    ]
+   ],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user2 branch)"
+   ],
+   "notes": "No User2 style row exists in the seed: the reference falls back to a generated default (prefix \"(User2 \") and raises a \"Time Stamp is missing\" notification.",
+   "tags": [
+    "timestamp",
+    "media-playing",
+    "missing-style"
+   ]
+  },
+  {
+   "name": "get_user3-missing-style",
+   "request": "get_user3\n",
+   "response": "(User3 02:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n",
+   "response_bytes": 61,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [
+    [
+     "TimeStamp",
+     "The requested Time Stamp is missing\nIssuing a default User3"
+    ]
+   ],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user3 branch)"
+   ],
+   "notes": "No User3 style row exists in the seed: the reference falls back to a generated default (prefix \"(User3 \") and raises a \"Time Stamp is missing\" notification.",
+   "tags": [
+    "timestamp",
+    "media-playing",
+    "missing-style"
+   ]
+  },
+  {
+   "name": "timestamp-select-0",
+   "request": "timestamp0\n",
+   "response": "Ok\n",
+   "response_bytes": 3,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnStyleid(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStamps.py:218",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (timestamp branch)"
+   ],
+   "notes": "Sets the timestamp style override to 0 (i.e. disabled) and applies it via OnStyleid.",
+   "tags": [
+    "timestamp"
+   ]
+  },
+  {
+   "name": "timestamp-select-3",
+   "request": "timestamp3\n",
+   "response": "Ok\n",
+   "response_bytes": 3,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnStyleid(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStamps.py:218",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (timestamp branch)"
+   ],
+   "notes": "Selects timestamp style id 3 (override) and applies it via OnStyleid.",
+   "tags": [
+    "timestamp"
+   ]
+  },
+  {
+   "name": "get_time-override-missing-style",
+   "request": "get_time\n",
+   "response": "(02:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n",
+   "response_bytes": 55,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "style_id_override": 9
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeStamp.py:79",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsAnnotationTimeStamp.py:61",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStatistics.py:87",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTableAutoTimeStamp.py:84",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) macro_calc_Timestamp (override lookup found no row -> client/style-0 resolution, NO notification)"
+   ],
+   "notes": "Precondition style_id_override=9, but no TimeStampStyles row for (Timestamp, 9): the override path finds nothing and falls back to the client/style-0 resolution silently — no \"Time Stamp is missing\" notification (contrast get_user1-missing-style, where the fallback DOES notify). Reply bytes are the style-0 bytes.",
+   "tags": [
+    "timestamp",
+    "missing-style"
+   ]
+  },
+  {
+   "name": "get_time-position-zero",
+   "request": "get_time\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 0,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeStamp.py:79",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsAnnotationTimeStamp.py:61",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStatistics.py:87",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTableAutoTimeStamp.py:84",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_time branch: ptime > 0 guard)"
+   ],
+   "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
+   "tags": [
+    "timestamp",
+    "position-zero"
+   ]
+  },
+  {
+   "name": "get_timeB-position-zero",
+   "request": "get_timeB\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 0,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsBookmark.py:66",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_timeB branch: ptime > 0 guard)"
+   ],
+   "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
+   "tags": [
+    "timestamp",
+    "position-zero"
+   ]
+  },
+  {
+   "name": "get_timecode-position-zero",
+   "request": "get_timecode\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 0,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeCode.py:76",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_timecode branch: ptime > 0 guard)"
+   ],
+   "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
+   "tags": [
+    "timestamp",
+    "position-zero"
+   ]
+  },
+  {
+   "name": "get_unclear-position-zero",
+   "request": "get_unclear\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 0,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsUnclear.py:78",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_unclear branch: ptime > 0 guard)"
+   ],
+   "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
+   "tags": [
+    "timestamp",
+    "position-zero"
+   ]
+  },
+  {
+   "name": "get_unclearends-position-zero",
+   "request": "get_unclearends\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 0,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsunclearend.py:74",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_unclearends branch: ptime > 0 guard)"
+   ],
+   "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
+   "tags": [
+    "timestamp",
+    "position-zero"
+   ]
+  },
+  {
+   "name": "get_user1-position-zero",
+   "request": "get_user1\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 0,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user1 branch: ptime > 0 guard)"
+   ],
+   "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
+   "tags": [
+    "timestamp",
+    "position-zero"
+   ]
+  },
+  {
+   "name": "get_user2-position-zero",
+   "request": "get_user2\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 0,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user2 branch: ptime > 0 guard)"
+   ],
+   "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
+   "tags": [
+    "timestamp",
+    "position-zero"
+   ]
+  },
+  {
+   "name": "get_user3-position-zero",
+   "request": "get_user3\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 0,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user3 branch: ptime > 0 guard)"
+   ],
+   "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
+   "tags": [
+    "timestamp",
+    "position-zero"
+   ]
+  },
+  {
+   "name": "get_time-no-media",
+   "request": "get_time\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": -1000000000,
+    "stopped_length_ms": 0
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeStamp.py:79",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsAnnotationTimeStamp.py:61",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStatistics.py:87",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTableAutoTimeStamp.py:84",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_time branch: ptime < 0 and stopped_length == 0)"
+   ],
+   "notes": "Nothing loaded and never stopped at a position: ptime stays negative, the ptime > 0 guard fails, no bytes are sent.",
+   "tags": [
+    "timestamp",
+    "no-media"
+   ]
+  },
+  {
+   "name": "get_timecode-no-media",
+   "request": "get_timecode\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": -1000000000,
+    "stopped_length_ms": 0
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeCode.py:76",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_timecode branch: ptime < 0 and stopped_length == 0)"
+   ],
+   "notes": "Nothing loaded and never stopped at a position: ptime stays negative, the ptime > 0 guard fails, no bytes are sent.",
+   "tags": [
+    "timestamp",
+    "no-media"
+   ]
+  },
+  {
+   "name": "get_time-stopped-with-length",
+   "request": "get_time\n",
+   "response": "(02:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n",
+   "response_bytes": 55,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": -1000000000,
+    "stopped_length_ms": 120000
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeStamp.py:79",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsAnnotationTimeStamp.py:61",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStatistics.py:87",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTableAutoTimeStamp.py:84",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (stopped_length fallback)"
+   ],
+   "notes": "Nothing loaded but a previous stopped position of 120000 ms is retained: the reply is produced from the stopped length.",
+   "tags": [
+    "timestamp",
+    "no-media",
+    "stopped"
+   ]
+  },
+  {
+   "name": "get_frameno-25fps-default",
+   "request": "get_frameno\n",
+   "response": "3000\n",
+   "response_bytes": 5,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFrameStamp.py:57",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_frameno branch)"
+   ],
+   "notes": "videoFps == 0 falls back to 25; 120 s x 25 = frame 3000. Always replies, even at position zero.",
+   "tags": [
+    "frameno"
+   ]
+  },
+  {
+   "name": "get_frameno-position-zero",
+   "request": "get_frameno\n",
+   "response": "0\n",
+   "response_bytes": 2,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 0,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFrameStamp.py:57",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_frameno branch)"
+   ],
+   "notes": "Position zero is a valid reading: replies frame 0.",
+   "tags": [
+    "frameno",
+    "position-zero"
+   ]
+  },
+  {
+   "name": "get_length-over-one-hour",
+   "request": "get_length\n",
+   "response": "01:02:03\n",
+   "response_bytes": 9,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "running_length_s": 3723
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_length branch)",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) calc_Timestamp"
+   ],
+   "notes": "No shipped macro emits get_length; the 8.6.0 handler answers with the file length. 3723 s -> 1 h 2 min 3 s.",
+   "tags": [
+    "length"
+   ]
+  },
+  {
+   "name": "get_length-under-one-hour",
+   "request": "get_length\n",
+   "response": "12:30\n",
+   "response_bytes": 6,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "running_length_s": 750
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) calc_Timestamp",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_length branch)"
+   ],
+   "notes": "calc_Timestamp collapses to MM:SS below one hour.",
+   "tags": [
+    "length"
+   ]
+  },
+  {
+   "name": "pause-playing",
+   "request": "pause\n",
+   "response": "pausing at 33:20:00\n",
+   "response_bytes": 20,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnPause(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPlayPause.py:41",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (pause branch)"
+   ],
+   "notes": "QUIRK: ptime is milliseconds but is passed to calc_Timestamp, which reinterprets it as seconds. 120000 ms therefore prints as 33:20:00, not 00:02:00. Bytewise this is what the reference emits; the shipped macros never read the reply.",
+   "tags": [
+    "transport",
+    "quirk"
+   ]
+  },
+  {
+   "name": "seek-in-range",
+   "request": "seek90\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnSeek(90000000000)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "timecode_diff_ms": 0
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToTimestamp.py:303",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFindTimestamp.py:268",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToVariant.py:159",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitorSearch.py:357",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (seek branch)"
+   ],
+   "notes": "seek takes whole SECONDS. OnSeek is invoked with 90 * 1e9 ns; nothing is replied.",
+   "tags": [
+    "seek"
+   ]
+  },
+  {
+   "name": "seek-with-timecode-diff",
+   "request": "seek90\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnSeek(88000000000)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "timecode_diff_ms": 1500
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToTimestamp.py:303",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFindTimestamp.py:268",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToVariant.py:159",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitorSearch.py:357",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (seek branch: sk_time - timecode_diff/1000)"
+   ],
+   "notes": "OSD files: 1500 ms diff -> seek lands at 88 s (int() truncation of 88.5).",
+   "tags": [
+    "seek",
+    "timecode"
+   ]
+  },
+  {
+   "name": "seek-beyond-length",
+   "request": "seek5000\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "timecode_diff_ms": 0
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToTimestamp.py:303",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFindTimestamp.py:268",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToVariant.py:159",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitorSearch.py:357",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (seek branch: sk_time >= running_length)"
+   ],
+   "notes": "Beyond the end (3723 s): no seek is issued and no reply is sent.",
+   "tags": [
+    "seek"
+   ]
+  },
+  {
+   "name": "seek-negative-with-timecode",
+   "request": "seek0\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnSeek(-1000000000)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "timecode_diff_ms": 1500
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToTimestamp.py:303",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFindTimestamp.py:268",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToVariant.py:159",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitorSearch.py:357",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (seek branch: no lower bound on sk_time)"
+   ],
+   "notes": "QUIRK: int(0 - 1.5) = -1, which passes the < running_length test, so OnSeek is called with -1e9 ns. The reference does not clamp negative seek times.",
+   "tags": [
+    "seek",
+    "quirk"
+   ]
+  },
+  {
+   "name": "filename-playing",
+   "request": "filename\n",
+   "response": "/home/example/audio/interview-001.mp3\n.odt\n",
+   "response_bytes": 43,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fssaveas.py:50",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fssaveother.py:51",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitorSearch.py:96",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (filename branch)",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) GetMasterAudioId"
+   ],
+   "notes": "Reply is the master audio id (encrypted-file swap applies when the played file is a decrypted temp file) and the autosave format: client Doc_format if set, else the AUTOSAVEFORMAT fallback (\".odt\").",
+   "tags": [
+    "filename"
+   ]
+  },
+  {
+   "name": "link-with-statistics",
+   "request": "link\nfile:///home/example/docs/Interview%20One%20-%20Example%20Client%20Ltd.odt\nWords 1234\nLO Editing time: 00:10:00\n",
+   "response": "Ok\n",
+   "response_bytes": 3,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [
+    [
+     "file:///home/example/docs/Interview One - Example Client Ltd.odt",
+     "file:///home/example/docs/Interview%20One%20-%20Example%20Client%20Ltd.odt\nWords 1234\nLO Editing time: 00:10:00\n"
+    ],
+    [
+     "Document Linked",
+     "Audio linked to file:///home/example/docs/Interview One - Example Client Ltd.odt"
+    ]
+   ],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsDocumentLink.py:55",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/bookmarkchecker.py:107",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (link branch)",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) database_UpdDocument"
+   ],
+   "notes": "Second line is the URL-encoded document name; it is urllib.parse.unquote()d before being stored. Stats lines are only echoed in a desktop notification and are not persisted.",
+   "tags": [
+    "link",
+    "document-name"
+   ]
+  },
+  {
+   "name": "link-unlink-sentinel",
+   "request": "link\nUnlink\n",
+   "response": "Ok\n",
+   "response_bytes": 3,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [
+    [
+     "Document UnLinked",
+     "Audio Unlinked"
+    ]
+   ],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "document": "Interview One - Example Client Ltd.odt"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsDocumentUnLink.py:36",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (link branch: Unlink sentinel)"
+   ],
+   "notes": "\"Unlink\" (after percent-decoding) clears the stored document name; the audio↔document pairing is forgotten.",
+   "tags": [
+    "link",
+    "document-name"
+   ]
+  },
+  {
+   "name": "link-without-document-line",
+   "request": "link\n",
+   "response": "Ok\n",
+   "response_bytes": 3,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [
+    [
+     "Document UnLinked",
+     "Audio Unlinked"
+    ]
+   ],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "document": ""
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsDocumentLink.py:55",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/bookmarkchecker.py:107",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (link branch: no lodata)"
+   ],
+   "notes": "No second line: the stored document name is left untouched, \"Ok\\n\" is still sent.",
+   "tags": [
+    "link",
+    "document-name"
+   ]
+  },
+  {
+   "name": "link-no-media",
+   "request": "link\nfile:///home/example/docs/Interview%20One%20-%20Example%20Client%20Ltd.odt\nWords 1234\nLO Editing time: 00:10:00\n",
+   "response": "Ok\n",
+   "response_bytes": 3,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [
+    [
+     "file:///home/example/docs/Interview One - Example Client Ltd.odt",
+     "file:///home/example/docs/Interview%20One%20-%20Example%20Client%20Ltd.odt\nWords 1234\nLO Editing time: 00:10:00\n"
+    ],
+    [
+     "Store filename refused",
+     "No media is loaded"
+    ]
+   ],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": -1000000000,
+    "gplayer_uri": null,
+    "currentlyplaying": ""
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsDocumentLink.py:55",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/bookmarkchecker.py:107",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) database_UpdDocument (no media loaded)"
+   ],
+   "notes": "Nothing loaded: database_UpdDocument refuses the update but the link reply is still \"Ok\\n\".",
+   "tags": [
+    "link",
+    "no-media"
+   ]
+  },
+  {
+   "name": "load-found-and-not-current",
+   "request": "load\nInterview%20One%20-%20Example%20Client%20Ltd.odt\n",
+   "response": "/home/example/audio/interview-001.mp3\nLoaded\n",
+   "response_bytes": 45,
+   "closed": true,
+   "error": null,
+   "player_calls": [
+    [
+     "uri",
+     "/home/example/audio/interview-001.mp3"
+    ]
+   ],
+   "method_calls": [
+    "OnStop(None)",
+    "OnPlay(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": -1000000000,
+    "currentlyplaying": "",
+    "gplayer_uri": null,
+    "document": ""
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsload.py:60",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (load branch)",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) GetAudioFromDocumentName"
+   ],
+   "notes": "Decoded name is matched with LIKE %<name>% against Fs3.Document (substring match); on a hit the media is stopped and loaded and the reply names the loaded file. (The fixture stores bare titles, so a bare request matches; a full file:// URL would not be a substring of the stored title.)",
+   "tags": [
+    "load"
+   ]
+  },
+  {
+   "name": "load-already-loaded",
+   "request": "load\nInterview%20One%20-%20Example%20Client%20Ltd.odt\n",
+   "response": "Linked audio is already loaded\n",
+   "response_bytes": 31,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsload.py:60",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (load branch)"
+   ],
+   "notes": "Linked audio found and already loaded: nothing is restarted; reply says so.",
+   "tags": [
+    "load"
+   ]
+  },
+  {
+   "name": "load-not-found",
+   "request": "load\nNo%20Such%20Document.odt\n",
+   "response": "Fs3 - No linked audio found for this Document\n",
+   "response_bytes": 46,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": -1000000000,
+    "currentlyplaying": "",
+    "gplayer_uri": null
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsload.py:60",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (load branch)"
+   ],
+   "notes": "No Fs3 row whose Document LIKE-matches the decoded name: nothing is loaded.",
+   "tags": [
+    "load"
+   ]
+  },
+  {
+   "name": "load-full-url-does-not-match-bare-title",
+   "request": "load\nfile:///home/example/docs/Interview%20One%20-%20Example%20Client%20Ltd.odt\n",
+   "response": "Fs3 - No linked audio found for this Document\n",
+   "response_bytes": 46,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": -1000000000,
+    "currentlyplaying": "",
+    "gplayer_uri": null
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsload.py:60",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (load branch)"
+   ],
+   "notes": "LIKE %<decoded name>% is a substring test: a full file:// URL is not a substring of the bare title stored in the fixture (real databases store the full URL, which is why the macro path works there). Recorded as-is from the seed data.",
+   "tags": [
+    "load"
+   ]
+  },
+  {
+   "name": "load-without-document-line",
+   "request": "load\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": false,
+   "error": "UnboundLocalError: cannot access local variable 'load_result' where it is not associated with a value",
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsload.py:60",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (load branch: load_result undefined)"
+   ],
+   "notes": "QUIRK: without a second line load_result is never assigned, the handler raises UnboundLocalError and connection is never closed by the handler. The shipped macros never do this.",
+   "tags": [
+    "load",
+    "quirk"
+   ]
+  },
+  {
+   "name": "speaker0-interviewer",
+   "request": "speaker0\n",
+   "response": "Interviewer\n(02:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\nExtend\n",
+   "response_bytes": 74,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSpeaker.py:71",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPhrases.py:240",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (speaker branch)"
+   ],
+   "notes": "Shipped speakers.txt row 0: Interviewer||True||1||True — timestamp wanted, style override 1 requested but missing, so the client/style-0 resolution applies; whole phrase styling appends \"Extend\".",
+   "tags": [
+    "speaker"
+   ]
+  },
+  {
+   "name": "speaker1-participant",
+   "request": "speaker1\n",
+   "response": "Participant 1\n(02:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n\n",
+   "response_bytes": 70,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSpeaker.py:71",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPhrases.py:240",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (speaker branch)"
+   ],
+   "notes": "Participant 1||True||0||False — timestamp with no override (timestamp_no = 0).",
+   "tags": [
+    "speaker"
+   ]
+  },
+  {
+   "name": "speaker5-no-timestamp",
+   "request": "speaker5\n",
+   "response": "Laughs\n\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n\n",
+   "response_bytes": 56,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSpeaker.py:71",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPhrases.py:240",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (speaker branch: remove timestamp)",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/speakers.txt (shipped; sha256 0ffb5dd6be8021cf81c9a36121e90863f2753215be2dd9b6e80d29104f344211) row index 5"
+   ],
+   "notes": "Laughs||False||0||False (shipped speakers.txt, row index 5) — timestamp suppressed (attribute lines remain); message_style False, so no \"Extend\" is appended.",
+   "tags": [
+    "speaker"
+   ]
+  },
+  {
+   "name": "speaker99-unknown",
+   "request": "speaker99\n",
+   "response": "Unknown Speaker\n",
+   "response_bytes": 16,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSpeaker.py:71",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (speaker branch: IndexError -> except)"
+   ],
+   "notes": "Index past the G_speakers list: the reference answers with \"Unknown Speaker\".",
+   "tags": [
+    "speaker",
+    "unknown"
+   ]
+  },
+  {
+   "name": "invoice-one-finished-job",
+   "request": "invoice\n",
+   "response": "panel-discussion.mp4\t01/02/24\t90\t@2\t1.80\n\t\t\tTotal\t1.80\nEND\t10000\tTable1\tF2\tInvoice_Number\n",
+   "response_bytes": 90,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [
+    [
+     "Ok to mark records as Invoiced",
+     "Mark as Invoiced",
+     134
+    ]
+   ],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsInvoiceLinesCalc.py:63",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsInvoiceLinesDoc.py:65",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (invoice branch)",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnMacroInvoice"
+   ],
+   "notes": "Client 1, Status=2 job panel-discussion.mp4: 5400 s -> 90 min (sec == 0, no round-up), Rate column 2. Invoices row as seeded (InvoiceNo 10000). Reply sent BEFORE the mark-as-invoiced confirmation dialog; mocked answer is NO, so no job rows are updated.",
+   "tags": [
+    "invoice"
+   ]
+  },
+  {
+   "name": "invoice-no-finished-jobs",
+   "request": "invoice\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [
+    [
+     "Your request for Invoice information failed!\nCheck the Client Id and if that Client has any jobs that are Finished",
+     "Error",
+     68
+    ]
+   ],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "no_finished_jobs": true
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsInvoiceLinesCalc.py:63",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsInvoiceLinesDoc.py:65",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnMacroInvoice (no Status=2 rows -> returns None)"
+   ],
+   "notes": "No finished jobs: OnMacroInvoice returns None, nothing is sent, an error dialog is shown; the connection is closed.",
+   "tags": [
+    "invoice"
+   ]
+  },
+  {
+   "name": "client-found",
+   "request": "client\n",
+   "response": "Example Client Ltd\n1 Example Street\nExampleville\nExample County\n\nEXAMPLE1\n+44 0000 000000\nbilling@example.com\n",
+   "response_bytes": 110,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsClientdataCalc.py:60",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsClientdataDoc.py:64",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (client branch)",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnMacroClient"
+   ],
+   "notes": "Client 1 from fixtures/db/seed.sql; every line including the empty address line 4.",
+   "tags": [
+    "client"
+   ]
+  },
+  {
+   "name": "client-not-found",
+   "request": "client\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [
+    [
+     "Your request for Client data failed!\nCheck the Client Id",
+     "Error",
+     68
+    ]
+   ],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "client_id": 999
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsClientdataCalc.py:60",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsClientdataDoc.py:64",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnMacroClient (fetchone -> None)"
+   ],
+   "notes": "Unknown client id: nothing is sent and an error dialog is shown.",
+   "tags": [
+    "client",
+    "unknown"
+   ]
+  },
+  {
+   "name": "invoicenumber-and-increment",
+   "request": "invoicenumber\n",
+   "response": "10000\n",
+   "response_bytes": 6,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsInvoiceNo.py:72",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (invoicenumber branch)",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) GetInvoiceNo"
+   ],
+   "notes": "Returns the CURRENT InvoiceNo and increments it (10000 -> 10001) as a side effect; the next invoicenumber reply would be \"10001\\n\".",
+   "tags": [
+    "invoice"
+   ]
+  },
+  {
+   "name": "get_pedals-default-config",
+   "request": "get_pedals\n",
+   "response": "Pedal event Id             No pedal defined\n\nPedal 1                    Jump Back\nPedal 2                    Play/Pause\nPedal 3                    Jump Forward\nPedal 4                    *Pedal De-activated*\n\nAlt  + Pedal 1             *Pedal De-activated*\nAlt  + Pedal 2             *Pedal De-activated*\nAlt  + Pedal 3             *Pedal De-activated*\n\nCtrl + Pedal 1             *Pedal De-activated*\nCtrl + Pedal 2             *Pedal De-activated*\nCtrl + Pedal 3             *Pedal De-activated*\n\nShft + Pedal 1             *Pedal De-activated*\nShft + Pedal 2             *Pedal De-activated*\nShft + Pedal 3             *Pedal De-activated*\n",
+   "response_bytes": 643,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPedals.py:70",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_pedals branch)",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) GetPedalList"
+   ],
+   "notes": "Shipped default: HID_FILE_ID unset -> /dev/input/eventx -> \"No pedal defined\"; pedal indices 0/1/2/9 and all modifiers at 9 (*Pedal De-activated*).",
+   "tags": [
+    "pedals"
+   ]
+  },
+  {
+   "name": "get_shortcuts-disabled",
+   "request": "get_shortcuts\n",
+   "response": "Shortcuts Disabled\nFalse\n",
+   "response_bytes": 25,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "shortcuts_enabled": 0
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcutList.py:67",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_shortcuts branch)"
+   ],
+   "notes": "Shortcuts disabled in config: two-line reply, \"Shortcuts Disabled\" and monitor state.",
+   "tags": [
+    "shortcuts"
+   ]
+  },
+  {
+   "name": "get_shortcuts-enabled-monitor-off",
+   "request": "get_shortcuts\n",
+   "response": "/example/fs3/shortcuts.txt\nFalse\n",
+   "response_bytes": 33,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "shortcuts_enabled": 1,
+    "monitor_listener": false
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcutList.py:67",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_shortcuts branch)"
+   ],
+   "notes": "Shortcuts enabled; monitor listener not running (res=False). shortcuts_file path reflects the configured conf_dir (/example/fs3 here).",
+   "tags": [
+    "shortcuts"
+   ]
+  },
+  {
+   "name": "get_shortcuts-enabled-monitor-on",
+   "request": "get_shortcuts\n",
+   "response": "/example/fs3/shortcuts.txt\nTrue\n",
+   "response_bytes": 32,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "shortcuts_enabled": 1,
+    "monitor_listener": "object (monitor listener running)"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcutList.py:67",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_shortcuts branch)"
+   ],
+   "notes": "Shortcuts enabled; monitor listener running (res=True).",
+   "tags": [
+    "shortcuts"
+   ]
+  },
+  {
+   "name": "get_Shortcut-after-expansion",
+   "request": "get_Shortcut\n",
+   "response": "q|Question\n",
+   "response_bytes": 11,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3",
+    "shortcut_chars": "q",
+    "shortcut": "Question"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcut.py:62",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_Shortcut branch)"
+   ],
+   "notes": "Reply is the last expanded abbreviation and its replacement, pipe-separated. (Precondition: a shortcut has fired; the reference keeps the values.)",
+   "tags": [
+    "shortcuts"
+   ]
+  },
+  {
+   "name": "get_Shortcut-before-any-expansion",
+   "request": "get_Shortcut\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": false,
+   "error": "AttributeError: 'MockSelf' object has no attribute 'shortcut_chars'",
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcut.py:62",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_Shortcut branch)"
+   ],
+   "notes": "QUIRK: shortcut_chars/shortcut are never initialised in __init__; before the first expansion the handler raises AttributeError and the connection is closed with no reply.",
+   "tags": [
+    "shortcuts",
+    "quirk"
+   ]
+  },
+  {
+   "name": "back-no-reply",
+   "request": "back\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnBack(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsJumpBack.py:41",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (back branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "forward-no-reply",
+   "request": "forward\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnForward(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsJumpForward.py:41",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (forward branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "faster-no-reply",
+   "request": "faster\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnFast(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFaster.py:37",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (faster branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "slower-no-reply",
+   "request": "slower\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnSlow(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSlower.py:34",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (slower branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "normal-no-reply",
+   "request": "normal\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnNorm(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsNormalSpeed.py:35",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (normal branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "voldown-no-reply",
+   "request": "voldown\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "MacroVolume(-20)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsVoldown.py:37",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (voldown branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "volup-no-reply",
+   "request": "volup\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "MacroVolume(20)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsVolup.py:36",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (volup branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "loop-no-reply",
+   "request": "loop\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "InstantLoop(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsLoop.py:36",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (loop branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "speed-no-reply",
+   "request": "speed\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "InstantSpeed(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSpeed.py:36",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (speed branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "zoom-no-reply",
+   "request": "zoom\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "Ontimezoom(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsZoom.py:36",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (zoom branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "mark-no-reply",
+   "request": "mark\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnMarkasFinished(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMarkFinished.py:36",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (mark branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "pedal1-no-reply",
+   "request": "pedal1\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPedal.py:33",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (pedal1 branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "pedal2-no-reply",
+   "request": "pedal2\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPedal.py:33",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (pedal2 branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "pedal3-no-reply",
+   "request": "pedal3\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPedal.py:33",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (pedal3 branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "pedal4-no-reply",
+   "request": "pedal4\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPedal.py:33",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (pedal4 branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "trackon-no-reply",
+   "request": "trackon\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTracker.py:89",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (trackon branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "trackoff-no-reply",
+   "request": "trackoff\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTracker.py:112",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (trackoff branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "monitor-no-reply",
+   "request": "monitor\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [
+    "OnMonitorInput(None)"
+   ],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitor.py:38",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (monitor branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "shortcuts-no-reply",
+   "request": "shortcuts\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [
+    [
+     "ShortCuts",
+     "Have been activated"
+    ]
+   ],
+   "message_boxes": [
+    [
+     "Shortcuts are On\nbut\nMonitored Logging is Off\nand\nNo shortcuts are loaded\nUse Data->Shortcuts to load your shortcuts",
+     "Shortcuts",
+     68
+    ]
+   ],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcutOn.py:39",
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (shortcuts branch: no sendall)"
+   ],
+   "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
+   "tags": [
+    "no-reply"
+   ]
+  },
+  {
+   "name": "unknown-request",
+   "request": "frobnicate\n",
+   "response": "Invalid request\n",
+   "response_bytes": 16,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (else branch)"
+   ],
+   "notes": "Everything unrecognised falls through to the else branch.",
+   "tags": [
+    "unknown-request"
+   ]
+  },
+  {
+   "name": "unknown-request-with-payload-line",
+   "request": "frobnicate\nfile:///example.odt\n",
+   "response": "Invalid request\n",
+   "response_bytes": 16,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (else branch; extra lines ignored)"
+   ],
+   "notes": "A second line does not turn an unknown command into a known one.",
+   "tags": [
+    "unknown-request"
+   ]
+  },
+  {
+   "name": "get_time-suffix-is-not-get_time",
+   "request": "get_timeEXTRA\n",
+   "response": "Invalid request\n",
+   "response_bytes": 16,
+   "closed": true,
+   "error": null,
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (else branch)"
+   ],
+   "notes": "Command matching is exact equality, not prefix matching.",
+   "tags": [
+    "unknown-request"
+   ]
+  },
+  {
+   "name": "empty-request",
+   "request": "",
+   "response": null,
+   "response_bytes": 0,
+   "closed": false,
+   "error": "ValueError: not enough values to unpack (expected at least 1, got 0)",
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (data.splitlines unpack)"
+   ],
+   "notes": "QUIRK: an empty request makes data.splitlines() an empty list, the unpack raises ValueError and the connection is closed with no reply and never closed by the handler.",
+   "tags": [
+    "unknown-request",
+    "quirk"
+   ]
+  },
+  {
+   "name": "timestamp-invalid-style-id",
+   "request": "timestampfoo\n",
+   "response": null,
+   "response_bytes": 0,
+   "closed": false,
+   "error": "ValueError: invalid literal for int() with base 10: 'foo'",
+   "player_calls": [],
+   "method_calls": [],
+   "notify": [],
+   "message_boxes": [],
+   "preconditions": {
+    "position_ns": 120000000000,
+    "currentlyplaying": "/home/example/audio/interview-001.mp3",
+    "running_length_s": 3723,
+    "gplayer_uri": "/home/example/audio/interview-001.mp3"
+   },
+   "derived_from": [
+    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (timestamp branch: int() before sendall)"
+   ],
+   "notes": "QUIRK: int(\"foo\") raises before sendall; no reply is sent and the handler never closes the connection. The shipped macros only send integer style ids.",
+   "tags": [
+    "timestamp",
+    "quirk"
+   ]
+  }
+ ]
+}
