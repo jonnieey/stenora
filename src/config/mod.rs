@@ -367,6 +367,20 @@ pub struct PedalConfig {
     pub key_2: String,
     pub key_3: String,
     pub key_4: String,
+    /// The reference's `CLASSIC`: the classic hold-to-play / hold-to-pause
+    /// mode for the play/pause pedal.
+    pub classic: PedalClassic,
+}
+
+/// The reference's `CLASSIC` setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PedalClassic {
+    /// Ordinary press-to-act behaviour.
+    Off,
+    /// Hold the play/pause pedal to play; release to pause.
+    HoldToPlay,
+    /// Hold the play/pause pedal to pause; release to resume.
+    HoldToPause,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -742,6 +756,14 @@ fn read_behaviour(
             key_2: reader.string("pedal.key_2"),
             key_3: reader.string("pedal.key_3"),
             key_4: reader.string("pedal.key_4"),
+            classic: match reader
+                .one_of("pedal.classic", &["off", "hold-to-play", "hold-to-pause"])
+                .as_str()
+            {
+                "hold-to-play" => PedalClassic::HoldToPlay,
+                "hold-to-pause" => PedalClassic::HoldToPause,
+                _ => PedalClassic::Off,
+            },
         },
         logging: LoggingConfig {
             debug_level: reader.integer("logging.debug_level", 0..=2),
@@ -1450,6 +1472,7 @@ mod tests {
         assert!(!behaviour.pedal.lock_device);
         assert_eq!(behaviour.pedal.key_1, "BTN_0");
         assert_eq!(behaviour.pedal.key_4, "BTN_3");
+        assert_eq!(behaviour.pedal.classic, PedalClassic::Off);
         assert_eq!(behaviour.logging.debug_level, 0);
         assert!(!behaviour.monitoring.enabled);
         assert_eq!(behaviour.monitoring.track_keys, ["None", "None", "None"]);

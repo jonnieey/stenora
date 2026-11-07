@@ -443,6 +443,14 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
         settings,
     );
 
+    let pedal = crate::pedal::start(&config.behaviour.pedal, &config.keybinds.pedal, &defaults);
+    for notice in &pedal.notices {
+        eprintln!("warning: {notice}");
+    }
+    if let Some(source) = pedal.source {
+        engine.attach_pedal(source, pedal.controller);
+    }
+
     match session::run(&mut engine, mode, file, defaults) {
         Ok(()) | Err(SessionError::OutputClosed) => Ok(()),
         Err(error) => Err(error.into()),

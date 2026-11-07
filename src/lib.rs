@@ -1,9 +1,10 @@
 //! Stenora — cross-platform transcription driver.
 //!
 //! The library contains the timestamp formatter and style resolution, the
-//! typed configuration, the playback action vocabulary, the I/O-free session
-//! engine, the mpv adapter, and the SQLite job/recent store. The TUI and
-//! protocol surfaces arrive with later tickets.
+//! typed configuration, the playback action vocabulary, the session engine
+//! (I/O-free: it reaches the player and pedal only through traits), the mpv
+//! adapter, the Linux pedal reader, and the SQLite job/recent store. The TUI
+//! and protocol surfaces arrive with later tickets.
 
 pub mod action;
 pub mod cli;
@@ -12,6 +13,7 @@ pub mod config;
 pub mod domain;
 pub mod duration;
 pub mod engine;
+pub mod pedal;
 pub mod player;
 pub mod session;
 pub mod store;

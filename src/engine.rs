@@ -5,6 +5,7 @@
 //! [`Clock`]. One entry point, [`Engine::handle`], accepts a [`Command`] and
 //! returns the resulting [`Event`]s.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -16,6 +17,7 @@ use crate::domain::{
     format_resume, round_two, Job, JobStatus, JobStore, NoopJobStore, RecentEntry, ResumeDisplay,
     StoreError,
 };
+use crate::pedal::{PedalAction, PedalController, PedalInput, PedalSource};
 use crate::player::{EndReason, Player, PlayerCommand, PlayerError};
 use crate::time::{Millis, Secs};
 
@@ -85,6 +87,8 @@ pub enum Event {
     Ended { reason: String },
     /// A non-fatal session error.
     Error { message: String },
+    /// A non-fatal notice, for example a missing or unreadable foot pedal.
+    Notice { message: String },
     /// The complete state, for an explicit status request.
     Status {
         #[serde(flatten)]
@@ -142,6 +146,13 @@ pub struct Engine<P: Player, S: JobStore = NoopJobStore, C: Clock = SystemClock>
     muted: bool,
     loop_start: Option<Millis>,
     loop_end: Option<Millis>,
+    pedal: Option<AttachedPedal>,
+    unbound_pedal_keys: HashSet<String>,
+}
+
+struct AttachedPedal {
+    source: Box<dyn PedalSource>,
+    controller: PedalController,
 }
 
 /// Statistics accumulated during the current playback window.
@@ -203,7 +214,18 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             muted: false,
             loop_start: None,
             loop_end: None,
+            pedal: None,
+            unbound_pedal_keys: HashSet::new(),
         }
+    }
+
+    /// Attach a pedal source and its binding policy.
+    ///
+    /// The engine polls the source on every [`Command::Poll`]; pedal events
+    /// become ordinary [`Action`]s through the one dispatcher. A session with
+    /// no pedal simply never calls this.
+    pub fn attach_pedal(&mut self, source: Box<dyn PedalSource>, controller: PedalController) {
+        self.pedal = Some(AttachedPedal { source, controller });
     }
 
     /// The single engine entry point.
@@ -211,7 +233,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         match command {
             Command::Open(path) => self.open(path),
             Command::Action(action) => self.dispatch(action),
-            Command::Poll => self.poll_player(),
+            Command::Poll => self.poll_all(),
             Command::Status => Ok(vec![Event::Status {
                 status: self.status(),
             }]),
@@ -642,6 +664,67 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         }
     }
 
+    fn poll_all(&mut self) -> Result<Vec<Event>, EngineError> {
+        let mut events = self.poll_pedal()?;
+        events.extend(self.poll_player()?);
+        Ok(events)
+    }
+
+    /// Drain pedal input and dispatch it through the ordinary action path.
+    ///
+    /// Each event is resolved against the current transport state, so a
+    /// press and release delivered in the same batch still see the result of
+    /// the press. Before a file is open, events are ignored, matching the
+    /// reference's `media_state == NULL` guard.
+    fn poll_pedal(&mut self) -> Result<Vec<Event>, EngineError> {
+        if self.pedal.is_none() {
+            return Ok(Vec::new());
+        }
+
+        let inputs = self
+            .pedal
+            .as_mut()
+            .map(|pedal| pedal.source.poll())
+            .unwrap_or_default();
+        let mut events = Vec::new();
+
+        for input in inputs {
+            match input {
+                PedalInput::Notice(message) => events.push(Event::Notice { message }),
+                PedalInput::Event(event) => {
+                    let Some(pedal) = self.pedal.as_ref() else {
+                        continue;
+                    };
+                    let resolution = pedal.controller.action_for(
+                        &event,
+                        self.state == PlaybackState::Playing,
+                        self.state == PlaybackState::Paused,
+                    );
+                    match resolution {
+                        PedalAction::Action(action) => {
+                            if self.media.is_some() {
+                                events.extend(self.dispatch(action)?);
+                            }
+                        }
+                        PedalAction::Ignored | PedalAction::Deactivated => {}
+                        PedalAction::Unbound => {
+                            if self.unbound_pedal_keys.insert(event.key.clone()) {
+                                events.push(Event::Notice {
+                                    message: format!(
+                                        "foot pedal key {} has no binding; add it to [pedal] in keybind.toml",
+                                        event.key
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(events)
+    }
+
     fn poll_player(&mut self) -> Result<Vec<Event>, EngineError> {
         let observations = self.player.poll()?;
         let mut events = Vec::new();
@@ -857,7 +940,9 @@ mod tests {
     use std::collections::HashMap;
     use std::rc::Rc;
 
+    use crate::action::ActionDefaults;
     use crate::clock::FakeClock;
+    use crate::pedal::{PedalBindings, PedalController, PedalInput, PedalSource, ScriptedPedal};
     use crate::player::{FakePlayer, PlayerEvent};
 
     #[derive(Default)]
@@ -1554,5 +1639,211 @@ mod tests {
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].filename, PathBuf::from("/media/c.flac"));
         assert_eq!(recent[1].filename, PathBuf::from("/media/b.flac"));
+    }
+
+    #[derive(Clone, Default)]
+    struct SharedPedal(Rc<RefCell<ScriptedPedal>>);
+
+    impl SharedPedal {
+        fn press(&self, key: &str) {
+            self.0
+                .borrow_mut()
+                .press(key, crate::pedal::Modifiers::NONE);
+        }
+
+        fn release(&self, key: &str) {
+            self.0
+                .borrow_mut()
+                .release(key, crate::pedal::Modifiers::NONE);
+        }
+
+        fn notice(&self, message: &str) {
+            self.0.borrow_mut().notice(message);
+        }
+    }
+
+    impl PedalSource for SharedPedal {
+        fn poll(&mut self) -> Vec<PedalInput> {
+            self.0.borrow_mut().poll()
+        }
+    }
+
+    fn pedal_bindings(entries: &[(&str, &str)]) -> PedalBindings {
+        let map: std::collections::BTreeMap<String, String> = entries
+            .iter()
+            .map(|(key, action)| (key.to_string(), action.to_string()))
+            .collect();
+        let defaults = ActionDefaults::new(4.0, 20);
+        let (bindings, issues) = PedalBindings::parse(&map, &defaults);
+        assert!(issues.is_empty(), "{issues:?}");
+        bindings
+    }
+
+    fn attach_pedal(
+        engine: &mut Engine<FakePlayer>,
+        entries: &[(&str, &str)],
+        classic: crate::config::PedalClassic,
+    ) -> SharedPedal {
+        let pedal = SharedPedal::default();
+        let (controller, notices) = PedalController::new(
+            pedal_bindings(entries),
+            classic,
+            ["BTN_0", "BTN_1", "BTN_2", "BTN_3"],
+        );
+        assert!(notices.is_empty(), "{notices:?}");
+        engine.attach_pedal(Box::new(pedal.clone()), controller);
+        pedal
+    }
+
+    #[test]
+    fn a_pedal_press_dispatches_its_configured_action() {
+        let mut engine = opened();
+        let pedal = attach_pedal(
+            &mut engine,
+            &[("BTN_1", "play-pause")],
+            crate::config::PedalClassic::Off,
+        );
+
+        pedal.press("BTN_1");
+        let events = engine.handle(Command::Poll).expect("poll");
+
+        assert_eq!(states(&events), vec![PlaybackState::Paused]);
+    }
+
+    #[test]
+    fn a_fourth_pedal_can_be_bound() {
+        let mut engine = opened();
+        let pedal = attach_pedal(
+            &mut engine,
+            &[("BTN_3", "mute")],
+            crate::config::PedalClassic::Off,
+        );
+
+        pedal.press("BTN_3");
+        let events = engine.handle(Command::Poll).expect("poll");
+
+        assert!(events.contains(&Event::Volume {
+            volume: 100,
+            muted: true
+        }));
+    }
+
+    #[test]
+    fn an_unbound_pedal_key_is_reported_and_does_not_stop_the_session() {
+        let mut engine = opened();
+        let pedal = attach_pedal(
+            &mut engine,
+            &[("BTN_0", "jump-back")],
+            crate::config::PedalClassic::Off,
+        );
+
+        pedal.press("BTN_9");
+        let events = engine.handle(Command::Poll).expect("poll");
+
+        assert!(
+            events.iter().any(
+                |event| matches!(event, Event::Notice { message } if message.contains("BTN_9"))
+            ),
+            "{events:?}"
+        );
+
+        // Repeated unknown keys must not repeat the notice.
+        pedal.press("BTN_9");
+        let events = engine.handle(Command::Poll).expect("poll");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Notice { .. })),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_deactivated_modifier_alternate_is_silent() {
+        let mut engine = opened();
+        let pedal = attach_pedal(
+            &mut engine,
+            &[("BTN_0", "jump-back")],
+            crate::config::PedalClassic::Off,
+        );
+
+        pedal
+            .0
+            .borrow_mut()
+            .push(PedalInput::Event(crate::pedal::PedalEvent {
+                key: "BTN_0".to_string(),
+                transition: crate::pedal::PedalTransition::Down,
+                modifiers: crate::pedal::Modifiers {
+                    ctrl: true,
+                    ..crate::pedal::Modifiers::NONE
+                },
+            }));
+        let events = engine.handle(Command::Poll).expect("poll");
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn a_source_notice_is_forwarded_without_ending_the_session() {
+        let mut engine = opened();
+        let pedal = attach_pedal(
+            &mut engine,
+            &[("BTN_0", "jump-back")],
+            crate::config::PedalClassic::Off,
+        );
+
+        pedal.notice("foot pedal was disconnected");
+        let events = engine.handle(Command::Poll).expect("poll");
+
+        assert_eq!(
+            events,
+            vec![Event::Notice {
+                message: "foot pedal was disconnected".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn classic_hold_to_play_is_evaluated_in_event_order() {
+        let mut engine = opened();
+        let pedal = attach_pedal(
+            &mut engine,
+            &[("BTN_1", "play-pause")],
+            crate::config::PedalClassic::HoldToPlay,
+        );
+
+        // Pressing while playing does nothing; releasing pauses.
+        pedal.press("BTN_1");
+        assert!(states(&engine.handle(Command::Poll).expect("poll")).is_empty());
+        pedal.release("BTN_1");
+        assert_eq!(
+            states(&engine.handle(Command::Poll).expect("poll")),
+            vec![PlaybackState::Paused]
+        );
+
+        // Pressing while paused starts playback; releasing pauses again.
+        pedal.press("BTN_1");
+        assert_eq!(
+            states(&engine.handle(Command::Poll).expect("poll")),
+            vec![PlaybackState::Playing]
+        );
+        pedal.release("BTN_1");
+        assert_eq!(
+            states(&engine.handle(Command::Poll).expect("poll")),
+            vec![PlaybackState::Paused]
+        );
+    }
+
+    #[test]
+    fn pedal_events_before_a_file_is_open_are_ignored() {
+        let mut engine = engine();
+        let pedal = attach_pedal(
+            &mut engine,
+            &[("BTN_1", "play-pause")],
+            crate::config::PedalClassic::Off,
+        );
+
+        pedal.press("BTN_1");
+        let events = engine.handle(Command::Poll).expect("poll");
+        assert!(events.is_empty(), "{events:?}");
     }
 }

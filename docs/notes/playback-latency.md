@@ -17,6 +17,13 @@ measures everything after an input has already resolved to an `Action`. The
 action sample uses volume steps, which exercise the same engine dispatch and
 IPC path as a pedal-triggered action without moving playback.
 
+The pedal path adds at most one session poll interval (20 ms) plus the action
+path above, because the reader thread decodes `evdev` events as they arrive and
+the engine drains the channel on every `Command::Poll`. `tests/pedal_device.rs`
+measures that path against a simulated device, including a 20 ms poll interval;
+the development machine measured p95 20.17 ms (10 samples), well inside the
+50 ms budget.
+
 The seek observable figure includes the deliberate 120 ms position-event
 suppression window in `MpvPlayer`; it prevents an in-flight pre-seek position
 from making the displayed clock jump backwards.

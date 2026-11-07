@@ -274,6 +274,7 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
         },
         Event::Ended { reason } => format!("ended: {reason}"),
         Event::Error { message } => format!("error: {message}"),
+        Event::Notice { message } => format!("notice: {message}"),
         Event::Status { status } => status_line(status),
     };
     write_line(&line)

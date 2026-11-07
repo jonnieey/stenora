@@ -59,11 +59,15 @@ server = "localhost"
 
 [pedal]
 # Reference HID_FILE_ID, HID_FILE_LOCK, FOOTPEDAL_VPID_LOCK and
-# FOOTPEDAL_VPID_VERSION.
+# FOOTPEDAL_VPID_VERSION. `/dev/input/eventx` means "no explicit device";
+# a known pedal is detected automatically. `vpid_lock` follows the pedal
+# when the kernel renumbers its event node; `lock_device` pins `device`.
 device = "/dev/input/eventx"
 lock_device = false
 vpid_lock = ""
 vpid_version = ""
+# Reference CLASSIC: "off", "hold-to-play" or "hold-to-pause".
+classic = "off"
 # Reference PEDALCODE1 through PEDALCODE4.
 key_1 = "BTN_0"
 key_2 = "BTN_1"

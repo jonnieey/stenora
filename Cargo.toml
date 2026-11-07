@@ -18,6 +18,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml_edit = "0.22"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = "0.13"
+libc = "0.2"
+
 [features]
 # Drives the committed `fixtures/media` corpus through a real mpv process.
 # Kept opt-in because mpv is a runtime dependency, not a build dependency.

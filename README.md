@@ -7,10 +7,10 @@ timestamp conventions the existing documents rely on.
 
 This repository is in its **early implementation** phase: the timestamp
 formatter, configuration, style resolution, `ts --at`, local playback with
-mpv (`play` and `serve`) and the job/recent database are implemented; the TUI,
-protocol and pedal arrive with later tickets. The Python implementation's
-behaviour is pinned by committed artefacts so those later tickets can be
-verified against them rather than against memory.
+mpv (`play` and `serve`), the Linux foot pedal and the job/recent database are
+implemented; the TUI and protocol arrive with later tickets. The Python
+implementation's behaviour is pinned by committed artefacts so those later
+tickets can be verified against them rather than against memory.
 
 ## Layout
 
@@ -127,6 +127,30 @@ does not stop the stream.
 mpv is a runtime dependency. If the binary is missing, `play`/`serve` print one
 clear error and exit non-zero. `--mpv PATH` overrides the binary.
 
+## Foot pedal
+
+A supported USB pedal works alongside the keyboard in `play` and `serve`.
+Bindings live in `keybind.toml` and use the same action vocabulary as the
+command line:
+
+```toml
+[pedal]
+BTN_0 = "jump-back"
+BTN_1 = "play-pause"
+BTN_2 = "jump-forward"
+BTN_3 = "mute"                 # optional fourth pedal
+"alt+BTN_2" = "stop"           # modifier alternates
+```
+
+Known pedals are detected by vendor:product from the shipped list, so an event
+node renumbering needs no configuration change. `pedal.vpid_lock` follows a
+specific device; `pedal.lock_device = true` pins `pedal.device` instead.
+`pedal.classic` selects the reference's hold-to-play or hold-to-pause mode for
+the play/pause pedal. A missing, unreadable or disconnected pedal produces one
+clear message and the session continues without it. See
+[`docs/pedal.md`](docs/pedal.md) for precedence, the classic modes and failure
+messages.
+
 ## Job records and the database
 
 Opening a file creates or updates its row in the legacy `Fs3` table. Start and
@@ -173,8 +197,9 @@ cargo test
 
 The default suite asserts the Rust timestamp formatter against the committed
 golden table, exercises the style fallback chain, runs the `ts` command against
-the synthetic database, and drives the engine with a deterministic
-`FakePlayer`.
+the synthetic database, drives the engine with a deterministic `FakePlayer`,
+and exercises the Linux pedal reader against simulated `uinput` devices. The
+pedal tests skip cleanly when `/dev/uinput` is unavailable.
 
 Real playback is an opt-in feature because mpv is a runtime dependency:
 

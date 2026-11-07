@@ -101,6 +101,7 @@ fn first_run_creates_three_files_and_show_labels_defaults() {
         "protocol.port = 5005 [default]",
         "protocol.server = \"localhost\" [default]",
         "pedal.device = \"/dev/input/eventx\" [default]",
+        "pedal.classic = \"off\" [default]",
         "logging.debug_level = 0 [default]",
         "preset = \"vim\" [default]",
         "keys.space = \"play-pause\" [default]",

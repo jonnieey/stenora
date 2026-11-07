@@ -27,9 +27,18 @@ r = "reset-speed"
 [pedal]
 # evdev key name = action. The defaults mirror the reference's PEDAL_1,
 # PEDAL_2 and PEDAL_3 assignments (jump back, play/pause, jump forward).
+# The optional fourth pedal is configured by uncommenting BTN_3.
 BTN_0 = "jump-back"
 BTN_1 = "play-pause"
 BTN_2 = "jump-forward"
+# BTN_3 = "mute"
+
+# Modifier combinations use the same action vocabulary as the keyboard.
+# A single modifier with no entry is deactivated, as in the reference.
+# "alt+BTN_0" = "stop"
+# "ctrl+BTN_0" = "mute"
+# "shift+BTN_0" = "volume +5"
+# Combinations are allowed: "ctrl+shift+BTN_0" = "play"
 
 [macros]
 # Reference TRACK_KEY_MACRO_1..3: hotkeys that fire while monitoring.

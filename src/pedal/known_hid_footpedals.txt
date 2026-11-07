@@ -1,0 +1,15 @@
+# Known USB foot pedals.
+#
+# Vendored from the Footswitch3 distribution's known_hid_footpedals.txt so a
+# release build does not depend on the reference-only files. The format is
+# `vendor:product,Name`; blank lines and lines starting with `#` are comments.
+# Add a device by appending a line with its `lsusb` vendor:product id.
+05f3:00ff,Vec foot pedal
+07b4:0202,Olympus RS26 foot pedal
+07b4:0218,Olympus RS28 foot pedal
+07b4:025f,Olympus RS31
+0c45:7403,Microdia foot pedal
+0d50:0040,F4 foot pedal
+12c4:0008,Telep foot pedal
+0911:091a,Philips foot pedal
+0911:1844,Philips 2310
