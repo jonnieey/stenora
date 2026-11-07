@@ -438,6 +438,9 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
             TimeDisplay::Hours => ResumeDisplay::Hours,
             TimeDisplay::Minutes => ResumeDisplay::Minutes,
         },
+        silence_min_seconds: config.behaviour.silence.min_duration_seconds,
+        silence_db_modifier: config.behaviour.silence.db_modifier,
+        silence_reduce_max_seconds: config.behaviour.silence.reduce_max_seconds,
     };
     let mut engine = Engine::with_jobs(
         player,
@@ -446,6 +449,7 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
         SystemClock::new(),
         settings,
     );
+    engine.set_process_runner(crate::silence::SystemProcessRunner);
 
     let mut protocol = start_protocol(&config);
 

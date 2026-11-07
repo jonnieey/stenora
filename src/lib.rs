@@ -2,9 +2,10 @@
 //!
 //! The library contains the timestamp formatter and style resolution, the
 //! typed configuration, the playback action vocabulary, the session engine
-//! (I/O-free: it reaches the player and pedal only through traits), the mpv
-//! adapter, the Linux pedal reader, and the SQLite job/recent store. The TUI
-//! and protocol surfaces arrive with later tickets.
+//! (I/O-free: it reaches the player, pedal and external tools only through
+//! traits), the mpv adapter, the Linux pedal reader, silence detection and
+//! reduction, and the SQLite job/recent/silence store. The TUI and protocol
+//! surfaces arrive with later tickets.
 
 pub mod action;
 pub mod cli;
@@ -17,6 +18,7 @@ pub mod pedal;
 pub mod player;
 pub mod proto;
 pub mod session;
+pub mod silence;
 pub mod store;
 pub mod style;
 pub mod time;

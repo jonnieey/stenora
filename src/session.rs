@@ -302,6 +302,31 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
                 "zoom: off".to_string()
             }
         }
+        Event::Silences { silences } => {
+            let mut lines = format!("silences: {} registered", silences.len());
+            for silence in silences {
+                lines.push_str(&format!(
+                    "\n  {} - {}  ({} s, jump {})",
+                    silence.start().format_clock(),
+                    silence.end().format_clock(),
+                    (silence.duration_ms / 1000.0).round() as i64,
+                    silence.jump().format_clock()
+                ));
+            }
+            lines
+        }
+        Event::SilenceJump { enabled } => {
+            if *enabled {
+                "silence jumping: on".to_string()
+            } else {
+                "silence jumping: off".to_string()
+            }
+        }
+        Event::SilenceSkip { from_ms, to_ms } => format!(
+            "silence: skipped {} -> {}",
+            Millis::new(*from_ms).format_clock(),
+            Millis::new(*to_ms).format_clock()
+        ),
         Event::Ended { reason } => format!("ended: {reason}"),
         Event::Error { message } => format!("error: {message}"),
         Event::Notice { message } => format!("notice: {message}"),
@@ -316,6 +341,11 @@ fn status_line(status: &Status) -> String {
         .map(|duration| Millis::new(duration).format_clock())
         .unwrap_or_else(|| "--:--.---".to_string());
     let mute = if status.muted { " muted" } else { "" };
+    let silence_text = if status.silence_jump {
+        " silence-skip"
+    } else {
+        ""
+    };
     let loop_text = match (status.loop_start_ms, status.loop_end_ms) {
         (Some(start), Some(end)) => format!(
             " loop {}-{}",
@@ -325,14 +355,15 @@ fn status_line(status: &Status) -> String {
         _ => String::new(),
     };
     format!(
-        "{} / {}  {}  {:.2}x  vol {}{}{}",
+        "{} / {}  {}  {:.2}x  vol {}{}{}{}",
         Millis::new(status.position_ms).format_clock(),
         duration,
         status.state,
         status.rate,
         status.volume,
         mute,
-        loop_text
+        loop_text,
+        silence_text
     )
 }
 
@@ -396,6 +427,12 @@ fn help_text() -> String {
         "  volume N | volume +N | volume -N | volume-up | volume-down",
         "  mute [on|off|toggle]",
         "  loop START END | loop start | loop end | loop off",
+        "  silence-detect             find and register silences (ffmpeg)",
+        "  silences                   list the registered silences",
+        "  silence-prev | silence-next  jump to the previous/next silence",
+        "  silence-goto N             jump to registered silence N",
+        "  silence-jump [on|off|toggle]  skip registered silences while playing",
+        "  silence-reduce [SECONDS]  write a reduced copy; the original is kept",
         "  status",
         "  quit",
     ]

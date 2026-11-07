@@ -12,6 +12,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::time::Millis;
 
 /// A failure from a database-backed store.
@@ -177,6 +179,74 @@ impl Job {
     }
 }
 
+/// One row of the legacy `silence` table.
+///
+/// The reference stores the boundaries at whole-second resolution: a detected
+/// silence start is moved one second forward and its end one second back, so
+/// speech on either side is not cut. `jump` is the (adjusted) end of the
+/// silence and is also the position automatic skipping seeks to. `duration`
+/// keeps the raw ffmpeg duration for display.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Silence {
+    /// `silence_start`, in milliseconds.
+    pub start_ms: f64,
+    /// `silence_end`, in milliseconds.
+    pub end_ms: f64,
+    /// `jump`, in milliseconds.
+    pub jump_ms: f64,
+    /// The raw detected length, in milliseconds.
+    pub duration_ms: f64,
+}
+
+impl Silence {
+    pub fn new(start_ms: f64, end_ms: f64, duration_ms: f64) -> Self {
+        Self {
+            start_ms,
+            end_ms,
+            jump_ms: end_ms,
+            duration_ms,
+        }
+    }
+
+    pub fn start(&self) -> Millis {
+        Millis::new(self.start_ms)
+    }
+
+    pub fn end(&self) -> Millis {
+        Millis::new(self.end_ms)
+    }
+
+    pub fn jump(&self) -> Millis {
+        Millis::new(self.jump_ms)
+    }
+
+    /// The position the reference seeks to for "previous/next silence".
+    ///
+    /// It subtracts the whole-second duration from the jump point, leaving a
+    /// guard before the silence so the first word is not clipped. Python's
+    /// `int()` truncates, so a 10.9-second gap subtracts 10 seconds.
+    pub fn jump_target(&self) -> Millis {
+        let jump_seconds = (self.jump_ms / 1000.0) as i64;
+        let duration_seconds = (self.duration_ms / 1000.0) as i64;
+        Millis::new((jump_seconds - duration_seconds).max(0) as f64 * 1000.0)
+    }
+
+    /// The whole second the reference uses as the automatic-skip lookup key.
+    pub fn start_seconds(&self) -> i64 {
+        (self.start_ms / 1000.0) as i64
+    }
+
+    /// `silence_start`/`silence_end` as the reference's `calc_Timestamp`
+    /// renders them (`MM:SS`, or `HH:MM:SS` past an hour).
+    pub fn start_text(&self) -> String {
+        format_resume(self.start(), ResumeDisplay::Hours)
+    }
+
+    pub fn end_text(&self) -> String {
+        format_resume(self.end(), ResumeDisplay::Hours)
+    }
+}
+
 /// One row of the legacy `Recent` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentEntry {
@@ -214,6 +284,13 @@ pub trait JobStore {
 
     /// The most recent entries, newest first.
     fn recent(&self, limit: usize) -> Result<Vec<RecentEntry>, StoreError>;
+
+    /// Registered silences for a file, ordered by their jump point.
+    fn silences(&self, path: &Path) -> Result<Vec<Silence>, StoreError>;
+
+    /// Replace every registered silence for a file. Re-running detection must
+    /// not accumulate duplicates.
+    fn replace_silences(&mut self, path: &Path, silences: &[Silence]) -> Result<(), StoreError>;
 }
 
 /// A store that remembers nothing, used by engine tests that only care about
@@ -240,6 +317,14 @@ impl JobStore for NoopJobStore {
 
     fn recent(&self, _limit: usize) -> Result<Vec<RecentEntry>, StoreError> {
         Ok(Vec::new())
+    }
+
+    fn silences(&self, _path: &Path) -> Result<Vec<Silence>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn replace_silences(&mut self, _path: &Path, _silences: &[Silence]) -> Result<(), StoreError> {
+        Ok(())
     }
 }
 
@@ -391,6 +476,20 @@ mod tests {
         assert_eq!(JobStatus::from_code(9).code(), 9);
         assert_eq!(JobStatus::InProgress.label(), "in-progress");
         assert_eq!(JobStatus::InProgress.description(), "in progress");
+    }
+
+    #[test]
+    fn a_silence_jump_target_keeps_the_reference_guard_before_the_gap() {
+        let silence = Silence::new(11_000.0, 19_000.0, 10_900.0);
+        // jump (19 s) - int(duration) (10 s) = 9 s, one second before the
+        // adjusted start at 11 s.
+        assert_eq!(silence.jump_target(), Millis::new(9_000.0));
+        assert_eq!(silence.start_seconds(), 11);
+        assert_eq!(silence.start_text(), "00:11");
+        assert_eq!(silence.end_text(), "00:19");
+
+        let at_the_start = Silence::new(1_000.0, 2_000.0, 5_000.0);
+        assert_eq!(at_the_start.jump_target(), Millis::ZERO);
     }
 
     #[test]

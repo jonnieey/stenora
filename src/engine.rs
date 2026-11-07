@@ -15,12 +15,13 @@ use crate::action::{Action, MAX_RATE, MIN_RATE};
 use crate::clock::{Clock, SystemClock};
 use crate::domain::{
     format_resume, round_two, Job, JobStatus, JobStore, NoopJobStore, RecentEntry, ResumeDisplay,
-    StoreError,
+    Silence, StoreError,
 };
 use crate::pedal::{
     Modifiers, PedalAction, PedalController, PedalEvent, PedalInput, PedalSource, PedalTransition,
 };
 use crate::player::{EndReason, Player, PlayerCommand, PlayerError};
+use crate::silence::{self, DetectionError, NoopProcessRunner, ProcessRunner, ReduceError};
 use crate::time::{Millis, Secs};
 
 /// The player's observable state.
@@ -59,6 +60,7 @@ pub struct Status {
     pub muted: bool,
     pub loop_start_ms: Option<f64>,
     pub loop_end_ms: Option<f64>,
+    pub silence_jump: bool,
 }
 
 /// File-specific settings the protocol surface reads from the job record.
@@ -100,6 +102,13 @@ pub enum Event {
         start_ms: Option<f64>,
         end_ms: Option<f64>,
     },
+    /// The silences registered for the current file, for detection or a list
+    /// request.
+    Silences { silences: Vec<Silence> },
+    /// Automatic silence skipping was enabled or disabled.
+    SilenceJump { enabled: bool },
+    /// Playback automatically moved past a registered silence.
+    SilenceSkip { from_ms: f64, to_ms: f64 },
     /// The file ended; `reason` is the player's reason string.
     Ended { reason: String },
     /// A non-fatal session error.
@@ -139,12 +148,18 @@ pub enum Command {
 }
 
 /// Settings the session driver supplies from configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EngineSettings {
     /// `playback.max_recent`; `0` disables the recent list.
     pub recent_max: usize,
     /// `timestamps.time_display`, used for recent resume positions.
     pub resume_display: ResumeDisplay,
+    /// `silence.min_duration_seconds`, the shortest gap detection reports.
+    pub silence_min_seconds: i64,
+    /// `silence.db_modifier`, applied to the measured mean volume.
+    pub silence_db_modifier: i64,
+    /// `silence.reduce_max_seconds`, the default cap for a reduced copy.
+    pub silence_reduce_max_seconds: f64,
 }
 
 impl Default for EngineSettings {
@@ -152,6 +167,9 @@ impl Default for EngineSettings {
         Self {
             recent_max: 0,
             resume_display: ResumeDisplay::Hours,
+            silence_min_seconds: 5,
+            silence_db_modifier: -3,
+            silence_reduce_max_seconds: 0.5,
         }
     }
 }
@@ -173,6 +191,9 @@ pub struct Engine<P: Player, S: JobStore = NoopJobStore, C: Clock = SystemClock>
     loop_start: Option<Millis>,
     loop_end: Option<Millis>,
     zoom_active: bool,
+    silence_jump: bool,
+    silences: Vec<Silence>,
+    runner: Box<dyn ProcessRunner>,
     pedal: Option<AttachedPedal>,
     pedal_controller: Option<PedalController>,
     unbound_pedal_keys: HashSet<String>,
@@ -243,10 +264,20 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             loop_start: None,
             loop_end: None,
             zoom_active: false,
+            silence_jump: false,
+            silences: Vec::new(),
+            runner: Box::new(NoopProcessRunner),
             pedal: None,
             pedal_controller: None,
             unbound_pedal_keys: HashSet::new(),
         }
+    }
+
+    /// Attach the external process runner used for silence detection and
+    /// reduction. The real session installs [`SystemProcessRunner`]; unit tests
+    /// install a scripted one.
+    pub fn set_process_runner(&mut self, runner: impl ProcessRunner + 'static) {
+        self.runner = Box::new(runner);
     }
 
     /// Attach a pedal source and its binding policy.
@@ -341,6 +372,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             muted: self.muted,
             loop_start_ms: self.loop_start.map(Millis::as_f64),
             loop_end_ms: self.loop_end.map(Millis::as_f64),
+            silence_jump: self.silence_jump,
         }
     }
 
@@ -352,10 +384,15 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         self.job = None;
 
         let session = self.prepare_job(&path)?;
+        // Silences are read before the load so a database failure cannot leave
+        // a half-attached session, and before the player starts so automatic
+        // skipping is armed from the first position update.
+        let silences = self.store.silences(&path)?;
         // Load before attaching the job: a rejected file must not leave a
         // phantom record behind.
         self.player.load(&path)?;
         self.job = Some(session);
+        self.silences = silences;
 
         let mut events = vec![Event::File {
             path: path.display().to_string(),
@@ -420,6 +457,9 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         self.muted = false;
         self.loop_start = None;
         self.loop_end = None;
+        // The reference unchecks the silence menu when playback stops or a new
+        // file is opened.
+        let silence_event = self.clear_silence_jump();
 
         self.player.execute(PlayerCommand::SetVolume(self.volume))?;
         self.player.execute(PlayerCommand::SetSpeed(self.rate))?;
@@ -437,7 +477,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         }
         self.mark_in_progress()?;
 
-        Ok(vec![
+        let mut events = vec![
             Event::State { state: self.state },
             self.position_event(),
             Event::Rate { rate: self.rate },
@@ -446,7 +486,9 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 muted: self.muted,
             },
             self.loop_event(),
-        ])
+        ];
+        events.extend(silence_event);
+        Ok(events)
     }
 
     /// Write a new job row and its `00:00` recent entry once playback starts.
@@ -578,6 +620,14 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Action::ClearLoop => self.clear_loop(),
             Action::ToggleZoom => self.toggle_zoom(),
             Action::MarkFinished => self.mark_finished(),
+            Action::DetectSilences => self.detect_silences(),
+            Action::ListSilences => self.list_silences(),
+            Action::PreviousSilence => self.jump_to_silence(true),
+            Action::NextSilence => self.jump_to_silence(false),
+            Action::JumpToSilence { index } => self.jump_to_silence_index(index),
+            Action::SetSilenceJump { enabled } => self.set_silence_jump(enabled),
+            Action::ToggleSilenceJump => self.set_silence_jump(!self.silence_jump),
+            Action::ReduceSilences { max_seconds } => self.reduce_silences(max_seconds),
         }
     }
 
@@ -629,12 +679,15 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         self.position = Millis::ZERO;
         self.loop_start = None;
         self.loop_end = None;
+        let silence_event = self.clear_silence_jump();
 
-        Ok(vec![
+        let mut events = vec![
             Event::State { state: self.state },
             self.position_event(),
             self.loop_event(),
-        ])
+        ];
+        events.extend(silence_event);
+        Ok(events)
     }
 
     fn jump(&mut self, by: Secs) -> Result<Vec<Event>, EngineError> {
@@ -785,6 +838,137 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         }])
     }
 
+    /// Detect silences with ffmpeg and replace the registered set for this
+    /// file. The reference deletes the old rows first, so re-running with a
+    /// different minimum length never accumulates duplicates.
+    fn detect_silences(&mut self) -> Result<Vec<Event>, EngineError> {
+        let path = self.media.clone().ok_or(EngineError::NoFile)?;
+        let detected = silence::detect_silences(
+            &path,
+            self.settings.silence_min_seconds,
+            self.settings.silence_db_modifier,
+            self.runner.as_mut(),
+        )?;
+        self.store.replace_silences(&path, &detected)?;
+        self.silences = detected;
+
+        if self.silences.is_empty() {
+            return Ok(vec![Event::Notice {
+                message: format!(
+                    "no silences detected in {} (minimum length {} s)",
+                    path.display(),
+                    self.settings.silence_min_seconds
+                ),
+            }]);
+        }
+        Ok(vec![Event::Silences {
+            silences: self.silences.clone(),
+        }])
+    }
+
+    fn list_silences(&mut self) -> Result<Vec<Event>, EngineError> {
+        let path = self.media.clone().ok_or(EngineError::NoFile)?;
+        if self.silences.is_empty() {
+            return Ok(vec![no_registered_silences(&path)]);
+        }
+        Ok(vec![Event::Silences {
+            silences: self.silences.clone(),
+        }])
+    }
+
+    /// Jump to the reference's target for the previous (`backwards`) or next
+    /// silence. An empty set and "nothing in that direction" are notices, not
+    /// failures.
+    fn jump_to_silence(&mut self, backwards: bool) -> Result<Vec<Event>, EngineError> {
+        // Seeking after the end reloads the file inside `seek`; every other
+        // non-playing state is refused there as usual.
+        if self.state != PlaybackState::Ended {
+            self.ensure_loaded()?;
+        }
+        let path = self.media.clone().ok_or(EngineError::NoFile)?;
+        if self.silences.is_empty() {
+            return Ok(vec![no_registered_silences(&path)]);
+        }
+
+        let target = if backwards {
+            previous_silence_target(&self.silences, self.position)
+        } else {
+            next_silence_target(&self.silences, self.position)
+        };
+        match target {
+            Some(target) => self.seek(target),
+            None => Ok(vec![Event::Notice {
+                message: if backwards {
+                    "no previous silence found".to_string()
+                } else {
+                    "no next silence found".to_string()
+                },
+            }]),
+        }
+    }
+
+    /// Jump to one row of the registered list, as the reference's silence
+    /// list does on a double click. `index` is 1-based and the list is ordered
+    /// by jump point, the same order the list panel shows.
+    fn jump_to_silence_index(&mut self, index: usize) -> Result<Vec<Event>, EngineError> {
+        if self.state != PlaybackState::Ended {
+            self.ensure_loaded()?;
+        }
+        let path = self.media.clone().ok_or(EngineError::NoFile)?;
+        if self.silences.is_empty() {
+            return Ok(vec![no_registered_silences(&path)]);
+        }
+        let Some(silence) = self.silences.get(index.saturating_sub(1)) else {
+            return Ok(vec![Event::Notice {
+                message: format!(
+                    "no silence {index}; {} registered for {}",
+                    self.silences.len(),
+                    path.display()
+                ),
+            }]);
+        };
+        self.seek(silence.start())
+    }
+
+    /// Enable or disable automatic silence skipping.
+    ///
+    /// The reference refuses to enable it when no silences are registered and
+    /// tells the user to run detection first.
+    fn set_silence_jump(&mut self, enabled: bool) -> Result<Vec<Event>, EngineError> {
+        if enabled && self.silences.is_empty() {
+            self.silence_jump = false;
+            return Ok(vec![Event::Notice {
+                message: "no silences have been registered; run `silence-detect` first".to_string(),
+            }]);
+        }
+        self.silence_jump = enabled;
+        Ok(vec![Event::SilenceJump { enabled }])
+    }
+
+    fn clear_silence_jump(&mut self) -> Option<Event> {
+        self.silence_jump.then(|| {
+            self.silence_jump = false;
+            Event::SilenceJump { enabled: false }
+        })
+    }
+
+    /// Write a reduced copy of the current file. The original is only an
+    /// input to sox; the output is always a new `_reduced` file.
+    fn reduce_silences(&mut self, max_seconds: Option<Secs>) -> Result<Vec<Event>, EngineError> {
+        let path = self.media.clone().ok_or(EngineError::NoFile)?;
+        let max = max_seconds
+            .map(Secs::as_f64)
+            .unwrap_or(self.settings.silence_reduce_max_seconds);
+        let output = silence::reduce_silences(&path, max, self.runner.as_mut())?;
+        Ok(vec![Event::Notice {
+            message: format!(
+                "reduced copy written: {} (original {} untouched)",
+                output.display(),
+                path.display()
+            ),
+        }])
+    }
+
     fn ensure_loaded(&self) -> Result<(), EngineError> {
         match self.state {
             PlaybackState::Playing | PlaybackState::Paused => Ok(()),
@@ -795,6 +979,25 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
     fn clamp_to_duration(&self, position: Millis) -> Millis {
         let max = self.duration.map(Millis::as_f64).unwrap_or(f64::INFINITY);
         Millis::new(position.as_f64().clamp(0.0, max))
+    }
+
+    /// The position automatic skipping should move to for `position`, if any.
+    ///
+    /// The reference keys its silence dictionary on the whole-second start
+    /// timestamp, so a gap is skipped when playback reaches its start second.
+    /// Seeking to the stored jump point (the adjusted end) cannot loop because
+    /// the start and end whole seconds are guaranteed to differ.
+    fn auto_skip_target(&self, position: Millis) -> Option<Millis> {
+        if !self.silence_jump || self.state != PlaybackState::Playing {
+            return None;
+        }
+        let second = (position.as_f64() / 1000.0).floor() as i64;
+        self.silences
+            .iter()
+            .find(|silence| {
+                silence.start_seconds() == second && silence.jump_ms > position.as_f64()
+            })
+            .map(Silence::jump)
     }
 
     fn position_event(&self) -> Event {
@@ -934,9 +1137,18 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                         continue;
                     }
                     if !nearly_equal(self.position, position) {
-                        self.position = position;
+                        if let Some(target) = self.auto_skip_target(position) {
+                            self.player.execute(PlayerCommand::SeekAbsolute(target))?;
+                            self.position = target;
+                            events.push(Event::SilenceSkip {
+                                from_ms: position.as_f64(),
+                                to_ms: target.as_f64(),
+                            });
+                        } else {
+                            self.position = position;
+                        }
                         events.push(Event::Position {
-                            position_ms: position.as_f64(),
+                            position_ms: self.position.as_f64(),
                             duration_ms: self.duration.map(Millis::as_f64),
                         });
                     }
@@ -1013,6 +1225,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                     reason: reason.as_str().to_string(),
                 });
                 events.push(Event::State { state: self.state });
+                events.extend(self.clear_silence_jump());
                 Ok(events)
             }
             EndReason::Error => {
@@ -1020,10 +1233,12 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 self.finalize_job(resume_position)?;
                 self.state = PlaybackState::Stopped;
                 let detail = message.unwrap_or_else(|| "playback failed".to_string());
-                Ok(vec![
+                let mut events = vec![
                     Event::Error { message: detail },
                     Event::State { state: self.state },
-                ])
+                ];
+                events.extend(self.clear_silence_jump());
+                Ok(events)
             }
             EndReason::Stop | EndReason::Quit | EndReason::Redirect | EndReason::Unknown => {
                 if !matches!(self.state, PlaybackState::Stopped | PlaybackState::Ended) {
@@ -1031,10 +1246,10 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                     self.finalize_job(resume_position)?;
                     self.state = PlaybackState::Stopped;
                     self.position = Millis::ZERO;
-                    Ok(vec![
-                        Event::State { state: self.state },
-                        self.position_event(),
-                    ])
+                    let mut events =
+                        vec![Event::State { state: self.state }, self.position_event()];
+                    events.extend(self.clear_silence_jump());
+                    Ok(events)
                 } else {
                     Ok(Vec::new())
                 }
@@ -1046,6 +1261,54 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
 impl<P: Player, S: JobStore, C: Clock> Drop for Engine<P, S, C> {
     fn drop(&mut self) {
         let _ = self.player.shutdown();
+    }
+}
+
+fn no_registered_silences(path: &Path) -> Event {
+    Event::Notice {
+        message: format!(
+            "no silences registered for {}; run `silence-detect` to find them",
+            path.display()
+        ),
+    }
+}
+
+/// The reference's `OnPrevSilence`: the latest silence whose jump point is
+/// before the current position. Its second-row guard is kept for parity.
+fn previous_silence_target(silences: &[Silence], position: Millis) -> Option<Millis> {
+    let current = position.as_f64();
+    let mut candidates: Vec<&Silence> = silences
+        .iter()
+        .filter(|silence| silence.jump_ms < current)
+        .collect();
+    candidates.sort_by(|left, right| right.jump_ms.total_cmp(&left.jump_ms));
+
+    let first = candidates.first()?;
+    let target = first.jump_target();
+    if target.as_f64() > current {
+        candidates.get(1).map(|silence| silence.jump_target())
+    } else {
+        Some(target)
+    }
+}
+
+/// The reference's `OnNextSilence`: the earliest silence whose jump point is
+/// after the current position. If its guarded target lands behind the current
+/// position, the following silence is used instead.
+fn next_silence_target(silences: &[Silence], position: Millis) -> Option<Millis> {
+    let current = position.as_f64();
+    let mut candidates: Vec<&Silence> = silences
+        .iter()
+        .filter(|silence| silence.jump_ms > current)
+        .collect();
+    candidates.sort_by(|left, right| left.jump_ms.total_cmp(&right.jump_ms));
+
+    let first = candidates.first()?;
+    let target = first.jump_target();
+    if target.as_f64() < current {
+        candidates.get(1).map(|silence| silence.jump_target())
+    } else {
+        Some(target)
     }
 }
 
@@ -1068,6 +1331,8 @@ pub enum EngineError {
     InvalidLoop { start: Millis, end: Millis },
     LoopPastEnd { end: Millis, duration: Millis },
     LoopStartMissing,
+    Silence(DetectionError),
+    Reduction(ReduceError),
 }
 
 impl fmt::Display for EngineError {
@@ -1096,6 +1361,8 @@ impl fmt::Display for EngineError {
                 duration.as_f64()
             ),
             Self::LoopStartMissing => f.write_str("mark a loop start before marking the loop end"),
+            Self::Silence(error) => write!(f, "silence detection failed: {error}"),
+            Self::Reduction(error) => write!(f, "silence reduction failed: {error}"),
         }
     }
 }
@@ -1114,6 +1381,18 @@ impl From<StoreError> for EngineError {
     }
 }
 
+impl From<DetectionError> for EngineError {
+    fn from(error: DetectionError) -> Self {
+        Self::Silence(error)
+    }
+}
+
+impl From<ReduceError> for EngineError {
+    fn from(error: ReduceError) -> Self {
+        Self::Reduction(error)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1125,11 +1404,13 @@ mod tests {
     use crate::clock::FakeClock;
     use crate::pedal::{PedalBindings, PedalController, PedalInput, PedalSource, ScriptedPedal};
     use crate::player::{FakePlayer, PlayerEvent};
+    use crate::silence::{ProcessError, ProcessOutput, ProcessRequest, ProcessRunner};
 
     #[derive(Default)]
     struct MemoryJobStore {
         jobs: HashMap<PathBuf, Job>,
         recent: Vec<RecentEntry>,
+        silences: HashMap<PathBuf, Vec<Silence>>,
     }
 
     /// A job store shared with the test, so assertions can inspect what the
@@ -1149,6 +1430,22 @@ mod tests {
 
         fn recent(&self) -> Vec<RecentEntry> {
             self.0.borrow().recent.clone()
+        }
+
+        fn set_silences(&self, path: &str, silences: Vec<Silence>) {
+            self.0
+                .borrow_mut()
+                .silences
+                .insert(PathBuf::from(path), silences);
+        }
+
+        fn silences(&self, path: &str) -> Vec<Silence> {
+            self.0
+                .borrow()
+                .silences
+                .get(Path::new(path))
+                .cloned()
+                .unwrap_or_default()
         }
     }
 
@@ -1183,6 +1480,65 @@ mod tests {
             let mut recent = self.0.borrow().recent.clone();
             recent.truncate(limit);
             Ok(recent)
+        }
+
+        fn silences(&self, path: &Path) -> Result<Vec<Silence>, StoreError> {
+            Ok(self
+                .0
+                .borrow()
+                .silences
+                .get(path)
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        fn replace_silences(
+            &mut self,
+            path: &Path,
+            silences: &[Silence],
+        ) -> Result<(), StoreError> {
+            self.0
+                .borrow_mut()
+                .silences
+                .insert(path.to_path_buf(), silences.to_vec());
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct RunnerState {
+        requests: Vec<ProcessRequest>,
+        outputs: std::collections::VecDeque<ProcessOutput>,
+    }
+
+    /// A process runner shared with the test so ffmpeg/sox invocations can be
+    /// inspected after the engine takes ownership.
+    #[derive(Clone, Default)]
+    struct SharedRunner(Rc<RefCell<RunnerState>>);
+
+    impl SharedRunner {
+        fn output(&self, status: Option<i32>, stream: &str) {
+            self.0.borrow_mut().outputs.push_back(ProcessOutput {
+                status,
+                stdout: String::new(),
+                stderr: stream.to_string(),
+            });
+        }
+
+        fn requests(&self) -> Vec<ProcessRequest> {
+            self.0.borrow().requests.clone()
+        }
+    }
+
+    impl ProcessRunner for SharedRunner {
+        fn run(&mut self, request: &ProcessRequest) -> Result<ProcessOutput, ProcessError> {
+            let mut state = self.0.borrow_mut();
+            state.requests.push(request.clone());
+            Ok(state.outputs.pop_front().unwrap_or(ProcessOutput {
+                status: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            }))
         }
     }
 
@@ -2247,5 +2603,373 @@ mod tests {
         pedal.press("BTN_1");
         let events = engine.handle(Command::Poll).expect("poll");
         assert!(events.is_empty(), "{events:?}");
+    }
+
+    fn silence_engine(
+        store: &SharedJobStore,
+        runner: &SharedRunner,
+    ) -> Engine<FakePlayer, SharedJobStore, FakeClock> {
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(store, &clock, 50);
+        engine.set_process_runner(runner.clone());
+        engine
+    }
+
+    fn queue_detection(runner: &SharedRunner, output: &str) {
+        runner.output(Some(0), "mean_volume: -20.2 dB\n");
+        runner.output(Some(0), output);
+    }
+
+    fn two_silences() -> Vec<Silence> {
+        vec![
+            Silence::new(11_000.0, 19_000.0, 10_000.0),
+            Silence::new(31_000.0, 39_000.0, 10_000.0),
+        ]
+    }
+
+    #[test]
+    fn detection_registers_silences_and_replaces_the_previous_set() {
+        let store = SharedJobStore::default();
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        queue_detection(
+            &runner,
+            "silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n",
+        );
+        let events = engine
+            .handle(Command::Action(Action::DetectSilences))
+            .expect("detect");
+        assert_eq!(
+            events,
+            vec![Event::Silences {
+                silences: vec![Silence::new(4_000.0, 11_000.0, 9_000.0)]
+            }]
+        );
+        assert_eq!(
+            store.silences("/media/tone.flac"),
+            vec![Silence::new(4_000.0, 11_000.0, 9_000.0)]
+        );
+        let requests = runner.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[1]
+                .args
+                .iter()
+                .find(|arg| arg.starts_with("silencedetect")),
+            Some(&"silencedetect=noise=-17dB:d=5".to_string())
+        );
+
+        queue_detection(
+            &runner,
+            "silence_start: 30.0\nsilence_end: 40.0 | silence_duration: 10.0\n",
+        );
+        engine
+            .handle(Command::Action(Action::DetectSilences))
+            .expect("re-detect");
+        assert_eq!(
+            store.silences("/media/tone.flac"),
+            vec![Silence::new(31_000.0, 39_000.0, 10_000.0)],
+            "re-running detection must replace, not append"
+        );
+    }
+
+    #[test]
+    fn a_detection_run_without_results_is_a_notice() {
+        let store = SharedJobStore::default();
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        queue_detection(&runner, "");
+        let events = engine
+            .handle(Command::Action(Action::DetectSilences))
+            .expect("detect");
+        assert!(
+            matches!(&events[..], [Event::Notice { message }] if message.contains("no silences detected")),
+            "{events:?}"
+        );
+        assert!(store.silences("/media/tone.flac").is_empty());
+    }
+
+    #[test]
+    fn previous_and_next_silence_seek_to_the_guarded_target() {
+        let store = SharedJobStore::default();
+        store.set_silences("/media/tone.flac", two_silences());
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::Seek {
+                position: Millis::new(20_000.0),
+            }))
+            .expect("position");
+
+        let previous = engine
+            .handle(Command::Action(Action::PreviousSilence))
+            .expect("previous");
+        assert_eq!(positions(&previous), vec![9_000.0]);
+
+        engine
+            .handle(Command::Action(Action::Seek {
+                position: Millis::new(20_000.0),
+            }))
+            .expect("position");
+        let next = engine
+            .handle(Command::Action(Action::NextSilence))
+            .expect("next");
+        assert_eq!(positions(&next), vec![29_000.0]);
+    }
+
+    #[test]
+    fn silence_navigation_without_registered_data_is_a_notice() {
+        let store = SharedJobStore::default();
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let events = engine
+            .handle(Command::Action(Action::PreviousSilence))
+            .expect("previous");
+        assert!(
+            matches!(&events[..], [Event::Notice { message }] if message.contains("no silences registered")),
+            "{events:?}"
+        );
+
+        store.set_silences("/media/tone.flac", two_silences());
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("reopen");
+        engine
+            .handle(Command::Action(Action::Seek {
+                position: Millis::ZERO,
+            }))
+            .expect("position");
+        let before_first = engine
+            .handle(Command::Action(Action::PreviousSilence))
+            .expect("previous");
+        assert!(
+            matches!(&before_first[..], [Event::Notice { message }] if message.contains("no previous silence")),
+            "{before_first:?}"
+        );
+    }
+
+    #[test]
+    fn automatic_skipping_moves_past_a_registered_silence_when_enabled() {
+        let store = SharedJobStore::default();
+        store.set_silences(
+            "/media/tone.flac",
+            vec![Silence::new(11_000.0, 19_000.0, 10_000.0)],
+        );
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        engine
+            .player_mut_for_test()
+            .push(PlayerEvent::Position(Millis::new(11_200.0)));
+        let not_enabled = engine.handle(Command::Poll).expect("poll");
+        assert_eq!(positions(&not_enabled), vec![11_200.0]);
+        assert!(!not_enabled
+            .iter()
+            .any(|event| matches!(event, Event::SilenceSkip { .. })));
+
+        let enabled = engine
+            .handle(Command::Action(Action::SetSilenceJump { enabled: true }))
+            .expect("enable");
+        assert_eq!(enabled, vec![Event::SilenceJump { enabled: true }]);
+
+        engine
+            .player_mut_for_test()
+            .push(PlayerEvent::Position(Millis::new(11_400.0)));
+        let skipped = engine.handle(Command::Poll).expect("poll");
+        assert!(
+            skipped.contains(&Event::SilenceSkip {
+                from_ms: 11_400.0,
+                to_ms: 19_000.0
+            }),
+            "{skipped:?}"
+        );
+        assert_eq!(positions(&skipped).last(), Some(&19_000.0));
+        assert!(engine
+            .player_mut_for_test()
+            .commands()
+            .contains(&PlayerCommand::SeekAbsolute(Millis::new(19_000.0))));
+        assert!(engine.status().silence_jump);
+    }
+
+    #[test]
+    fn enabling_silence_jumping_without_data_is_refused() {
+        let store = SharedJobStore::default();
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let events = engine
+            .handle(Command::Action(Action::SetSilenceJump { enabled: true }))
+            .expect("enable");
+        assert!(
+            matches!(&events[..], [Event::Notice { message }] if message.contains("silence-detect")),
+            "{events:?}"
+        );
+        assert!(!engine.status().silence_jump);
+    }
+
+    #[test]
+    fn registered_silences_survive_a_new_session() {
+        let store = SharedJobStore::default();
+        let runner = SharedRunner::default();
+
+        {
+            let mut engine = silence_engine(&store, &runner);
+            engine
+                .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+                .expect("open");
+            queue_detection(
+                &runner,
+                "silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n",
+            );
+            engine
+                .handle(Command::Action(Action::DetectSilences))
+                .expect("detect");
+            engine.handle(Command::Close).expect("close");
+        }
+
+        let mut reopened = silence_engine(&store, &runner);
+        reopened
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("reopen");
+        let events = reopened
+            .handle(Command::Action(Action::ListSilences))
+            .expect("list");
+        assert_eq!(
+            events,
+            vec![Event::Silences {
+                silences: vec![Silence::new(4_000.0, 11_000.0, 9_000.0)]
+            }]
+        );
+    }
+
+    #[test]
+    fn silence_navigation_after_end_reloads_like_an_ordinary_seek() {
+        let store = SharedJobStore::default();
+        store.set_silences("/media/tone.flac", two_silences());
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .player_mut_for_test()
+            .push(PlayerEvent::Duration(Some(Millis::new(120_000.0))));
+        engine.handle(Command::Poll).expect("duration");
+        engine.player_mut_for_test().push(PlayerEvent::EndFile {
+            reason: EndReason::Eof,
+            message: None,
+        });
+        engine.handle(Command::Poll).expect("end");
+
+        let events = engine
+            .handle(Command::Action(Action::PreviousSilence))
+            .expect("previous after end");
+
+        assert!(states(&events).contains(&PlaybackState::Playing));
+        assert_eq!(positions(&events).last(), Some(&29_000.0));
+        assert_eq!(engine.status().state, PlaybackState::Playing);
+        assert_eq!(engine.status().position_ms, 29_000.0);
+    }
+
+    #[test]
+    fn a_silence_can_be_selected_from_the_registered_list() {
+        let store = SharedJobStore::default();
+        store.set_silences("/media/tone.flac", two_silences());
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let events = engine
+            .handle(Command::Action(Action::JumpToSilence { index: 2 }))
+            .expect("goto");
+        assert_eq!(positions(&events), vec![31_000.0]);
+
+        let missing = engine
+            .handle(Command::Action(Action::JumpToSilence { index: 9 }))
+            .expect("missing");
+        assert!(
+            matches!(&missing[..], [Event::Notice { message }] if message.contains("no silence 9")),
+            "{missing:?}"
+        );
+    }
+
+    #[test]
+    fn stopping_turns_silence_jumping_off_like_the_reference_menu() {
+        let store = SharedJobStore::default();
+        store.set_silences("/media/tone.flac", two_silences());
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::SetSilenceJump { enabled: true }))
+            .expect("enable");
+
+        let events = engine.handle(Command::Action(Action::Stop)).expect("stop");
+
+        assert!(
+            events.contains(&Event::SilenceJump { enabled: false }),
+            "{events:?}"
+        );
+        assert!(!engine.status().silence_jump);
+    }
+
+    #[test]
+    fn reduction_writes_a_new_file_and_leaves_the_original() {
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let original = directory.path().join("interview.flac");
+        std::fs::write(&original, b"original audio").expect("original");
+        let reduced = directory.path().join("interview_reduced.flac");
+        std::fs::write(&reduced, b"reduced audio").expect("reduced output");
+
+        let store = SharedJobStore::default();
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(original.clone()))
+            .expect("open");
+
+        let events = engine
+            .handle(Command::Action(Action::ReduceSilences {
+                max_seconds: Some(Secs::new(0.4)),
+            }))
+            .expect("reduce");
+        assert!(
+            matches!(&events[..], [Event::Notice { message }] if message.contains("_reduced") && message.contains("untouched")),
+            "{events:?}"
+        );
+        assert_eq!(
+            std::fs::read(&original).expect("original"),
+            b"original audio"
+        );
+        assert_eq!(std::fs::read(&reduced).expect("reduced"), b"reduced audio");
+        let requests = runner.requests();
+        assert_eq!(requests[0].program, "sox");
+        assert!(requests[0].args.iter().any(|arg| arg == "0.4"));
+        assert!(requests[0].args.contains(&reduced.display().to_string()));
     }
 }

@@ -12,7 +12,7 @@ use std::time::Duration;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::domain::{Job, JobStatus, JobStore, RecentEntry, StoreError};
+use crate::domain::{Job, JobStatus, JobStore, RecentEntry, Silence, StoreError};
 use crate::proto::writer::{ClientRecord, FinishedJob, InvoiceInfo, WriterData};
 use crate::style::{ClientStyle, StyleStore, StyleType};
 use crate::timestamp::StampStyle;
@@ -136,6 +136,23 @@ pub struct SqliteJobStore {
 }
 
 impl SqliteJobStore {
+    /// The spelling of a file's `Fs3` key. New silences use the same one, so
+    /// a legacy `file://` database keeps all its per-file rows together.
+    fn stored_job_key(&self, path: &Path) -> Result<String, StoreError> {
+        let (key, uri) = key_variants(path);
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT AudioFile FROM Fs3 WHERE AudioFile = ?1 OR AudioFile = ?2 LIMIT 1",
+            )
+            .map_err(Self::error)?;
+        let stored = statement
+            .query_row([&key, &uri], |row| row.get::<_, String>(0))
+            .optional()
+            .map_err(Self::error)?;
+        Ok(stored.unwrap_or(key))
+    }
+
     /// Open or create the database, switch it to WAL and apply migrations.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent() {
@@ -348,6 +365,75 @@ impl JobStore for SqliteJobStore {
             .map_err(Self::error)?;
         Ok(rows)
     }
+
+    fn silences(&self, path: &Path) -> Result<Vec<Silence>, StoreError> {
+        let (key, uri) = key_variants(path);
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT silence_start, silence_end, jump, duration FROM silence \
+                 WHERE AudioFile = ?1 OR AudioFile = ?2 ORDER BY jump ASC",
+            )
+            .map_err(Self::error)?;
+        let rows = statement
+            .query_map([key, uri], |row| {
+                let start = value_string(row, 0);
+                let end = value_string(row, 1);
+                let jump_seconds = value_f64(row, 2)?;
+                let duration_seconds = value_f64(row, 3)?;
+                let jump_ms = jump_seconds * 1000.0;
+                // A corrupt legacy row without a readable start falls back to
+                // the adjusted start implied by the stored end and duration:
+                // start was moved +1 s and end -1 s, hence the 2 s.
+                let start_ms = parse_clock_seconds(&start)
+                    .map(|seconds| seconds * 1000.0)
+                    .unwrap_or_else(|| {
+                        (jump_seconds - duration_seconds + 2.0).clamp(0.0, jump_seconds) * 1000.0
+                    });
+                let end_ms = parse_clock_seconds(&end)
+                    .map(|seconds| seconds * 1000.0)
+                    .unwrap_or(jump_ms);
+                Ok(Silence {
+                    start_ms,
+                    end_ms,
+                    jump_ms,
+                    duration_ms: duration_seconds * 1000.0,
+                })
+            })
+            .map_err(Self::error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Self::error)?;
+        Ok(rows)
+    }
+
+    fn replace_silences(&mut self, path: &Path, silences: &[Silence]) -> Result<(), StoreError> {
+        let stored_key = self.stored_job_key(path)?;
+        let (key, uri) = key_variants(Path::new(&stored_key));
+        let transaction = self.conn.transaction().map_err(Self::error)?;
+        transaction
+            .execute(
+                "DELETE FROM silence WHERE AudioFile = ?1 OR AudioFile = ?2",
+                rusqlite::params![key, uri],
+            )
+            .map_err(Self::error)?;
+        for silence in silences {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO silence \
+                        (AudioFile, silence_start, silence_end, jump, duration) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        stored_key,
+                        silence.start_text(),
+                        silence.end_text(),
+                        silence.jump_ms / 1000.0,
+                        silence.duration_ms / 1000.0,
+                    ],
+                )
+                .map_err(Self::error)?;
+        }
+        transaction.commit().map_err(Self::error)
+    }
 }
 
 impl WriterData for SqliteJobStore {
@@ -527,6 +613,27 @@ fn key_variants(path: &Path) -> (String, String) {
     let plain = text.strip_prefix("file://").unwrap_or(&text).to_string();
     let uri = format!("file://{plain}");
     (plain, uri)
+}
+
+/// Parse the reference's `calc_Timestamp` output back to seconds.
+///
+/// The legacy `silence_start`/`silence_end` columns are `TEXT`, holding
+/// `MM:SS` or `HH:MM:SS`. A fractional value is accepted defensively.
+fn parse_clock_seconds(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let parts: Vec<f64> = text
+        .split(':')
+        .map(|part| part.trim().parse::<f64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    match parts.as_slice() {
+        [seconds] => Some(*seconds),
+        [minutes, seconds] => Some(minutes * 60.0 + seconds),
+        [hours, minutes, seconds] => Some(hours * 3600.0 + minutes * 60.0 + seconds),
+        _ => None,
+    }
 }
 
 /// Column positions found in the `Fs3` query, tolerant of old databases that
@@ -960,6 +1067,89 @@ mod tests {
             .record_recent(&RecentEntry::new(Path::new("/media/d.flac"), "00:00"), 0)
             .expect("clear");
         assert!(store.recent(10).expect("recent").is_empty());
+    }
+
+    #[test]
+    fn silences_round_trip_in_the_legacy_columns_and_replace_on_repeat() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let audio = Path::new("/media/tone.flac");
+
+        let first = vec![
+            Silence::new(11_000.0, 19_000.0, 10_600.0),
+            Silence::new(31_000.0, 44_000.0, 14_200.0),
+        ];
+        store.replace_silences(audio, &first).expect("insert");
+        assert_eq!(store.silences(audio).expect("read"), first);
+
+        let second = vec![Silence::new(5_000.0, 8_000.0, 4_000.0)];
+        store.replace_silences(audio, &second).expect("replace");
+        assert_eq!(store.silences(audio).expect("read"), second);
+
+        let rows: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM silence", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(rows, 1);
+        let stored: (String, String, f64, f64) = store
+            .conn
+            .query_row(
+                "SELECT silence_start, silence_end, jump, duration FROM silence",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("row");
+        assert_eq!(stored.0, "00:05");
+        assert_eq!(stored.1, "00:08");
+        assert_eq!(stored.2, 8.0);
+        assert_eq!(stored.3, 4.0);
+    }
+
+    #[test]
+    fn silences_follow_a_file_uri_key() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        store
+            .conn
+            .execute_batch("INSERT INTO Fs3 (AudioFile) VALUES ('file:///media/tone.flac');")
+            .expect("job");
+
+        store
+            .replace_silences(
+                Path::new("/media/tone.flac"),
+                &[Silence::new(1_000.0, 2_000.0, 1_000.0)],
+            )
+            .expect("insert");
+        let key: String = store
+            .conn
+            .query_row("SELECT AudioFile FROM silence", [], |row| row.get(0))
+            .expect("key");
+        assert_eq!(key, "file:///media/tone.flac");
+        assert_eq!(
+            store.silences(Path::new("/media/tone.flac")).expect("read"),
+            vec![Silence::new(1_000.0, 2_000.0, 1_000.0)]
+        );
+    }
+
+    #[test]
+    fn legacy_silence_text_timestamps_are_parsed() {
+        let (_directory, path) = database();
+        let store = SqliteJobStore::open(&path).expect("open");
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO silence (AudioFile, silence_start, silence_end, jump, duration) \
+                 VALUES ('/media/tone.flac', '01:02:03', '01:02:19', 3739, 16.0), \
+                        ('/media/tone.flac', '00:10', '00:20', 20, 10.0);",
+            )
+            .expect("rows");
+
+        let silences = store.silences(Path::new("/media/tone.flac")).expect("read");
+        assert_eq!(silences.len(), 2);
+        assert_eq!(silences[0].start_ms, 10_000.0);
+        assert_eq!(silences[1].start_ms, 3_723_000.0);
+        assert_eq!(silences[1].end_ms, 3_739_000.0);
+        assert_eq!(silences[1].jump_target().as_f64(), 3_723_000.0);
     }
 
     #[test]

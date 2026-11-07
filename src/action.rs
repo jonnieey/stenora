@@ -64,6 +64,23 @@ pub enum Action {
     ToggleZoom,
     /// Mark the current job finished (the Writer `mark` macro).
     MarkFinished,
+    /// Detect silences in the current file and register them.
+    DetectSilences,
+    /// Show the silences registered for the current file.
+    ListSilences,
+    /// Seek to the reference's jump point for the previous silence.
+    PreviousSilence,
+    /// Seek to the reference's jump point for the next silence.
+    NextSilence,
+    /// Seek to the start of the 1-based silence in the registered list.
+    JumpToSilence { index: usize },
+    /// Turn automatic silence skipping on or off.
+    SetSilenceJump { enabled: bool },
+    /// Flip automatic silence skipping.
+    ToggleSilenceJump,
+    /// Write a reduced copy of the current file, with gaps capped at
+    /// `max_seconds` (or the configured default when `None`).
+    ReduceSilences { max_seconds: Option<Secs> },
 }
 
 impl Action {
@@ -88,6 +105,14 @@ impl Action {
             Self::ClearLoop => "loop-clear",
             Self::ToggleZoom => "zoom",
             Self::MarkFinished => "mark-finished",
+            Self::DetectSilences => "silence-detect",
+            Self::ListSilences => "silence-list",
+            Self::PreviousSilence => "silence-prev",
+            Self::NextSilence => "silence-next",
+            Self::JumpToSilence { .. } => "silence-goto",
+            Self::SetSilenceJump { .. } => "silence-jump",
+            Self::ToggleSilenceJump => "silence-jump-toggle",
+            Self::ReduceSilences { .. } => "silence-reduce",
         }
     }
 }
@@ -192,6 +217,26 @@ pub fn parse_action(line: &str, defaults: &ActionDefaults) -> Result<Action, Act
         "loop" => parse_loop(&args),
         "zoom" => no_args(&verb, &args, Action::ToggleZoom),
         "mark" | "mark-finished" => no_args(&verb, &args, Action::MarkFinished),
+        "silence-detect" | "detect-silences" => no_args(&verb, &args, Action::DetectSilences),
+        "silence-list" | "silences" | "list-silences" => {
+            no_args(&verb, &args, Action::ListSilences)
+        }
+        "silence-prev" | "prev-silence" | "previous-silence" => {
+            no_args(&verb, &args, Action::PreviousSilence)
+        }
+        "silence-next" | "next-silence" => no_args(&verb, &args, Action::NextSilence),
+        "silence-goto" | "silence-jump-to" => {
+            let value = one_arg(&verb, &args)?;
+            let index = value
+                .parse::<usize>()
+                .map_err(|_| ActionParseError::new(format!("{value:?} is not a silence number")))?;
+            if index == 0 {
+                return Err(ActionParseError::new("silence numbers start at 1"));
+            }
+            Ok(Action::JumpToSilence { index })
+        }
+        "silence-jump" => parse_silence_jump(&args),
+        "silence-reduce" | "reduce-silences" => parse_reduce(&verb, &args),
         other => Err(ActionParseError::new(format!(
             "unknown command {other:?}; type `help` for the command list"
         ))),
@@ -316,6 +361,45 @@ fn parse_loop(args: &[&str]) -> Result<Action, ActionParseError> {
         _ => Err(ActionParseError::new(
             "loop takes either two positions or start/end/off",
         )),
+    }
+}
+
+fn parse_silence_jump(args: &[&str]) -> Result<Action, ActionParseError> {
+    match args {
+        [] => Ok(Action::ToggleSilenceJump),
+        [value] => match value.to_ascii_lowercase().as_str() {
+            "on" | "true" | "1" => Ok(Action::SetSilenceJump { enabled: true }),
+            "off" | "false" | "0" => Ok(Action::SetSilenceJump { enabled: false }),
+            "toggle" => Ok(Action::ToggleSilenceJump),
+            _ => Err(ActionParseError::new(
+                "silence-jump takes on, off or toggle (default toggle)",
+            )),
+        },
+        _ => Err(ActionParseError::new(
+            "silence-jump takes at most one argument",
+        )),
+    }
+}
+
+fn parse_reduce(verb: &str, args: &[&str]) -> Result<Action, ActionParseError> {
+    match args {
+        [] => Ok(Action::ReduceSilences { max_seconds: None }),
+        [value] => {
+            let seconds = value.parse::<f64>().map_err(|_| {
+                ActionParseError::new(format!("{value:?} is not a number of seconds"))
+            })?;
+            if !seconds.is_finite() || seconds <= 0.0 {
+                return Err(ActionParseError::new(
+                    "the reduced silence length must be a positive number of seconds",
+                ));
+            }
+            Ok(Action::ReduceSilences {
+                max_seconds: Some(Secs::new(seconds)),
+            })
+        }
+        _ => Err(ActionParseError::new(format!(
+            "{verb} takes at most one number of seconds"
+        ))),
     }
 }
 
@@ -447,6 +531,37 @@ mod tests {
     }
 
     #[test]
+    fn parses_silence_commands() {
+        assert_eq!(action("silence-detect"), Action::DetectSilences);
+        assert_eq!(action("detect-silences"), Action::DetectSilences);
+        assert_eq!(action("silences"), Action::ListSilences);
+        assert_eq!(action("silence-list"), Action::ListSilences);
+        assert_eq!(action("silence-prev"), Action::PreviousSilence);
+        assert_eq!(action("prev-silence"), Action::PreviousSilence);
+        assert_eq!(action("silence-next"), Action::NextSilence);
+        assert_eq!(action("silence-goto 2"), Action::JumpToSilence { index: 2 });
+        assert_eq!(action("silence-jump"), Action::ToggleSilenceJump);
+        assert_eq!(
+            action("silence-jump on"),
+            Action::SetSilenceJump { enabled: true }
+        );
+        assert_eq!(
+            action("silence-jump off"),
+            Action::SetSilenceJump { enabled: false }
+        );
+        assert_eq!(
+            action("silence-reduce"),
+            Action::ReduceSilences { max_seconds: None }
+        );
+        assert_eq!(
+            action("silence-reduce 0.4"),
+            Action::ReduceSilences {
+                max_seconds: Some(Secs::new(0.4))
+            }
+        );
+    }
+
+    #[test]
     fn rejects_unknown_and_malformed_commands() {
         for input in [
             "",
@@ -465,6 +580,11 @@ mod tests {
             "loop",
             "loop 1:00",
             "loop 5:00 4:00",
+            "silence-jump maybe",
+            "silence-goto 0",
+            "silence-goto two",
+            "silence-reduce 0",
+            "silence-reduce fast",
         ] {
             assert!(
                 parse_action(input, &defaults()).is_err(),

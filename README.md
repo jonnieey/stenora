@@ -7,10 +7,11 @@ timestamp conventions the existing documents rely on.
 
 This repository is in its **early implementation** phase: the timestamp
 formatter, configuration, style resolution, `ts --at`, local playback with
-mpv (`play` and `serve`), the Linux foot pedal, the job/recent database and the
-complete 8.6.0 LibreOffice protocol are implemented, including document
-linking, loading by linked name, speaker/phrase insertion, pedal enumeration,
-invoice/client reads and the shortcut state. The TUI and the interactive
+mpv (`play` and `serve`), silence detection and navigation, the Linux foot
+pedal, the job/recent database and the complete 8.6.0 LibreOffice protocol are
+implemented, including document linking, loading by linked name,
+speaker/phrase insertion, pedal enumeration, invoice/client reads and the
+shortcut state. The TUI and the interactive
 panels arrive with later tickets. The Python implementation's behaviour is
 pinned by committed artefacts so those later tickets can be verified against
 them rather than against memory.
@@ -108,6 +109,12 @@ faster | slower | normal
 volume N | volume +N | volume -N | volume-up | volume-down
 mute [on|off|toggle]
 loop START END | loop start | loop end | loop off
+silence-detect
+silences
+silence-prev | silence-next
+silence-goto N
+silence-jump [on|off|toggle]
+silence-reduce [SECONDS]
 status
 quit
 ```
@@ -134,6 +141,29 @@ does not stop the stream.
 
 mpv is a runtime dependency. If the binary is missing, `play`/`serve` print one
 clear error and exit non-zero. `--mpv PATH` overrides the binary.
+
+## Silences
+
+`silence-detect` runs ffmpeg's `volumedetect` to find the file's mean volume,
+then `silencedetect` at `mean - silence.db_modifier` dB. Each gap is stored per
+job in the legacy `silence` table with its start, end, jump point and duration.
+As in the reference, a start is moved one second forward and an end one second
+back so words at either edge are not cut, and re-running detection replaces the
+previous rows instead of appending.
+
+`silence-prev`/`silence-next` (the reference's F8/F9) seek to the guarded point
+just before the previous or next registered gap; `silence-goto N` seeks to the
+start of one row in the list. `silence-jump on` makes
+playback skip a registered gap automatically when it reaches the gap's start;
+it refuses to turn on when no silences are registered. `silences` lists what is
+registered. A file with no rows reports that clearly instead of failing.
+
+`silence-reduce [SECONDS]` writes a new `<name>_reduced<ext>` file beside the
+original using sox, capping every gap at the configured
+`silence.reduce_max_seconds` (or the given number). The original is never
+modified.
+
+ffmpeg and sox are runtime dependencies of the silence commands.
 
 ## LibreOffice protocol
 

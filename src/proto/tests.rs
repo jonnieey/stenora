@@ -1402,6 +1402,21 @@ impl crate::domain::JobStore for OneJobStore {
     ) -> Result<Vec<crate::domain::RecentEntry>, crate::domain::StoreError> {
         Ok(Vec::new())
     }
+
+    fn silences(
+        &self,
+        _path: &std::path::Path,
+    ) -> Result<Vec<crate::domain::Silence>, crate::domain::StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn replace_silences(
+        &mut self,
+        _path: &std::path::Path,
+        _silences: &[crate::domain::Silence],
+    ) -> Result<(), crate::domain::StoreError> {
+        Ok(())
+    }
 }
 
 #[test]
