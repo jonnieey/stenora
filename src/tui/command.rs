@@ -1,0 +1,529 @@
+//! Command-mode parsing, completion and history.
+//!
+//! A command is either a screen command (`open`, `browse`, `focus`, …), a
+//! queue subcommand, or any playback action the command line understands. The
+//! last form keeps every action reachable even when it has no key binding.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::action::{parse_action, Action, ActionDefaults};
+use crate::duration::parse_position;
+
+use super::app::Pane;
+use super::browser::expand_path;
+use super::input::{token_range, TextInput};
+
+/// A screen command or one or more playback actions.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiCommand {
+    /// Dispatch through the engine's action vocabulary.
+    Actions(Vec<Action>),
+    /// Open a file directly.
+    Open(PathBuf),
+    /// Open the file browser, optionally at a directory.
+    Browse(Option<PathBuf>),
+    /// Reload the recent list.
+    Recent,
+    /// Focus a panel.
+    Focus(Pane),
+    /// Enable, disable or toggle mouse capture.
+    Mouse(Option<bool>),
+    /// Show the help overlay.
+    Help,
+    /// Leave the screen.
+    Quit,
+}
+
+/// A completion candidate and its short description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub value: String,
+    pub description: String,
+}
+
+/// Commands offered by completion, in display order.
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("help", "show modes, keys and commands"),
+    ("open", "open a media file"),
+    ("browse", "keyboard file browser"),
+    ("recent", "reload recent files"),
+    ("focus", "focus queue, recent or log"),
+    ("queue", "add, list, remove or play the queue"),
+    ("mouse", "enable, disable or toggle mouse capture"),
+    ("quit", "leave the screen"),
+    ("play", "start or resume playback"),
+    ("pause", "pause playback"),
+    ("play-pause", "toggle playback"),
+    ("stop", "stop and unload"),
+    ("seek", "seek to a position, e.g. seek 12:30"),
+    ("jump", "jump by an offset, e.g. jump -4"),
+    ("back", "jump back"),
+    ("forward", "jump forward"),
+    ("rate", "set the playback rate"),
+    ("faster", "increase the rate"),
+    ("slower", "decrease the rate"),
+    ("normal", "return to normal speed"),
+    ("volume", "set or step volume"),
+    ("volume-up", "raise volume"),
+    ("volume-down", "lower volume"),
+    ("mute", "toggle mute"),
+    ("loop", "set, mark or clear loop points"),
+    ("silence-detect", "detect silences"),
+    ("silences", "list registered silences"),
+    ("silence-prev", "jump to the previous silence"),
+    ("silence-next", "jump to the next silence"),
+    ("silence-goto", "jump to silence N"),
+    ("silence-jump", "toggle automatic silence skipping"),
+    ("silence-reduce", "write a reduced copy"),
+    ("queue-add", "add a file to the queue"),
+    ("queue-list", "list the queue"),
+    ("queue-remove", "remove a file from the queue"),
+    ("queue-clear", "clear the queue"),
+    ("queue-next", "open the next queued file"),
+    ("queue-prev", "open the previous queued file"),
+    ("queue-play", "play the queue in order"),
+    ("queue-random", "play the queue at random"),
+    ("delete-job", "delete a job record"),
+    ("mark-finished", "mark the current job finished"),
+];
+
+const QUEUE_SUBCOMMANDS: &[(&str, &str)] = &[
+    ("add", "add files to the queue"),
+    ("list", "list the queue"),
+    ("remove", "remove files from the queue"),
+    ("clear", "clear the queue"),
+    ("next", "open the next queued file"),
+    ("prev", "open the previous queued file"),
+    ("play", "play the queue in order"),
+    ("random", "play the queue at random"),
+];
+
+/// Parse one submitted command line.
+pub fn parse(line: &str, defaults: &ActionDefaults) -> Result<UiCommand, String> {
+    let words = split_words(line)?;
+    let Some(verb) = words.first() else {
+        return Err("empty command".to_string());
+    };
+    let verb = verb.to_ascii_lowercase();
+
+    match verb.as_str() {
+        "help" => no_args(&words, UiCommand::Help),
+        "quit" | "exit" | "q" => no_args(&words, UiCommand::Quit),
+        "recent" => no_args(&words, UiCommand::Recent),
+        "open" | "edit" => {
+            let path = path_argument(&words, "open needs a file path")?;
+            Ok(UiCommand::Open(expand_path(&path)))
+        }
+        "browse" | "files" => {
+            let path = if words.len() > 1 {
+                Some(expand_path(&words[1..].join(" ")))
+            } else {
+                None
+            };
+            Ok(UiCommand::Browse(path))
+        }
+        "focus" => {
+            let target = words.get(1).ok_or("focus needs queue, recent or log")?;
+            let pane = match target.to_ascii_lowercase().as_str() {
+                "queue" => Pane::Queue,
+                "recent" => Pane::Recent,
+                "log" | "messages" => Pane::Log,
+                other => return Err(format!("unknown pane {other:?}; use queue, recent or log")),
+            };
+            ok_exact(&words, 2, UiCommand::Focus(pane))
+        }
+        "mouse" => {
+            let mode = match words.get(1).map(|value| value.to_ascii_lowercase()) {
+                None => None,
+                Some(value) if value == "on" => Some(true),
+                Some(value) if value == "off" => Some(false),
+                Some(value) if value == "toggle" => None,
+                Some(other) => {
+                    return Err(format!(
+                        "unknown mouse mode {other:?}; use on, off or toggle"
+                    ))
+                }
+            };
+            ok_exact(&words, 2, UiCommand::Mouse(mode))
+        }
+        "queue" => parse_queue(&words),
+        "delete" => {
+            let path = if words.len() > 1 {
+                Some(expand_path(&words[1..].join(" ")))
+            } else {
+                None
+            };
+            Ok(UiCommand::Actions(vec![Action::DeleteJob { path }]))
+        }
+        _ => {
+            if words.len() == 1 {
+                if let Ok(position) = parse_position(&verb) {
+                    return Ok(UiCommand::Actions(vec![Action::Seek { position }]));
+                }
+            }
+            parse_action(line, defaults)
+                .map(|action| UiCommand::Actions(vec![action]))
+                .map_err(|error| error.to_string())
+        }
+    }
+}
+
+fn parse_queue(words: &[String]) -> Result<UiCommand, String> {
+    let subcommand = words
+        .get(1)
+        .ok_or("queue needs add, list, remove, clear, next, prev, play or random")?
+        .to_ascii_lowercase();
+    let arguments = &words[2..];
+    let action = match subcommand.as_str() {
+        "add" => Action::QueueAdd {
+            paths: arguments.iter().map(|path| expand_path(path)).collect(),
+        },
+        "list" => {
+            if !arguments.is_empty() {
+                return Err("queue list takes no arguments".to_string());
+            }
+            Action::QueueList
+        }
+        "remove" => {
+            if arguments.is_empty() {
+                Action::QueueRemove { path: None }
+            } else if arguments.len() == 1 {
+                Action::QueueRemove {
+                    path: Some(expand_path(&arguments[0])),
+                }
+            } else {
+                return Ok(UiCommand::Actions(
+                    arguments
+                        .iter()
+                        .map(|path| Action::QueueRemove {
+                            path: Some(expand_path(path)),
+                        })
+                        .collect(),
+                ));
+            }
+        }
+        "clear" => {
+            if !arguments.is_empty() {
+                return Err("queue clear takes no arguments".to_string());
+            }
+            Action::QueueClear
+        }
+        "next" => Action::QueueNext,
+        "prev" | "previous" => Action::QueuePrevious,
+        "play" => Action::QueuePlay,
+        "random" => Action::QueueRandom,
+        other => {
+            return Err(format!(
+                "unknown queue subcommand {other:?}; use add, list, remove, clear, next, prev, play or random"
+            ))
+        }
+    };
+    Ok(UiCommand::Actions(vec![action]))
+}
+
+fn no_args(words: &[String], command: UiCommand) -> Result<UiCommand, String> {
+    if words.len() == 1 {
+        Ok(command)
+    } else {
+        Err(format!("{} takes no arguments", words[0]))
+    }
+}
+
+fn ok_exact(words: &[String], expected: usize, command: UiCommand) -> Result<UiCommand, String> {
+    if words.len() <= expected {
+        Ok(command)
+    } else {
+        Err(format!(
+            "{} takes at most {} argument",
+            words[0],
+            expected - 1
+        ))
+    }
+}
+
+fn path_argument(words: &[String], message: &str) -> Result<String, String> {
+    if words.len() < 2 {
+        return Err(message.to_string());
+    }
+    Ok(words[1..].join(" "))
+}
+
+/// Split a command line into words, honouring single and double quotes and
+/// backslash escapes.
+pub fn split_words(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut started = false;
+
+    for character in line.chars() {
+        if escaped {
+            current.push(character);
+            escaped = false;
+            started = true;
+            continue;
+        }
+        if character == '\\' && quote != Some('\'') {
+            escaped = true;
+            started = true;
+            continue;
+        }
+        match quote {
+            Some(open) if character == open => {
+                quote = None;
+                started = true;
+            }
+            Some(_) => current.push(character),
+            None if character == '\'' || character == '"' => {
+                quote = Some(character);
+                started = true;
+            }
+            None if character.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            None => {
+                current.push(character);
+                started = true;
+            }
+        }
+    }
+    if escaped {
+        current.push('\\');
+    }
+    if let Some(open) = quote {
+        return Err(format!("unclosed {open} quote"));
+    }
+    if started {
+        words.push(current);
+    }
+    Ok(words)
+}
+
+/// Completion candidates for the token at the cursor.
+pub fn suggestions(line: &str, cursor: usize) -> Vec<Suggestion> {
+    let (start, end) = token_range(line, cursor);
+    let token = &line[start..end];
+    let before = line[..start].trim_end();
+
+    let words = split_words(before).unwrap_or_default();
+    if words.is_empty() {
+        return matching_commands(token);
+    }
+
+    match words[0].to_ascii_lowercase().as_str() {
+        "queue" if words.len() == 1 => matching(token, QUEUE_SUBCOMMANDS),
+        "queue" if words.len() == 2 && matches!(words[1].as_str(), "add" | "remove") => {
+            path_suggestions(token)
+        }
+        "focus" if words.len() == 1 => matching(
+            token,
+            &[
+                ("queue", "job queue"),
+                ("recent", "recent files"),
+                ("log", "message log"),
+            ],
+        ),
+        "mouse" if words.len() == 1 => matching(
+            token,
+            &[
+                ("on", "capture mouse events"),
+                ("off", "restore terminal text selection"),
+                ("toggle", "flip mouse capture"),
+            ],
+        ),
+        "open" | "edit" | "browse" | "files" | "delete" => path_suggestions(token),
+        _ => Vec::new(),
+    }
+}
+
+fn matching_commands(prefix: &str) -> Vec<Suggestion> {
+    matching(prefix, COMMANDS)
+}
+
+fn matching(prefix: &str, table: &[(&str, &str)]) -> Vec<Suggestion> {
+    let lower = prefix.to_ascii_lowercase();
+    table
+        .iter()
+        .filter(|(value, _)| value.starts_with(&lower))
+        .map(|(value, description)| Suggestion {
+            value: (*value).to_string(),
+            description: (*description).to_string(),
+        })
+        .collect()
+}
+
+fn path_suggestions(token: &str) -> Vec<Suggestion> {
+    let expanded = expand_path(token);
+    let (directory, prefix, display_prefix) = if token.is_empty() {
+        (PathBuf::from("."), String::new(), String::new())
+    } else if token.ends_with('/') {
+        (expanded.clone(), String::new(), token.to_string())
+    } else {
+        let directory = expanded
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let prefix = expanded
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let display_prefix = token
+            .char_indices()
+            .rev()
+            .find(|(_, character)| *character == '/')
+            .map(|(index, character)| token[..index + character.len_utf8()].to_string())
+            .unwrap_or_default();
+        (directory, prefix, display_prefix)
+    };
+
+    let Ok(read) = fs::read_dir(&directory) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<(String, bool)> = read
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !prefix.starts_with('.') && name.starts_with('.') {
+                return None;
+            }
+            if !name
+                .to_ascii_lowercase()
+                .starts_with(&prefix.to_ascii_lowercase())
+            {
+                return None;
+            }
+            let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+            Some((name, is_dir))
+        })
+        .collect();
+    entries.sort_by(|left, right| {
+        right
+            .1
+            .cmp(&left.1)
+            .then_with(|| left.0.to_lowercase().cmp(&right.0.to_lowercase()))
+    });
+
+    entries
+        .into_iter()
+        .take(20)
+        .map(|(name, is_dir)| {
+            let mut value = format!("{display_prefix}{name}");
+            if is_dir {
+                value.push('/');
+            }
+            Suggestion {
+                value: quote_if_needed(&value),
+                description: if is_dir { "directory" } else { "file" }.to_string(),
+            }
+        })
+        .collect()
+}
+
+fn quote_if_needed(value: &str) -> String {
+    if value.contains(' ') || value.contains('\t') {
+        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        value.to_string()
+    }
+}
+
+/// Apply the selected completion to the input.
+///
+/// No trailing space is inserted, so pressing Tab again cycles through the
+/// remaining candidates for the same token.
+pub fn apply(input: &mut TextInput, value: &str) {
+    let (start, end) = token_range(input.text(), input.cursor());
+    let mut replacement = input.text().to_string();
+    replacement.replace_range(start..end, value);
+    input.set_text(&replacement);
+    input.set_cursor(start + value.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults() -> ActionDefaults {
+        ActionDefaults::default()
+    }
+
+    #[test]
+    fn playback_actions_and_numeric_seeks_parse() {
+        assert_eq!(
+            parse("jump -4", &defaults()).expect("jump"),
+            UiCommand::Actions(vec![Action::Jump {
+                by: crate::time::Secs::new(-4.0)
+            }])
+        );
+        assert_eq!(
+            parse("1:02", &defaults()).expect("seek"),
+            UiCommand::Actions(vec![Action::Seek {
+                position: crate::time::Millis::new(62_000.0)
+            }])
+        );
+    }
+
+    #[test]
+    fn screen_and_queue_commands_parse() {
+        assert_eq!(parse("help", &defaults()), Ok(UiCommand::Help));
+        assert_eq!(
+            parse("focus log", &defaults()),
+            Ok(UiCommand::Focus(Pane::Log))
+        );
+        assert_eq!(
+            parse("mouse off", &defaults()),
+            Ok(UiCommand::Mouse(Some(false)))
+        );
+        assert_eq!(
+            parse("queue add one.flac two.flac", &defaults()),
+            Ok(UiCommand::Actions(vec![Action::QueueAdd {
+                paths: vec![PathBuf::from("one.flac"), PathBuf::from("two.flac")]
+            }]))
+        );
+        assert_eq!(
+            parse("queue next", &defaults()),
+            Ok(UiCommand::Actions(vec![Action::QueueNext]))
+        );
+    }
+
+    #[test]
+    fn quoted_paths_are_one_argument() {
+        assert_eq!(
+            split_words("open \"a file.flac\"").expect("split"),
+            ["open", "a file.flac"]
+        );
+        assert_eq!(
+            parse("open 'dir/a file.flac'", &defaults()).expect("open"),
+            UiCommand::Open(PathBuf::from("dir/a file.flac"))
+        );
+        assert!(split_words("open 'unclosed").is_err());
+    }
+
+    #[test]
+    fn unknown_commands_report_a_useful_error() {
+        let error = parse("wobble", &defaults()).expect_err("unknown");
+        assert!(error.contains("wobble"), "{error}");
+    }
+
+    #[test]
+    fn suggestions_complete_commands_subcommands_and_arguments() {
+        let commands = suggestions("he", 2);
+        assert_eq!(commands[0].value, "help");
+
+        let queue = suggestions("queue a", 7);
+        assert_eq!(queue[0].value, "add");
+
+        let focus = suggestions("focus ", 6);
+        assert!(focus.iter().any(|suggestion| suggestion.value == "queue"));
+
+        let actions = COMMANDS.iter().map(|(verb, _)| *verb).collect::<Vec<_>>();
+        for verb in ["seek", "rate", "queue-play", "silence-goto"] {
+            assert!(actions.contains(&verb), "{verb}");
+        }
+    }
+}

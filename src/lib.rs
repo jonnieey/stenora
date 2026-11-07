@@ -5,8 +5,9 @@
 //! (I/O-free: it reaches the player, pedal and external tools only through
 //! traits), the mpv adapter, the Linux pedal reader, silence detection and
 //! reduction, queue and batch play-through, the SQLite
-//! job/recent/silence/queue store, and the terminal transport screen. The
-//! interactive panels arrive with later tickets.
+//! job/recent/silence/queue store, and the keyboard-first terminal interface
+//! with transport, queue, recent and log panes, a file browser, a command line
+//! and a help overlay.
 
 pub mod action;
 pub mod cli;

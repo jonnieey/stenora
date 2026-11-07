@@ -609,6 +609,7 @@ pub fn run_tui(args: TuiArgs) -> Result<(), CliError> {
         theme: (&config.tui.colours).into(),
         layout: config.tui.layout,
         keymap,
+        defaults: action_defaults(&config),
         notices: keymap_issues.iter().map(ToString::to_string).collect(),
     };
     tui::run(&mut engine, protocol.as_mut(), file, options).map_err(CliError::Tui)

@@ -291,8 +291,9 @@ pub enum QueueAddOutcome {
 }
 
 /// One row of the legacy `Recent` table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecentEntry {
+    #[serde(serialize_with = "serialize_path")]
     pub filename: PathBuf,
     /// A resume position as `MM:SS` or `HH:MM:SS`, matching `calc_Timestamp`.
     pub position: String,

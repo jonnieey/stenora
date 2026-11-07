@@ -12,11 +12,11 @@ pedal, the job/recent database, the job queue and batch play-through, and the
 complete 8.6.0 LibreOffice protocol are implemented, including document
 linking, loading by linked name,
 speaker/phrase insertion, pedal enumeration, invoice/client reads and the
-shortcut state, and the keyboard-first transport screen (`stenora tui`) with
-its configurable, modal vim and classic keymaps. The interactive panels and
-command palette arrive with later tickets. The Python implementation's
-behaviour is pinned by committed artefacts so those later tickets can be
-verified against them rather than against memory.
+shortcut state, and the keyboard-first terminal interface (`stenora tui`) with
+its configurable, modal vim and classic keymaps, queue, recent and log panes,
+keyboard file browser, command line and help overlay. The Python
+implementation's behaviour is pinned by committed artefacts so later tickets
+can be verified against them rather than against memory.
 
 ## Layout
 
@@ -154,9 +154,9 @@ clear error and exit non-zero. `--mpv PATH` overrides the binary.
 ## Terminal interface
 
 `stenora tui` replaces the old window for everyday work. It shows the file,
-position, total length, progress bar and playback state, with a status area for
-the last action and the last LibreOffice request, and a short recent-message
-list:
+position, total length, progress bar and playback state, a status area for the
+last action and the last LibreOffice request, and three panes: the job queue,
+recent files with their resume positions, and an independently scrolling log:
 
 ```sh
 stenora tui interview.flac
@@ -182,6 +182,14 @@ The default `vim` preset in `keybind.toml` covers the whole transcription loop:
 | `+` / `-`, `r` | faster / slower, normal speed |
 | `>` / `<`, `m` | volume up / down, mute |
 | `[` / `]` | previous / next silence |
+| `tab` / `shift+tab` | focus the next / previous pane |
+| `j` / `k`, `g` / `G` | move the selection or scroll the focused pane |
+| `enter` | open the selected queue or recent file |
+| `d` | remove the selected queue entry |
+| `e` | open the keyboard file browser |
+| `?` | show the help overlay |
+| `R` | reload the queue and recent lists |
+| `ctrl+t` | toggle mouse capture |
 | `i`, `v`, `:`, `/` | insert, visual, command and search modes |
 
 `Esc` or `Ctrl+C` quits from normal mode. A prefix such as `T` or `z` opens the
@@ -191,8 +199,29 @@ silences. `preset = "classic"` switches to the historical function keys
 (`F1`–`F10`) and the reference's `Ctrl`/`Alt` menu accelerators. Individual
 normal-mode sequences override the preset in `[keys]`; an empty action unbinds
 one, and invalid or conflicting sequences are reported by
-`stenora config check` and when the screen starts. Panels and the command
-palette arrive with a later ticket.
+`stenora config check` and when the screen starts. `?` lists every mode, key
+sequence and command in one place.
+
+The file browser is entirely keyboard-driven: `j`/`k` move, `enter` or `l`
+opens a directory or chooses a file, `h` goes to the parent, `.` toggles
+dotfiles, `a` adds the selected file to the queue and `Esc` closes it. Queue
+rows are opened with `enter`; `d` removes the selected queue entry. Opening a
+recent entry seeks to its saved resume position.
+
+`:` opens the command line when an action has no comfortable binding. It
+accepts every playback spelling (`:rate 1.5`, `:seek 12:30`, `:jump -4`), a
+bare position (`:12:30`), and screen commands: `open`, `browse`, `recent`,
+`focus queue|recent|log`, `mouse on|off|toggle`,
+`queue add|list|remove|clear|next|prev|play|random`, `delete-job`, and `quit`. `Tab` completes command names,
+queue subcommands and file paths; `Up`/`Down` walk the history; quoted arguments
+keep paths with spaces. `/` filters the queue and recent panes, and `Esc`
+clears a pending prompt.
+
+Mouse capture is on by default (`layout.mouse = true`). Clicking the progress
+bar seeks, clicking a list row focuses and selects it, and the wheel scrolls the
+pane under the pointer. Every pointer action has a keyboard equivalent. Toggle
+capture with `ctrl+t` or `:mouse off` to restore the terminal's own text
+selection; the status line shows `mouse off`.
 
 ## Silences
 

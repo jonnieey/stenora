@@ -56,7 +56,7 @@ impl Mode {
     pub fn hint(self) -> &'static str {
         match self {
             Self::Normal => {
-                "space play/pause   s stop   h/l jump   H/L long   t/u/T stamps   z loop   i insert   q quit"
+                "space play/pause   h/l jump   tab pane   j/k move   enter open   : command   e files   ? help   i insert   q quit"
             }
             Self::Insert => "esc normal   ctrl+c quit",
             Self::Visual => "esc normal   ctrl+c quit",
@@ -137,7 +137,8 @@ impl Key {
     pub fn from_event(event: KeyEvent) -> Option<Self> {
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
         let alt = event.modifiers.contains(KeyModifiers::ALT);
-        let shift = event.modifiers.contains(KeyModifiers::SHIFT);
+        let back_tab = matches!(event.code, TerminalKeyCode::BackTab);
+        let shift = event.modifiers.contains(KeyModifiers::SHIFT) || back_tab;
 
         let kind = match event.code {
             TerminalKeyCode::Char(' ') => KeyKind::Space,
@@ -148,6 +149,9 @@ impl Key {
             TerminalKeyCode::Esc => KeyKind::Esc,
             TerminalKeyCode::Enter => KeyKind::Enter,
             TerminalKeyCode::Tab => KeyKind::Tab,
+            // Terminals report Shift+Tab as BackTab. Keep the shift flag so
+            // `shift+tab` resolves to the previous-pane binding.
+            TerminalKeyCode::BackTab => KeyKind::Tab,
             TerminalKeyCode::Backspace => KeyKind::Backspace,
             TerminalKeyCode::Delete => KeyKind::Delete,
             TerminalKeyCode::Insert => KeyKind::Insert,
@@ -448,6 +452,72 @@ impl fmt::Display for KeyParseError {
 
 impl std::error::Error for KeyParseError {}
 
+/// A screen-only action that does not belong to playback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenAction {
+    /// Move focus to the next pane.
+    FocusNext,
+    /// Move focus to the previous pane.
+    FocusPrevious,
+    /// Move the selection or scroll position up.
+    Up,
+    /// Move the selection or scroll position down.
+    Down,
+    /// Jump to the first entry or the top of the log.
+    Top,
+    /// Jump to the last entry or the bottom of the log.
+    Bottom,
+    /// Act on the focused pane's selected row.
+    Activate,
+    /// Remove or delete the focused pane's selected row.
+    Remove,
+    /// Open the keyboard file browser.
+    Browse,
+    /// Toggle the help overlay.
+    Help,
+    /// Scroll the log up one line.
+    ScrollUp,
+    /// Scroll the log down one line.
+    ScrollDown,
+    /// Scroll the log up one page.
+    PageUp,
+    /// Scroll the log down one page.
+    PageDown,
+    /// Reload the queue and recent lists.
+    Refresh,
+    /// Toggle mouse capture at runtime.
+    ToggleMouse,
+}
+
+impl ScreenAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FocusNext => "focus-next",
+            Self::FocusPrevious => "focus-previous",
+            Self::Up => "pane-up",
+            Self::Down => "pane-down",
+            Self::Top => "pane-top",
+            Self::Bottom => "pane-bottom",
+            Self::Activate => "pane-activate",
+            Self::Remove => "pane-remove",
+            Self::Browse => "browse",
+            Self::Help => "help",
+            Self::ScrollUp => "scroll-up",
+            Self::ScrollDown => "scroll-down",
+            Self::PageUp => "page-up",
+            Self::PageDown => "page-down",
+            Self::Refresh => "refresh",
+            Self::ToggleMouse => "toggle-mouse",
+        }
+    }
+}
+
+impl fmt::Display for ScreenAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// What one complete binding does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum KeyAction {
@@ -460,6 +530,8 @@ pub enum KeyAction {
     /// Select a timestamp kind for the status area. Insertion belongs to the
     /// Writer extension's timestamp macros; the TUI has no reverse channel.
     Timestamp(StampKind),
+    /// Control the panels, overlays or terminal behaviour.
+    Screen(ScreenAction),
 }
 
 impl KeyAction {
@@ -469,6 +541,7 @@ impl KeyAction {
             Self::Mode(mode) => format!("mode {}", mode.as_str()),
             Self::Quit => "quit".to_string(),
             Self::Timestamp(kind) => format!("timestamp {}", kind.as_str()),
+            Self::Screen(action) => action.as_str().to_string(),
         }
     }
 }
@@ -642,7 +715,7 @@ impl Keymap {
     /// The footer hint when no prefix is pending.
     pub fn hint(&self, mode: Mode) -> &'static str {
         if self.preset == KeybindPreset::Classic && mode == Mode::Normal {
-            "f1/f3 jump   f2 play/pause   f4 stop   f5/f6 frame   f7 loop   f8/f9 silence   f10 finished   esc quit"
+            "f1/f3 jump   f2 play/pause   f4 stop   f7 loop   f10 finished   tab pane   up/down move   enter open   ? help"
         } else {
             mode.hint()
         }
@@ -722,6 +795,28 @@ impl Keymap {
     }
 }
 
+fn parse_screen_action(value: &str) -> Option<ScreenAction> {
+    match value {
+        "focus-next" | "pane-next" | "next-pane" => Some(ScreenAction::FocusNext),
+        "focus-previous" | "focus-prev" | "pane-previous" => Some(ScreenAction::FocusPrevious),
+        "pane-up" | "list-up" => Some(ScreenAction::Up),
+        "pane-down" | "list-down" => Some(ScreenAction::Down),
+        "pane-top" | "list-top" => Some(ScreenAction::Top),
+        "pane-bottom" | "list-bottom" => Some(ScreenAction::Bottom),
+        "pane-activate" | "list-activate" => Some(ScreenAction::Activate),
+        "pane-remove" | "list-remove" => Some(ScreenAction::Remove),
+        "browse" | "file-browser" => Some(ScreenAction::Browse),
+        "help" => Some(ScreenAction::Help),
+        "scroll-up" => Some(ScreenAction::ScrollUp),
+        "scroll-down" => Some(ScreenAction::ScrollDown),
+        "page-up" | "scroll-page-up" => Some(ScreenAction::PageUp),
+        "page-down" | "scroll-page-down" => Some(ScreenAction::PageDown),
+        "refresh" | "reload" => Some(ScreenAction::Refresh),
+        "toggle-mouse" | "mouse-toggle" => Some(ScreenAction::ToggleMouse),
+        _ => None,
+    }
+}
+
 fn parse_key_action(value: &str, defaults: &ActionDefaults) -> Result<KeyAction, String> {
     let value = value.trim();
     if value.is_empty() {
@@ -742,6 +837,9 @@ fn parse_key_action(value: &str, defaults: &ActionDefaults) -> Result<KeyAction,
     }
     if lower == "quit" || lower == "exit" {
         return Ok(KeyAction::Quit);
+    }
+    if let Some(screen) = parse_screen_action(&lower) {
+        return Ok(KeyAction::Screen(screen));
     }
     if let Some(kind) = lower.strip_prefix("timestamp-") {
         let kind = match kind {
@@ -968,6 +1066,24 @@ const VIM_SPEC: &[(Mode, &str, &str)] = &[
     (Mode::Normal, "]", "silence-next"),
     (Mode::Normal, "{", "queue-prev"),
     (Mode::Normal, "}", "queue-next"),
+    // Panels, overlays and the file browser. `j`/`k` move a list selection;
+    // the same keys scroll the log when it has focus.
+    (Mode::Normal, "tab", "focus-next"),
+    (Mode::Normal, "shift+tab", "focus-previous"),
+    (Mode::Normal, "up", "pane-up"),
+    (Mode::Normal, "down", "pane-down"),
+    (Mode::Normal, "j", "pane-down"),
+    (Mode::Normal, "k", "pane-up"),
+    (Mode::Normal, "g", "pane-top"),
+    (Mode::Normal, "G", "pane-bottom"),
+    (Mode::Normal, "enter", "pane-activate"),
+    (Mode::Normal, "d", "pane-remove"),
+    (Mode::Normal, "e", "browse"),
+    (Mode::Normal, "?", "help"),
+    (Mode::Normal, "pageup", "page-up"),
+    (Mode::Normal, "pagedown", "page-down"),
+    (Mode::Normal, "R", "refresh"),
+    (Mode::Normal, "ctrl+t", "toggle-mouse"),
     // Mode switching and quitting.
     (Mode::Normal, "i", "mode-insert"),
     (Mode::Normal, "v", "mode-visual"),
@@ -1010,6 +1126,21 @@ const CLASSIC_SPEC: &[(Mode, &str, &str)] = &[
     (Mode::Normal, "ctrl+alt+q", "queue-next"),
     (Mode::Normal, "shift+alt+q", "queue-prev"),
     (Mode::Normal, "alt+r", "queue-random"),
+    // Panels, overlays and the file browser.
+    (Mode::Normal, "tab", "focus-next"),
+    (Mode::Normal, "shift+tab", "focus-previous"),
+    (Mode::Normal, "up", "pane-up"),
+    (Mode::Normal, "down", "pane-down"),
+    (Mode::Normal, "home", "pane-top"),
+    (Mode::Normal, "end", "pane-bottom"),
+    (Mode::Normal, "enter", "pane-activate"),
+    (Mode::Normal, "delete", "pane-remove"),
+    (Mode::Normal, "alt+e", "browse"),
+    (Mode::Normal, "?", "help"),
+    (Mode::Normal, "pageup", "page-up"),
+    (Mode::Normal, "pagedown", "page-down"),
+    (Mode::Normal, "R", "refresh"),
+    (Mode::Normal, "ctrl+t", "toggle-mouse"),
     (Mode::Normal, "ctrl+c", "quit"),
     (Mode::Normal, "esc", "quit"),
 ];
@@ -1192,6 +1323,60 @@ mod tests {
 
         for (text, expected) in cases {
             assert_eq!(resolve(&keymap, Mode::Normal, text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn screen_bindings_cover_panels_browser_help_and_mouse() {
+        let keymap = vim();
+        let cases = [
+            ("tab", ScreenAction::FocusNext),
+            ("shift+tab", ScreenAction::FocusPrevious),
+            ("j", ScreenAction::Down),
+            ("k", ScreenAction::Up),
+            ("g", ScreenAction::Top),
+            ("G", ScreenAction::Bottom),
+            ("enter", ScreenAction::Activate),
+            ("d", ScreenAction::Remove),
+            ("e", ScreenAction::Browse),
+            ("?", ScreenAction::Help),
+            ("pageup", ScreenAction::PageUp),
+            ("pagedown", ScreenAction::PageDown),
+            ("R", ScreenAction::Refresh),
+            ("ctrl+t", ScreenAction::ToggleMouse),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                resolve(&keymap, Mode::Normal, text),
+                KeyAction::Screen(expected),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_screen_action_has_a_configurable_spelling() {
+        for action in [
+            ScreenAction::FocusNext,
+            ScreenAction::FocusPrevious,
+            ScreenAction::Up,
+            ScreenAction::Down,
+            ScreenAction::Top,
+            ScreenAction::Bottom,
+            ScreenAction::Activate,
+            ScreenAction::Remove,
+            ScreenAction::Browse,
+            ScreenAction::Help,
+            ScreenAction::ScrollUp,
+            ScreenAction::ScrollDown,
+            ScreenAction::PageUp,
+            ScreenAction::PageDown,
+            ScreenAction::Refresh,
+            ScreenAction::ToggleMouse,
+        ] {
+            let parsed = parse_key_action(action.as_str(), &defaults())
+                .unwrap_or_else(|_| panic!("{}", action.as_str()));
+            assert_eq!(parsed, KeyAction::Screen(action));
         }
     }
 
@@ -1496,6 +1681,17 @@ mod tests {
                 ctrl: true,
                 alt: false,
                 shift: false,
+            })
+        );
+
+        let event = KeyEvent::new(TerminalKeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(
+            Key::from_event(event),
+            Some(Key {
+                kind: KeyKind::Tab,
+                ctrl: false,
+                alt: false,
+                shift: true,
             })
         );
     }

@@ -8,17 +8,17 @@
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────┐
-│ Mode         NORMAL                                                          │
-│ Last action  play-pause                                                      │
+│ Mode         NORMAL   Last action  play-pause                                │
 │ Extension    get_time                                                        │
 │ Message      linked document: interview.odt                                  │
 └──────────────────────────────────────────────────────────────────────────────┘
-┌ Messages ────────────────────────────────────────────────────────────────────┐
+┌ Queue (0)  * ────────────────────────┐┌ Recent (0) ──────────────────────────┐
+│queue is empty   :queue add FILE   e b││no recent files yet                   │
+│                                      ││                                      │
+└──────────────────────────────────────┘└──────────────────────────────────────┘
+┌ Log (3) ─────────────────────────────────────────────────────────────────────┐
 │file: /media/interview.flac                                                   │
 │state: playing                                                                │
 │linked document: interview.odt                                                │
-│                                                                              │
-│                                                                              │
-│                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
- NORMAL   space play/pause   s stop   h/l jump   H/L long   t/u/T stamps   z loo
+ NORMAL   space play/pause   h/l jump   tab pane   j/k move   enter open   : com

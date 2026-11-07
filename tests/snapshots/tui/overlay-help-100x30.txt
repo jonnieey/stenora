@@ -1,0 +1,30 @@
+┌ Stenora ─────────────────────────────────────────────────────────────────────────────────────────┐
+│ File  /media/interview.flac                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Transp┌ Help   j/k scroll   esc close ───────────────────────────────────────────────────┐───────┐
+│01:33.2│MODES                                                                             │       │
+│███    │  NORMAL   transport, panels and prefixes                                         │       │
+│1.25x  │  INSERT   text entry for the document                                            │       │
+│       │  VISUAL   selection mode                                                         │       │
+└───────│  COMMAND  : screen commands and playback actions                                 │───────┘
+┌ Status│  SEARCH   / filter the queue and recent panes                                    │───────┐
+│ Mode  │                                                                                  │       │
+│ Extens│PANELS                                                                            │       │
+│ Messag│  tab / shift+tab   focus the next or previous pane                               │       │
+└───────│  j / k / up / down move the selection or scroll the log                          │───────┘
+┌ Queue │  g / G / home/end  first or last row                                             │───────┐
+│queue i│  enter             open the selected queue or recent file                        │       │
+│       │  d / delete        remove the selected queue entry                               │       │
+│       │  e                 open the keyboard file browser                                │       │
+│       │  R                 reload queue and recent lists                                 │       │
+│       │                                                                                  │       │
+└───────│FILE BROWSER                                                                      │───────┘
+┌ Log (3│  j/k or up/down    move    enter or l  open a directory or choose a file         │───────┐
+│file: /│  h or left         parent  .          toggle dotfiles                            │       │
+│state: │  a                 add the selected file to the queue                            │       │
+│linked │  esc or q          close                                                         │       │
+│       │                                                                                  │       │
+│       └──────────────────────────────────────────────────────────────────────────────────┘       │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+ NORMAL   space play/pause   h/l jump   tab pane   j/k move   enter open   : command   e files   ? h

@@ -3,16 +3,18 @@
 //! These render through ratatui's test backend: the same `draw` function the
 //! real terminal uses, with no terminal, raw mode or engine involved.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ratatui::backend::TestBackend;
+use ratatui::layout::Rect;
 use ratatui::Terminal;
 
 use crate::config::LayoutConfig;
-use crate::engine::PlaybackState;
+use crate::domain::{JobStatus, QueueEntry, RecentEntry};
+use crate::engine::{Event, PlaybackState, QueueOrder, QueueState};
 use crate::keymap::{Key, KeyAction, KeyKind, KeyResult, Mode};
 
-use super::app::App;
+use super::app::{App, Pane};
 use super::ui::{self, Theme};
 
 fn layout() -> LayoutConfig {
@@ -378,4 +380,292 @@ fn theme_colours_parse_common_and_unknown_names() {
     assert_eq!(theme.panel, ratatui::style::Color::Rgb(218, 165, 32));
     assert_eq!(theme.text_on_light, ratatui::style::Color::Black);
     assert_eq!(theme.text_on_dark, ratatui::style::Color::Reset);
+}
+
+// ---------------------------------------------------------------------------
+// Ticket 14: panels, browser, command line, help and mouse
+// ---------------------------------------------------------------------------
+
+fn panel_app() -> App {
+    let mut app = playing_app();
+    app.apply_event(&Event::Queue {
+        state: QueueState {
+            entries: vec![
+                QueueEntry {
+                    filename: PathBuf::from("/media/first-interview.flac"),
+                    status: Some(JobStatus::Finished),
+                },
+                QueueEntry {
+                    filename: PathBuf::from("/media/second-interview.flac"),
+                    status: Some(JobStatus::InProgress),
+                },
+                QueueEntry {
+                    filename: PathBuf::from("/media/third-interview.flac"),
+                    status: None,
+                },
+            ],
+            position: 2,
+            remaining: 1,
+            order: QueueOrder::Sequential,
+            play_through: true,
+        },
+    });
+    app.apply_event(&Event::Recent {
+        entries: vec![
+            RecentEntry::new(Path::new("/media/interview.flac"), "01:33"),
+            RecentEntry::new(Path::new("/media/older.flac"), "42:10"),
+            RecentEntry::new(Path::new("/media/archive.wav"), "00:05"),
+        ],
+    });
+    app
+}
+
+#[test]
+fn queue_pane_is_navigated_and_activated_from_the_keyboard() {
+    let mut app = panel_app();
+    assert_eq!(app.panels.focus, Pane::Queue);
+    assert_eq!(
+        app.panels.queue_selected, 1,
+        "the current entry is selected"
+    );
+
+    app.move_selection(1);
+    assert_eq!(app.panels.queue_selected, 2);
+    assert_eq!(
+        app.selected_queue_path().as_deref(),
+        Some(Path::new("/media/third-interview.flac"))
+    );
+
+    app.selection_top();
+    assert_eq!(app.panels.queue_selected, 0);
+    app.move_selection(-1);
+    assert_eq!(app.panels.queue_selected, 0);
+
+    app.focus_next();
+    assert_eq!(app.panels.focus, Pane::Recent);
+    app.selection_bottom();
+    assert_eq!(
+        app.selected_recent_path().as_deref(),
+        Some(Path::new("/media/archive.wav"))
+    );
+    assert_eq!(
+        app.selected_recent().map(|entry| entry.position.as_str()),
+        Some("00:05")
+    );
+}
+
+#[test]
+fn the_log_scrolls_independently_of_the_list_panes() {
+    let mut app = panel_app();
+    for index in 0..30 {
+        app.report(format!("message {index:02}"));
+    }
+    let before = app.panels.queue_selected;
+    app.focus(Pane::Log);
+    app.scroll_log(5);
+    assert_eq!(app.panels.log_offset, 5);
+    assert_eq!(app.panels.queue_selected, before);
+
+    app.selection_bottom();
+    assert_eq!(app.panels.log_offset, 0);
+}
+
+#[test]
+fn a_search_filter_narrows_both_lists_and_keeps_selections_valid() {
+    let mut app = panel_app();
+    app.set_search_filter(Some("second".to_string()));
+    assert_eq!(app.queue_indices().len(), 1);
+    assert_eq!(app.recent_indices().len(), 0);
+    assert_eq!(app.panels.queue_selected, 0);
+    assert_eq!(
+        app.selected_queue_path().as_deref(),
+        Some(Path::new("/media/second-interview.flac"))
+    );
+
+    app.set_search_filter(None);
+    assert_eq!(app.queue_indices().len(), 3);
+    assert_eq!(app.recent_indices().len(), 3);
+}
+
+#[test]
+fn clicking_a_list_row_selects_it() {
+    let mut app = panel_app();
+    let layout = ui::screen_layout(Rect::new(0, 0, 100, 30), &app);
+    let inner_y = layout.queue.y + 1;
+    super::click_list(&mut app, layout.queue, inner_y + 2, true);
+    assert_eq!(app.panels.focus, Pane::Queue);
+    assert_eq!(app.panels.queue_selected, 2);
+}
+
+#[test]
+fn the_gauge_maps_a_column_to_a_position() {
+    let gauge = Rect::new(10, 4, 11, 1);
+    assert_eq!(
+        super::gauge_position(gauge, 10, 100_000.0),
+        crate::time::Millis::ZERO
+    );
+    assert_eq!(
+        super::gauge_position(gauge, 20, 100_000.0),
+        crate::time::Millis::new(100_000.0)
+    );
+    assert_eq!(
+        super::gauge_position(gauge, 15, 100_000.0),
+        crate::time::Millis::new(50_000.0)
+    );
+}
+
+#[test]
+fn the_help_overlay_scrolls_to_both_edges() {
+    let mut app = playing_app();
+    app.toggle_help();
+    app.help_edge(true);
+    assert!(app.help.expect("help").scroll > 0);
+    app.help_edge(false);
+    assert_eq!(app.help.expect("help").scroll, 0);
+}
+
+#[test]
+fn mouse_capture_can_be_toggled_at_runtime() {
+    let mut app = playing_app();
+    assert!(app.mouse_enabled);
+    app.request_mouse(None);
+    assert_eq!(app.pending_mouse, Some(false));
+    app.set_mouse_state(false);
+    assert!(!app.mouse_enabled);
+    app.request_mouse(Some(true));
+    assert_eq!(app.pending_mouse, Some(true));
+}
+
+#[test]
+fn command_mode_offers_completion_and_keeps_history() {
+    let mut app = playing_app();
+    assert_eq!(
+        app.press_key(Key::char(':')),
+        KeyResult::Resolved {
+            action: KeyAction::Mode(Mode::Command),
+            count: 1
+        }
+    );
+    assert_eq!(app.view.mode, Mode::Command);
+
+    for character in "queue a".chars() {
+        app.edit_command(Key::char(character));
+    }
+    assert!(app
+        .command_suggestions
+        .iter()
+        .any(|suggestion| suggestion.value == "add"));
+
+    app.edit_command(Key::plain(KeyKind::Tab));
+    assert_eq!(app.command_text(), "queue add");
+    app.finish_command("queue add");
+    assert_eq!(app.view.mode, Mode::Normal);
+    assert_eq!(app.command.history(), ["queue add"]);
+}
+
+#[test]
+fn search_mode_sets_a_filter_only_on_submit() {
+    let mut app = playing_app();
+    app.press_key(Key::char('/'));
+    assert_eq!(app.view.mode, Mode::Search);
+    for character in "older".chars() {
+        app.edit_search(Key::char(character));
+    }
+    app.cancel_search();
+    assert_eq!(app.view.mode, Mode::Normal);
+    assert_eq!(app.search_filter, None);
+
+    app.press_key(Key::char('/'));
+    for character in "older".chars() {
+        app.edit_search(Key::char(character));
+    }
+    app.finish_search();
+    assert_eq!(app.search_filter.as_deref(), Some("older"));
+}
+
+#[test]
+fn command_parsing_covers_actions_not_bound_to_keys() {
+    let defaults = crate::action::ActionDefaults::default();
+    let cases = [
+        ("rate 1.5", "set-rate"),
+        ("seek 12:30", "seek"),
+        ("silence-goto 3", "silence-goto"),
+        ("queue random", "queue-random"),
+        ("delete-job /media/a.flac", "delete-job"),
+    ];
+    for (line, name) in cases {
+        let command = super::command::parse(line, &defaults).expect(line);
+        match command {
+            super::command::UiCommand::Actions(actions) => {
+                assert_eq!(actions[0].name(), name, "{line}")
+            }
+            other => panic!("{line} parsed as {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_browser_opens_directories_and_selects_a_file_without_a_mouse() {
+    let mut app = playing_app();
+    app.open_browser(Some(PathBuf::from("fixtures/media")));
+    let browser = app.browser.as_ref().expect("browser");
+    assert!(browser.error.is_none(), "{:?}", browser.error);
+    assert!(browser
+        .entries
+        .iter()
+        .any(|entry| entry.name == "tone-3s.flac"));
+    app.browser_edge(true);
+    let selected = app.browser_activate().expect("selected file");
+    assert!(selected.ends_with("tone-6s.flac") || selected.ends_with("tone-3s.flac"));
+    assert!(app.browser.is_none());
+}
+
+#[test]
+fn every_mode_and_pane_has_a_snapshot() {
+    let mut queue = panel_app();
+    queue.focus(Pane::Queue);
+    assert_snapshot("panels-queue-100x30.txt", &render(&queue, 100, 30));
+
+    let mut recent = panel_app();
+    recent.focus(Pane::Recent);
+    recent.selection_bottom();
+    assert_snapshot("panels-recent-100x30.txt", &render(&recent, 100, 30));
+
+    let mut log = panel_app();
+    for index in 0..20 {
+        log.report(format!("log line {index:02}"));
+    }
+    log.focus(Pane::Log);
+    log.scroll_log(3);
+    assert_snapshot("panels-log-100x30.txt", &render(&log, 100, 30));
+
+    let mut insert = playing_app();
+    insert.view.mode = Mode::Insert;
+    assert_snapshot("mode-insert-100x30.txt", &render(&insert, 100, 30));
+
+    let mut visual = playing_app();
+    visual.view.mode = Mode::Visual;
+    assert_snapshot("mode-visual-100x30.txt", &render(&visual, 100, 30));
+
+    let mut command = playing_app();
+    command.press_key(Key::char(':'));
+    for character in "queue a".chars() {
+        command.edit_command(Key::char(character));
+    }
+    assert_snapshot("mode-command-100x30.txt", &render(&command, 100, 30));
+
+    let mut search = playing_app();
+    search.press_key(Key::char('/'));
+    for character in "interview".chars() {
+        search.edit_search(Key::char(character));
+    }
+    assert_snapshot("mode-search-100x30.txt", &render(&search, 100, 30));
+
+    let mut help = playing_app();
+    help.toggle_help();
+    assert_snapshot("overlay-help-100x30.txt", &render(&help, 100, 30));
+
+    let mut browser = playing_app();
+    browser.open_browser(Some(PathBuf::from("fixtures/media")));
+    assert_snapshot("overlay-browser-100x30.txt", &render(&browser, 100, 30));
 }

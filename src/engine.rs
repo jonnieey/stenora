@@ -146,6 +146,8 @@ pub enum Event {
         #[serde(flatten)]
         state: QueueState,
     },
+    /// The recent-file list, newest first.
+    Recent { entries: Vec<RecentEntry> },
     /// Playback automatically moved past a registered silence.
     SilenceSkip { from_ms: f64, to_ms: f64 },
     /// The file ended; `reason` is the player's reason string.
@@ -172,6 +174,8 @@ pub enum Command {
     Poll,
     /// Emit the current status.
     Status,
+    /// Emit the recent-file list for the panels.
+    Recent,
     /// Select a timestamp-style override (the reference's `style_id_override`).
     /// `0` disables the override.
     SetStyleOverride(i64),
@@ -361,6 +365,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Command::Status => Ok(vec![Event::Status {
                 status: self.status(),
             }]),
+            Command::Recent => self.recent_list(),
             Command::SetStyleOverride(style_id) => self.set_style_override(style_id),
             Command::SetDocument(document) => self.set_document(document),
             Command::SyntheticPedal(index) => self.synthetic_pedal(index),
@@ -1153,6 +1158,17 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         }
 
         Ok(vec![Event::Notice { message }, self.queue_event()])
+    }
+
+    /// The recent-file pane's data. `max_recent = 0` disables the list in the
+    /// reference, so the panel stays empty rather than inventing a limit.
+    fn recent_list(&self) -> Result<Vec<Event>, EngineError> {
+        let entries = if self.settings.recent_max == 0 {
+            Vec::new()
+        } else {
+            self.store.recent(self.settings.recent_max)?
+        };
+        Ok(vec![Event::Recent { entries }])
     }
 
     fn queue_list(&mut self) -> Result<Vec<Event>, EngineError> {
@@ -2596,6 +2612,31 @@ mod tests {
             }
             other => panic!("expected status, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_recent_command_returns_the_panel_list_and_respects_the_limit() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 2);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/a.flac")))
+            .expect("a");
+        engine
+            .handle(Command::Open(PathBuf::from("/media/b.flac")))
+            .expect("b");
+        engine
+            .handle(Command::Open(PathBuf::from("/media/c.flac")))
+            .expect("c");
+
+        let events = engine.handle(Command::Recent).expect("recent");
+        let entries = match &events[0] {
+            Event::Recent { entries } => entries,
+            other => panic!("expected recent, got {other:?}"),
+        };
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].filename.ends_with("c.flac"), "{entries:?}");
+        assert!(entries[1].filename.ends_with("b.flac"), "{entries:?}");
     }
 
     #[test]

@@ -340,6 +340,7 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
             Millis::new(*to_ms).format_clock()
         ),
         Event::Queue { state } => render_queue(state),
+        Event::Recent { entries } => format!("recent: {} entries", entries.len()),
         Event::Ended { reason } => format!("ended: {reason}"),
         Event::Error { message } => format!("error: {message}"),
         Event::Notice { message } => format!("notice: {message}"),
