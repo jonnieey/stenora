@@ -8,10 +8,12 @@ timestamp conventions the existing documents rely on.
 This repository is in its **early implementation** phase: the timestamp
 formatter, configuration, style resolution, `ts --at`, local playback with
 mpv (`play` and `serve`), the Linux foot pedal, the job/recent database and the
-playback/timestamp half of the LibreOffice protocol are implemented; the TUI and
-the remaining protocol commands arrive with later tickets. The Python
-implementation's behaviour is pinned by committed artefacts so those later
-tickets can be verified against them rather than against memory.
+complete 8.6.0 LibreOffice protocol are implemented, including document
+linking, loading by linked name, speaker/phrase insertion, pedal enumeration,
+invoice/client reads and the shortcut state. The TUI and the interactive
+panels arrive with later tickets. The Python implementation's behaviour is
+pinned by committed artefacts so those later tickets can be verified against
+them rather than against memory.
 
 ## Layout
 
@@ -77,6 +79,11 @@ stenora config init   # add missing default keys, preserving edits and unknowns
 means the file supplied the value. Unknown keys are warnings and survive a
 rewrite. `config check` exits `1` for wrong types or out-of-range values and
 `0` when only unknown keys were found.
+
+Speaker and phrase rows live in `speakers.txt` in the configuration directory,
+one `phrase||timestamp||style_id||message_style` row per line. The shipped
+table is used when the file cannot be read, so the Writer speaker macros work
+on a fresh install.
 
 ## Playing a file
 

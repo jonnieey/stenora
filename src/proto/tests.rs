@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,9 +12,10 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use super::*;
-use crate::engine::Command;
+use crate::clock::SystemClock;
+use crate::engine::{Command, EngineSettings};
 use crate::player::{Player, PlayerCommand, PlayerError, PlayerEvent};
-use crate::store::SqliteStyleStore;
+use crate::store::{SqliteJobStore, SqliteStyleStore};
 use crate::style::EmptyStyleStore;
 use crate::timestamp::StampStyle;
 
@@ -71,9 +72,9 @@ fn style(prefix: &str, weight: &str, slant: &str) -> StampStyle {
     }
 }
 
-/// Build a database with the exact styles the transcript corpus was recorded
+/// Build a database with the exact rows the transcript corpus was recorded
 /// against.
-fn seeded_store() -> (TempDir, SqliteStyleStore) {
+fn seeded_database() -> (TempDir, SqliteStyleStore, SqliteJobStore) {
     let directory = TempDir::new().expect("temp dir");
     let path = directory.path().join("fixture.db");
     let connection = Connection::open(&path).expect("create fixture");
@@ -85,8 +86,34 @@ fn seeded_store() -> (TempDir, SqliteStyleStore) {
         .expect("seed");
     drop(connection);
 
-    let store = SqliteStyleStore::open_read_only(&path).expect("style store");
-    (directory, store)
+    let styles = SqliteStyleStore::open_read_only(&path).expect("style store");
+    let data = SqliteJobStore::open(&path).expect("writer data");
+    (directory, styles, data)
+}
+
+fn seeded_store() -> (TempDir, SqliteStyleStore) {
+    let (directory, styles, _data) = seeded_database();
+    (directory, styles)
+}
+
+/// A separate fixture with the one finished job removed, replaying the
+/// `invoice-no-finished-jobs` precondition.
+fn database_without_finished_jobs() -> (TempDir, SqliteJobStore) {
+    let directory = TempDir::new().expect("temp dir");
+    let path = directory.path().join("fixture.db");
+    let connection = Connection::open(&path).expect("fixture");
+    connection
+        .execute_batch(include_str!("../../fixtures/db/schema.sql"))
+        .expect("schema");
+    connection
+        .execute_batch(include_str!("../../fixtures/db/seed.sql"))
+        .expect("seed");
+    connection
+        .execute("DELETE FROM Fs3 WHERE Status = 2", [])
+        .expect("remove finished jobs");
+    drop(connection);
+    let data = SqliteJobStore::open(&path).expect("writer data");
+    (directory, data)
 }
 
 fn playing(position_ms: f64) -> Snapshot {
@@ -99,20 +126,41 @@ fn playing(position_ms: f64) -> Snapshot {
     }
 }
 
+fn handle_full(
+    request: &str,
+    snapshot: &Snapshot,
+    runtime: &mut RuntimeState,
+    styles: &dyn StyleStore,
+    data: &mut dyn WriterData,
+    speakers: &SpeakerTable,
+    settings: &ProtocolSettings,
+) -> RequestOutcome {
+    let mut context = RequestContext {
+        snapshot,
+        runtime,
+        styles,
+        data,
+        speakers,
+        settings,
+    };
+    handle_request(request, &mut context).expect("handled")
+}
+
 fn handle_with(
     request: &str,
     snapshot: &Snapshot,
     runtime: &mut RuntimeState,
     styles: &dyn StyleStore,
 ) -> RequestOutcome {
-    handle_request(
+    handle_full(
         request,
         snapshot,
         runtime,
         styles,
+        &mut EmptyWriterData,
+        &SpeakerTable::default(),
         &ProtocolSettings::default(),
     )
-    .expect("handled")
 }
 
 fn handle(request: &str, snapshot: &Snapshot) -> RequestOutcome {
@@ -127,26 +175,6 @@ fn handle(request: &str, snapshot: &Snapshot) -> RequestOutcome {
 fn corpus() -> Value {
     serde_json::from_str(include_str!("../../fixtures/protocol/transcripts.json"))
         .expect("corpus parses")
-}
-
-/// Commands whose behaviour lands with ticket 09 (and ticket 16 for shortcuts).
-/// Fire-and-forget commands from those tickets are still exercised: the
-/// reference sends no bytes, which this implementation already matches.
-fn owned_by_another_ticket(request: &str) -> bool {
-    let command = request.trim().lines().next().unwrap_or_default();
-    command.starts_with("speaker")
-        || matches!(
-            command,
-            "filename"
-                | "link"
-                | "load"
-                | "invoice"
-                | "client"
-                | "invoicenumber"
-                | "get_pedals"
-                | "get_shortcuts"
-                | "get_Shortcut"
-        )
 }
 
 fn snapshot_from_case(case: &Value) -> Snapshot {
@@ -177,38 +205,81 @@ fn snapshot_from_case(case: &Value) -> Snapshot {
         client_id: preconditions["client_id"].as_i64().unwrap_or(1),
         rate: 1.0,
         loop_active: false,
+        media_path: preconditions["currentlyplaying"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .map(str::to_string),
+    }
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_i64().unwrap_or(0) != 0,
+        Value::String(value) => !value.is_empty() && value != "False" && value != "0",
+        Value::Null => false,
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+fn runtime_from_case(case: &Value) -> RuntimeState {
+    let preconditions = &case["preconditions"];
+    let last_shortcut = match (
+        preconditions["shortcut_chars"].as_str(),
+        preconditions["shortcut"].as_str(),
+    ) {
+        (Some(abbreviation), Some(expansion)) => {
+            Some((abbreviation.to_string(), expansion.to_string()))
+        }
+        _ => None,
+    };
+    RuntimeState {
+        style_override: preconditions["style_id_override"].as_i64().unwrap_or(0),
+        backup_rate: None,
+        shortcuts_enabled: truthy(&preconditions["shortcuts_enabled"]),
+        monitor_running: truthy(&preconditions["monitor_listener"]),
+        last_shortcut,
+    }
+}
+
+fn corpus_settings() -> ProtocolSettings {
+    ProtocolSettings {
+        shortcuts_file: "/example/fs3/shortcuts.txt".to_string(),
+        ..ProtocolSettings::default()
     }
 }
 
 #[test]
-fn every_ticket_08_corpus_case_is_byte_identical() {
-    let (_directory, store) = seeded_store();
+fn every_corpus_case_is_byte_identical() {
+    let (_directory, styles, mut data) = seeded_database();
+    let (_no_finished_directory, mut no_finished_jobs) = database_without_finished_jobs();
     let corpus = corpus();
     let cases = corpus["cases"].as_array().expect("cases");
-    let settings = ProtocolSettings::default();
+    let settings = corpus_settings();
+    let speakers = SpeakerTable::default();
     let mut exercised = 0;
 
     for case in cases {
         let name = case["name"].as_str().expect("name");
         let request = case["request"].as_str().expect("request");
-        if owned_by_another_ticket(request) {
-            continue;
-        }
-
-        let mut runtime = RuntimeState {
-            style_override: case["preconditions"]["style_id_override"]
-                .as_i64()
-                .unwrap_or(0),
-            backup_rate: None,
+        let snapshot = snapshot_from_case(case);
+        let mut runtime = runtime_from_case(case);
+        let writer: &mut dyn WriterData = if truthy(&case["preconditions"]["no_finished_jobs"]) {
+            &mut no_finished_jobs
+        } else {
+            &mut data
         };
-        let outcome = handle_request(
-            request,
-            &snapshot_from_case(case),
-            &mut runtime,
-            &store,
-            &settings,
-        )
-        .unwrap_or_else(|error| panic!("{name}: {error}"));
+
+        let mut context = RequestContext {
+            snapshot: &snapshot,
+            runtime: &mut runtime,
+            styles: &styles,
+            data: writer,
+            speakers: &speakers,
+            settings: &settings,
+        };
+        let outcome =
+            handle_request(request, &mut context).unwrap_or_else(|error| panic!("{name}: {error}"));
 
         let expected = case["response"].as_str().map(str::as_bytes);
         assert_eq!(
@@ -217,6 +288,9 @@ fn every_ticket_08_corpus_case_is_byte_identical() {
             "{name}: request {request:?}"
         );
         assert_corpus_actions(name, case, &outcome.actions);
+        assert_corpus_document_update(request, &outcome);
+        assert_corpus_load(case, &outcome);
+        assert_corpus_pedal(request, &outcome);
         if let Some(argument) = request.trim().strip_prefix("timestamp") {
             if let Ok(selected) = argument.trim().parse::<i64>() {
                 assert_eq!(outcome.style_override, Some(selected), "{name}");
@@ -227,9 +301,54 @@ fn every_ticket_08_corpus_case_is_byte_identical() {
     }
 
     assert_eq!(
-        exercised, 55,
-        "the ticket-08 corpus filter changed; update this count deliberately"
+        exercised,
+        corpus["meta"]["case_count"].as_u64().expect("case count") as usize,
+        "the corpus changed; update the replay deliberately"
     );
+}
+
+fn assert_corpus_document_update(request: &str, outcome: &RequestOutcome) {
+    if !request.trim().starts_with("link") {
+        return;
+    }
+    // The corpus records the request, not the stored value, so derive the
+    // expected update from the document-name convention itself.
+    let expected = request
+        .trim()
+        .lines()
+        .nth(1)
+        .map(super::unquote)
+        .map(|document| {
+            if document == "Unlink" {
+                DocumentUpdate::Clear
+            } else {
+                DocumentUpdate::Set(document)
+            }
+        });
+    assert_eq!(outcome.document, expected, "{request:?}");
+}
+
+fn assert_corpus_pedal(request: &str, outcome: &RequestOutcome) {
+    let command = request.trim();
+    let expected = command
+        .strip_prefix("pedal")
+        .and_then(|index| index.parse::<usize>().ok())
+        .and_then(|number| number.checked_sub(1));
+    if command.starts_with("pedal") {
+        assert_eq!(outcome.pedal, expected, "{request:?}");
+    }
+}
+
+fn assert_corpus_load(case: &Value, outcome: &RequestOutcome) {
+    // `player_calls` records the URI the reference loaded; the reply itself
+    // starts with the same path.
+    let expected = case["player_calls"]
+        .as_array()
+        .and_then(|calls| calls.iter().find(|call| call[0].as_str() == Some("uri")))
+        .and_then(|call| call[1].as_str())
+        .map(PathBuf::from);
+    let name = case["name"].as_str().unwrap_or_default();
+    assert_eq!(outcome.open, expected, "{name}");
 }
 
 /// The corpus records the handler's side effects as `method_calls`; check the
@@ -260,8 +379,12 @@ fn assert_corpus_actions(name: &str, case: &Value, actions: &[Action]) {
             ],
             "InstantSpeed(None)" => vec![Action::SetRate { rate: 0.75 }],
             "OnStyleid(None)" => Vec::new(),
-            // Ticket 09/16 actions; the wire is already no-reply.
-            "Ontimezoom(None)" | "OnMarkasFinished(None)" | "OnMonitorInput(None)" => Vec::new(),
+            "Ontimezoom(None)" => vec![Action::ToggleZoom],
+            // Loading is a session operation, asserted through `open`; the
+            // pair is the reference's stop-then-play.
+            "OnStop(None)" | "OnPlay(None)" => Vec::new(),
+            "OnMarkasFinished(None)" => vec![Action::MarkFinished],
+            "OnMonitorInput(None)" => Vec::new(),
             other if other.starts_with("OnSeek(") => {
                 let nanos: i64 = other[7..other.len() - 1]
                     .parse()
@@ -346,7 +469,7 @@ fn a_missing_override_falls_back_silently_to_the_seeded_style_zero() {
     let (_directory, store) = seeded_store();
     let mut runtime = RuntimeState {
         style_override: 9,
-        backup_rate: None,
+        ..RuntimeState::default()
     };
     let outcome = handle_with("get_time\n", &playing(120_000.0), &mut runtime, &store);
     assert_eq!(
@@ -450,14 +573,15 @@ fn length_uses_the_reference_seconds_formatter_and_time_display() {
         time_display: TimeDisplay::Minutes,
         ..ProtocolSettings::default()
     };
-    let outcome = handle_request(
+    let outcome = handle_full(
         "get_length\n",
         &hours,
         &mut RuntimeState::default(),
         &EmptyStyleStore,
+        &mut EmptyWriterData,
+        &SpeakerTable::default(),
         &settings,
-    )
-    .expect("length");
+    );
     assert_eq!(outcome.reply.as_deref(), Some(b"62:03\n".as_slice()));
 }
 
@@ -680,24 +804,323 @@ fn empty_and_malformed_parameterised_requests_close_silently() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Linking, speakers, pedals and the remaining reads
+// ---------------------------------------------------------------------------
+
 #[test]
-fn ticket_09_commands_close_silently_instead_of_returning_invalid_request() {
-    for request in [
-        "link\nfile:///x\n",
-        "load\nfile:///x\n",
-        "filename\n",
+fn link_percent_decodes_stores_and_clears_the_document_name() {
+    let linked = handle(
+        "link\nfile:///home/example/docs/Interview%20One.odt\nWords 12\n",
+        &playing(1_000.0),
+    );
+    assert_eq!(linked.reply.as_deref(), Some(b"Ok\n".as_slice()));
+    assert_eq!(
+        linked.document,
+        Some(DocumentUpdate::Set(
+            "file:///home/example/docs/Interview One.odt".to_string()
+        ))
+    );
+
+    let unlinked = handle("link\nUnlink\n", &playing(1_000.0));
+    assert_eq!(unlinked.reply.as_deref(), Some(b"Ok\n".as_slice()));
+    assert_eq!(unlinked.document, Some(DocumentUpdate::Clear));
+
+    let no_document = handle("link\n", &playing(1_000.0));
+    assert_eq!(no_document.reply.as_deref(), Some(b"Ok\n".as_slice()));
+    assert_eq!(no_document.document, None);
+}
+
+#[test]
+fn a_plus_is_literal_in_a_document_name() {
+    let linked = handle("link\nA+B%20C.odt\n", &playing(1_000.0));
+    assert_eq!(
+        linked.document,
+        Some(DocumentUpdate::Set("A+B C.odt".to_string()))
+    );
+}
+
+#[test]
+fn load_reports_the_three_reference_outcomes() {
+    let (_directory, _styles, mut data) = seeded_database();
+    let settings = corpus_settings();
+    let speakers = SpeakerTable::default();
+
+    let found = handle_full(
+        "load\nInterview%20One%20-%20Example%20Client%20Ltd.odt\n",
+        &Snapshot::default(),
+        &mut RuntimeState::default(),
+        &EmptyStyleStore,
+        &mut data,
+        &speakers,
+        &settings,
+    );
+    assert_eq!(
+        found.reply.as_deref(),
+        Some(b"/home/example/audio/interview-001.mp3\nLoaded\n".as_slice())
+    );
+    assert_eq!(
+        found.open,
+        Some(PathBuf::from("/home/example/audio/interview-001.mp3"))
+    );
+
+    let mut already_loaded = playing(1_000.0);
+    already_loaded.media_path = Some("/home/example/audio/interview-001.mp3".to_string());
+    let already = handle_full(
+        "load\nInterview%20One%20-%20Example%20Client%20Ltd.odt\n",
+        &already_loaded,
+        &mut RuntimeState::default(),
+        &EmptyStyleStore,
+        &mut data,
+        &speakers,
+        &settings,
+    );
+    assert_eq!(
+        already.reply.as_deref(),
+        Some(b"Linked audio is already loaded\n".as_slice())
+    );
+    assert_eq!(already.open, None);
+
+    let missing = handle_full(
+        "load\nNo%20Such%20Document.odt\n",
+        &Snapshot::default(),
+        &mut RuntimeState::default(),
+        &EmptyStyleStore,
+        &mut data,
+        &speakers,
+        &settings,
+    );
+    assert_eq!(
+        missing.reply.as_deref(),
+        Some(b"Fs3 - No linked audio found for this Document\n".as_slice())
+    );
+
+    let no_line = handle_full(
+        "load\n",
+        &Snapshot::default(),
+        &mut RuntimeState::default(),
+        &EmptyStyleStore,
+        &mut data,
+        &speakers,
+        &settings,
+    );
+    assert!(no_line.reply.is_none());
+    assert_eq!(no_line.open, None);
+}
+
+#[test]
+fn a_speaker_temporarily_applies_its_style_and_restores_the_override() {
+    let store = MemoryStore::default().with_style(StyleType::Timestamp, 1, "(Row ");
+    let speakers = SpeakerTable::parse("Interviewer||True||1||True\n");
+    let mut runtime = RuntimeState {
+        style_override: 0,
+        ..RuntimeState::default()
+    };
+
+    let outcome = handle_full(
         "speaker0\n",
+        &playing(120_000.0),
+        &mut runtime,
+        &store,
+        &mut EmptyWriterData,
+        &speakers,
+        &ProtocolSettings::default(),
+    );
+
+    assert_eq!(
+        outcome.reply.as_deref(),
+        Some(
+            b"Interviewer\n(Row 02:00)\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\nExtend\n"
+                .as_slice()
+        )
+    );
+    assert_eq!(runtime.style_override, 0);
+}
+
+#[test]
+fn a_missing_timestamp_keeps_the_leading_blank_line_and_attributes() {
+    let speakers = SpeakerTable::parse("Laughs||False||0||False\n");
+    let outcome = handle_full(
+        "speaker0\n",
+        &playing(120_000.0),
+        &mut RuntimeState::default(),
+        &EmptyStyleStore,
+        &mut EmptyWriterData,
+        &speakers,
+        &ProtocolSettings::default(),
+    );
+    assert_eq!(
+        outcome.reply.as_deref(),
+        Some(b"Laughs\n\nNormal\nNormal\nNormal\nTextColour\n\nTextBgColour\n\n\n".as_slice())
+    );
+}
+
+#[test]
+fn an_unknown_speaker_or_malformed_index_is_answered_like_the_reference() {
+    assert_eq!(
+        handle("speaker99\n", &playing(120_000.0)).reply.as_deref(),
+        Some(b"Unknown Speaker\n".as_slice())
+    );
+    assert_eq!(
+        handle("speaker-1\n", &playing(120_000.0)).reply.as_deref(),
+        Some(b"Unknown Speaker\n".as_slice()),
+        "a negative index is a deliberate deviation"
+    );
+    assert!(handle("speakerfoo\n", &playing(120_000.0)).reply.is_none());
+}
+
+#[test]
+fn get_pedals_returns_the_configured_listing() {
+    let settings = ProtocolSettings {
+        pedal_listing: "configured pedals\n".to_string(),
+        ..ProtocolSettings::default()
+    };
+    let outcome = handle_full(
         "get_pedals\n",
+        &Snapshot::default(),
+        &mut RuntimeState::default(),
+        &EmptyStyleStore,
+        &mut EmptyWriterData,
+        &SpeakerTable::default(),
+        &settings,
+    );
+    assert_eq!(
+        outcome.reply.as_deref(),
+        Some(b"configured pedals\n".as_slice())
+    );
+}
+
+#[test]
+fn shortcuts_report_session_state_and_the_last_expansion() {
+    let mut runtime = RuntimeState {
+        shortcuts_enabled: true,
+        monitor_running: false,
+        ..RuntimeState::default()
+    };
+    let settings = corpus_settings();
+    let enabled = handle_full(
         "get_shortcuts\n",
+        &Snapshot::default(),
+        &mut runtime,
+        &EmptyStyleStore,
+        &mut EmptyWriterData,
+        &SpeakerTable::default(),
+        &settings,
+    );
+    assert_eq!(
+        enabled.reply.as_deref(),
+        Some(b"/example/fs3/shortcuts.txt\nFalse\n".as_slice())
+    );
+
+    runtime.monitor_running = true;
+    assert_eq!(
+        handle_full(
+            "get_shortcuts\n",
+            &Snapshot::default(),
+            &mut runtime,
+            &EmptyStyleStore,
+            &mut EmptyWriterData,
+            &SpeakerTable::default(),
+            &settings,
+        )
+        .reply
+        .as_deref(),
+        Some(b"/example/fs3/shortcuts.txt\nTrue\n".as_slice())
+    );
+
+    assert!(handle_full(
         "get_Shortcut\n",
-        "invoice\n",
-        "client\n",
+        &Snapshot::default(),
+        &mut runtime,
+        &EmptyStyleStore,
+        &mut EmptyWriterData,
+        &SpeakerTable::default(),
+        &settings,
+    )
+    .reply
+    .is_none());
+
+    runtime.last_shortcut = Some(("q".to_string(), "Question".to_string()));
+    assert_eq!(
+        handle_full(
+            "get_Shortcut\n",
+            &Snapshot::default(),
+            &mut runtime,
+            &EmptyStyleStore,
+            &mut EmptyWriterData,
+            &SpeakerTable::default(),
+            &settings,
+        )
+        .reply
+        .as_deref(),
+        Some(b"q|Question\n".as_slice())
+    );
+}
+
+#[test]
+fn invoicenumber_returns_the_current_number_and_increments_it() {
+    let (_directory, _styles, mut data) = seeded_database();
+    let settings = corpus_settings();
+    let mut runtime = RuntimeState::default();
+
+    let first = handle_full(
         "invoicenumber\n",
-    ] {
-        let outcome = handle(request, &playing(1_000.0));
-        assert!(outcome.reply.is_none(), "{request:?}");
-        assert!(outcome.actions.is_empty(), "{request:?}");
-    }
+        &Snapshot::default(),
+        &mut runtime,
+        &EmptyStyleStore,
+        &mut data,
+        &SpeakerTable::default(),
+        &settings,
+    );
+    assert_eq!(first.reply.as_deref(), Some(b"10000\n".as_slice()));
+
+    let second = handle_full(
+        "invoicenumber\n",
+        &Snapshot::default(),
+        &mut runtime,
+        &EmptyStyleStore,
+        &mut data,
+        &SpeakerTable::default(),
+        &settings,
+    );
+    assert_eq!(second.reply.as_deref(), Some(b"10001\n".as_slice()));
+}
+
+#[test]
+fn filename_prefers_the_client_format_over_the_fallback() {
+    let (directory, _styles, mut data) = seeded_database();
+    let connection = Connection::open(directory.path().join("fixture.db")).expect("fixture");
+    connection
+        .execute(
+            "UPDATE Clients SET Doc_format = '.docx' WHERE Client_id = 1",
+            [],
+        )
+        .expect("client format");
+    drop(connection);
+
+    let settings = corpus_settings();
+    let mut snapshot = playing(1_000.0);
+    snapshot.media_path = Some("/home/example/audio/interview-001.mp3".to_string());
+    let outcome = handle_full(
+        "filename\n",
+        &snapshot,
+        &mut RuntimeState::default(),
+        &EmptyStyleStore,
+        &mut data,
+        &SpeakerTable::default(),
+        &settings,
+    );
+    assert_eq!(
+        outcome.reply.as_deref(),
+        Some(b"/home/example/audio/interview-001.mp3\n.docx\n".as_slice())
+    );
+}
+
+#[test]
+fn zoom_toggles_a_session_action_without_a_reply() {
+    let outcome = handle("zoom\n", &Snapshot::default());
+    assert_eq!(outcome.actions, vec![Action::ToggleZoom]);
+    assert!(outcome.reply.is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -779,9 +1202,9 @@ fn exchange(address: std::net::SocketAddr, request: &[u8]) -> thread::JoinHandle
     })
 }
 
-fn pump_until<P: Player>(
+fn pump_until<P: Player, S: JobStore, C: Clock>(
     protocol: &mut Protocol,
-    engine: &mut Engine<P>,
+    engine: &mut Engine<P, S, C>,
     client: thread::JoinHandle<Vec<u8>>,
 ) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -801,6 +1224,8 @@ fn the_server_answers_one_request_per_connection_on_loopback() {
     let mut protocol = Protocol::new(
         server,
         Box::new(EmptyStyleStore),
+        Box::new(EmptyWriterData),
+        SpeakerTable::default(),
         ProtocolSettings::default(),
     );
     let mut engine = start_engine();
@@ -825,6 +1250,8 @@ fn a_pause_request_acts_on_the_session_and_still_replies() {
     let mut protocol = Protocol::new(
         server,
         Box::new(EmptyStyleStore),
+        Box::new(EmptyWriterData),
+        SpeakerTable::default(),
         ProtocolSettings::default(),
     );
     let mut engine = start_engine();
@@ -842,6 +1269,8 @@ fn a_seek_request_acts_on_the_session_without_reviving_the_connection() {
     let mut protocol = Protocol::new(
         server,
         Box::new(EmptyStyleStore),
+        Box::new(EmptyWriterData),
+        SpeakerTable::default(),
         ProtocolSettings::default(),
     );
     let (mut engine, player) = start_engine_with_duration();
@@ -899,6 +1328,8 @@ fn the_server_survives_an_empty_or_undecodable_connection() {
     let mut protocol = Protocol::new(
         server,
         Box::new(EmptyStyleStore),
+        Box::new(EmptyWriterData),
+        SpeakerTable::default(),
         ProtocolSettings::default(),
     );
     let mut engine = start_engine();
@@ -919,6 +1350,8 @@ fn after_end_of_file_the_retained_length_still_answers_timestamps() {
     let mut protocol = Protocol::new(
         server,
         Box::new(EmptyStyleStore),
+        Box::new(EmptyWriterData),
+        SpeakerTable::default(),
         ProtocolSettings::default(),
     );
     let (mut engine, player) = start_engine_with_duration();
@@ -990,6 +1423,8 @@ fn a_nonzero_file_style_becomes_the_override_but_zero_keeps_the_current_one() {
     let mut protocol = Protocol::new(
         server,
         Box::new(EmptyStyleStore),
+        Box::new(EmptyWriterData),
+        SpeakerTable::default(),
         ProtocolSettings::default(),
     );
 
@@ -1012,6 +1447,107 @@ fn a_nonzero_file_style_becomes_the_override_but_zero_keeps_the_current_one() {
         .expect("open");
     protocol.on_file_opened(&engine);
     assert_eq!(protocol.runtime.style_override, 7);
+}
+
+#[test]
+fn a_link_request_persists_the_document_on_the_current_job() {
+    let (directory, _styles, _data) = seeded_database();
+    let path = directory.path().join("fixture.db");
+    let engine_store = SqliteJobStore::open(&path).expect("engine store");
+    let styles = SqliteStyleStore::open_read_only(&path).expect("styles");
+    let data = SqliteJobStore::open(&path).expect("writer data");
+
+    let mut engine = Engine::with_jobs(
+        SharedPlayer::default(),
+        100,
+        engine_store,
+        SystemClock::new(),
+        EngineSettings::default(),
+    );
+    engine
+        .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+        .expect("open");
+
+    let server = ProtocolServer::bind("127.0.0.1", 0).expect("bind");
+    let address = server.local_addr();
+    let mut protocol = Protocol::new(
+        server,
+        Box::new(styles),
+        Box::new(data),
+        SpeakerTable::default(),
+        ProtocolSettings::default(),
+    );
+
+    let client = exchange(address, b"link\nfile:///docs/Interview%20One.odt\n");
+    let response = pump_until(&mut protocol, &mut engine, client);
+    assert_eq!(response, b"Ok\n");
+    assert_eq!(
+        engine.current_job_settings().expect("job").document,
+        "file:///docs/Interview One.odt"
+    );
+    let reader = SqliteJobStore::open_read_only(&path).expect("reader");
+    assert_eq!(
+        reader
+            .job(Path::new("/media/tone.flac"))
+            .expect("read")
+            .expect("job")
+            .document,
+        "file:///docs/Interview One.odt"
+    );
+
+    let client = exchange(address, b"link\nUnlink\n");
+    let response = pump_until(&mut protocol, &mut engine, client);
+    assert_eq!(response, b"Ok\n");
+    assert_eq!(
+        reader
+            .job(Path::new("/media/tone.flac"))
+            .expect("read")
+            .expect("job")
+            .document,
+        ""
+    );
+}
+
+#[test]
+fn a_load_request_starts_the_linked_audio() {
+    let (directory, _styles, _data) = seeded_database();
+    let path = directory.path().join("fixture.db");
+    let engine_store = SqliteJobStore::open(&path).expect("engine store");
+    let styles = SqliteStyleStore::open_read_only(&path).expect("styles");
+    let data = SqliteJobStore::open(&path).expect("writer data");
+
+    let mut engine = Engine::with_jobs(
+        SharedPlayer::default(),
+        100,
+        engine_store,
+        SystemClock::new(),
+        EngineSettings::default(),
+    );
+    engine
+        .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+        .expect("open");
+
+    let server = ProtocolServer::bind("127.0.0.1", 0).expect("bind");
+    let address = server.local_addr();
+    let mut protocol = Protocol::new(
+        server,
+        Box::new(styles),
+        Box::new(data),
+        SpeakerTable::default(),
+        ProtocolSettings::default(),
+    );
+
+    let client = exchange(
+        address,
+        b"load\nInterview%20One%20-%20Example%20Client%20Ltd.odt\n",
+    );
+    let response = pump_until(&mut protocol, &mut engine, client);
+    assert_eq!(response, b"/home/example/audio/interview-001.mp3\nLoaded\n");
+    assert_eq!(
+        engine.status().path.as_deref(),
+        Some("/home/example/audio/interview-001.mp3")
+    );
+    assert_eq!(engine.status().state, PlaybackState::Playing);
 }
 
 #[test]

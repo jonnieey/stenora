@@ -303,6 +303,7 @@ pub struct PedalController {
     bindings: PedalBindings,
     classic: PedalClassic,
     play_pause_key: Option<String>,
+    keys: [String; 4],
 }
 
 impl PedalController {
@@ -339,6 +340,7 @@ impl PedalController {
                 bindings,
                 classic,
                 play_pause_key,
+                keys: pedal_keys.map(str::to_string),
             },
             notices,
         )
@@ -346,6 +348,14 @@ impl PedalController {
 
     pub fn classic(&self) -> PedalClassic {
         self.classic
+    }
+
+    /// The configured key for a zero-based pedal slot (`pedal1` is slot 0).
+    pub fn key(&self, index: usize) -> Option<&str> {
+        self.keys
+            .get(index)
+            .map(String::as_str)
+            .filter(|key| !key.is_empty())
     }
 
     pub fn play_pause_key(&self) -> Option<&str> {
@@ -379,6 +389,89 @@ impl PedalController {
             None if self.bindings.has_key(&event.key) => PedalAction::Deactivated,
             None => PedalAction::Unbound,
         }
+    }
+}
+
+/// Render the assignment block the `get_pedals` Writer macro displays.
+///
+/// The reference prints its configured numeric pedal choice; Stenora has one
+/// action vocabulary, so each binding is translated to the closest reference
+/// label. Unbound slots and single modifiers without a binding are the
+/// reference's `*Pedal De-activated*` (choice 9).
+pub fn writer_listing(config: &PedalConfig, bindings: &PedalBindings) -> String {
+    let device = match config.device.trim() {
+        "" | "/dev/input/eventx" | "none" => "No pedal defined".to_string(),
+        device => device.to_string(),
+    };
+    let keys = [&config.key_1, &config.key_2, &config.key_3, &config.key_4];
+
+    let mut text = format!("{:<27}{device}\n\n", "Pedal event Id");
+    for (index, key) in keys.iter().enumerate() {
+        let label = pedal_label(bindings.action(key, Modifiers::NONE));
+        text.push_str(&format!("{:<27}{label}\n", format!("Pedal {}", index + 1)));
+    }
+    text.push('\n');
+
+    for (prefix, modifiers) in [
+        (
+            "Alt  + Pedal",
+            Modifiers {
+                alt: true,
+                ..Modifiers::NONE
+            },
+        ),
+        (
+            "Ctrl + Pedal",
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::NONE
+            },
+        ),
+        (
+            "Shft + Pedal",
+            Modifiers {
+                shift: true,
+                ..Modifiers::NONE
+            },
+        ),
+    ] {
+        for (index, key) in keys.iter().take(3).enumerate() {
+            let label = pedal_label(bindings.action(key, modifiers));
+            text.push_str(&format!(
+                "{:<27}{label}\n",
+                format!("{prefix} {}", index + 1)
+            ));
+        }
+        if !modifiers.shift {
+            text.push('\n');
+        }
+    }
+
+    text
+}
+
+fn pedal_label(action: Option<Action>) -> &'static str {
+    match action {
+        None => "*Pedal De-activated*",
+        Some(Action::PlayPause) => "Play/Pause",
+        Some(Action::Pause) => "Pause",
+        Some(Action::Jump { by }) if by.as_f64() < 0.0 => "Jump Back",
+        Some(Action::Jump { .. }) => "Jump Forward",
+        Some(Action::ToggleZoom) => "Time Zoom",
+        Some(Action::Seek { position }) if position.as_f64() == 0.0 => "Seek Start",
+        Some(Action::Seek { .. }) => "Seek",
+        Some(Action::SetRate { .. }) => "Instant Speed",
+        Some(Action::AdjustRate { delta }) if delta > 0.0 => "Speed Up",
+        Some(Action::AdjustRate { .. }) => "Speed Down",
+        Some(Action::SetVolume { .. }) | Some(Action::AdjustVolume { .. }) => "Volume",
+        Some(Action::SetMute { .. }) | Some(Action::ToggleMute) => "Mute",
+        Some(Action::SetLoop { .. })
+        | Some(Action::MarkLoopStart)
+        | Some(Action::MarkLoopEnd)
+        | Some(Action::ClearLoop) => "Instant Loop",
+        Some(Action::Play) => "Play",
+        Some(Action::Stop) => "Stop",
+        Some(Action::MarkFinished) => "Mark Finished",
     }
 }
 
@@ -709,6 +802,52 @@ mod tests {
             ),
             PedalAction::Ignored
         );
+    }
+
+    #[test]
+    fn the_writer_listing_matches_the_reference_defaults() {
+        let config = PedalConfig {
+            device: "/dev/input/eventx".to_string(),
+            lock_device: false,
+            vpid_lock: String::new(),
+            vpid_version: String::new(),
+            key_1: "BTN_0".to_string(),
+            key_2: "BTN_1".to_string(),
+            key_3: "BTN_2".to_string(),
+            key_4: "BTN_3".to_string(),
+            classic: PedalClassic::Off,
+        };
+        let bindings = bindings(&[
+            ("BTN_0", "jump-back"),
+            ("BTN_1", "play-pause"),
+            ("BTN_2", "jump-forward"),
+        ]);
+
+        assert_eq!(
+            writer_listing(&config, &bindings),
+            crate::proto::DEFAULT_PEDAL_LISTING
+        );
+    }
+
+    #[test]
+    fn the_writer_listing_reports_configured_modifiers_and_device() {
+        let config = PedalConfig {
+            device: "/dev/input/event9".to_string(),
+            lock_device: false,
+            vpid_lock: String::new(),
+            vpid_version: String::new(),
+            key_1: "BTN_0".to_string(),
+            key_2: "BTN_1".to_string(),
+            key_3: "BTN_2".to_string(),
+            key_4: "BTN_3".to_string(),
+            classic: PedalClassic::Off,
+        };
+        let bindings = bindings(&[("BTN_0", "jump-back"), ("ctrl+BTN_0", "mute")]);
+
+        let listing = writer_listing(&config, &bindings);
+        assert!(listing.contains("Pedal event Id             /dev/input/event9"));
+        assert!(listing.contains("Ctrl + Pedal 1             Mute"));
+        assert!(listing.contains("Pedal 2                    *Pedal De-activated*"));
     }
 
     #[test]

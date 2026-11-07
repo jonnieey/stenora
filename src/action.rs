@@ -60,6 +60,10 @@ pub enum Action {
     MarkLoopEnd,
     /// Remove the loop points.
     ClearLoop,
+    /// Toggle the enlarged time display requested by the Writer zoom macro.
+    ToggleZoom,
+    /// Mark the current job finished (the Writer `mark` macro).
+    MarkFinished,
 }
 
 impl Action {
@@ -82,6 +86,8 @@ impl Action {
             Self::MarkLoopStart => "loop-start",
             Self::MarkLoopEnd => "loop-end",
             Self::ClearLoop => "loop-clear",
+            Self::ToggleZoom => "zoom",
+            Self::MarkFinished => "mark-finished",
         }
     }
 }
@@ -184,6 +190,8 @@ pub fn parse_action(line: &str, defaults: &ActionDefaults) -> Result<Action, Act
         ),
         "mute" => parse_mute(&args),
         "loop" => parse_loop(&args),
+        "zoom" => no_args(&verb, &args, Action::ToggleZoom),
+        "mark" | "mark-finished" => no_args(&verb, &args, Action::MarkFinished),
         other => Err(ActionParseError::new(format!(
             "unknown command {other:?}; type `help` for the command list"
         ))),
@@ -416,6 +424,7 @@ mod tests {
         assert_eq!(action("volume -5"), Action::AdjustVolume { delta: -5 });
         assert_eq!(action("volume-up"), Action::AdjustVolume { delta: 20 });
         assert_eq!(action("voldown"), Action::AdjustVolume { delta: -20 });
+        assert_eq!(action("zoom"), Action::ToggleZoom);
     }
 
     #[test]

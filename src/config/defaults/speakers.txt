@@ -1,0 +1,14 @@
+Interviewer||True||1||True
+Participant 1||True||0||False
+\tJohn Smith\tNo comment||True||0||False
+Sneezes||True||0||False
+Coughs||False||1||True
+Laughs||False||0||False
+Clears throat||True||1||True
+Unintelligible||True||0||False
+External noise||False||0||True
+Crying||False||0||False
+Pause||True||0||False
+Pause ends||True||0||False
+# Voice of another #||False||0||False
+# Over speaking #||False||0||False

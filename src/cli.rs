@@ -16,8 +16,11 @@ use crate::config::{Config, ConfigError, ConfigFile, ConfigPaths, TimeDisplay};
 use crate::domain::{format_hms, format_hms_precise, Job, JobStore, ResumeDisplay, StoreError};
 use crate::duration::{parse_offset, parse_position};
 use crate::engine::{Engine, EngineSettings};
+use crate::pedal::PedalBindings;
 use crate::player::{MpvPlayer, PlayerError};
-use crate::proto::{Protocol, ProtocolServer, ProtocolSettings};
+use crate::proto::{
+    EmptyWriterData, Protocol, ProtocolServer, ProtocolSettings, SpeakerTable, WriterData,
+};
 use crate::session::{self, Mode, SessionError};
 use crate::store::{SqliteJobStore, SqliteStyleStore};
 use crate::style::{resolve_style, EmptyStyleStore, StampKind, StyleResolution, StyleStore};
@@ -450,6 +453,9 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
     for notice in &pedal.notices {
         eprintln!("warning: {notice}");
     }
+    // Writer's synthetic pedal commands use these bindings even without a
+    // physical device.
+    engine.attach_pedal_policy(pedal.controller.clone());
     if let Some(source) = pedal.source {
         engine.attach_pedal(source, pedal.controller);
     }
@@ -498,6 +504,24 @@ fn start_protocol(config: &Config) -> Option<Protocol> {
         }
     };
 
+    let data: Box<dyn WriterData> = match SqliteJobStore::open(&config.behaviour.database.path) {
+        Ok(store) => Box::new(store),
+        Err(error) => {
+            eprintln!(
+                "warning: cannot read clients and invoices from {}: {error}",
+                config.behaviour.database.path.display()
+            );
+            Box::new(EmptyWriterData)
+        }
+    };
+
+    let defaults = ActionDefaults::new(
+        config.behaviour.playback.jump_seconds,
+        config.behaviour.playback.volume_step,
+    );
+    let (bindings, _issues) = PedalBindings::parse(&config.keybinds.pedal, &defaults);
+    let speakers = SpeakerTable::load(&config.paths.config_dir.join("speakers.txt"));
+
     let settings = ProtocolSettings {
         jump: Secs::new(config.behaviour.playback.jump_seconds),
         volume_step: config.behaviour.playback.volume_step,
@@ -505,9 +529,21 @@ fn start_protocol(config: &Config) -> Option<Protocol> {
         instant_loop_speed: config.behaviour.playback.instant_loop_speed,
         instant_speed: config.behaviour.playback.instant_speed,
         time_display: config.behaviour.timestamps.time_display,
+        autosave_format: config.behaviour.playback.autosave_format.clone(),
+        pedal_listing: crate::pedal::writer_listing(&config.behaviour.pedal, &bindings),
+        shortcuts_file: config
+            .paths
+            .config_dir
+            .join("shortcuts.txt")
+            .display()
+            .to_string(),
+        shortcuts_enabled: config.behaviour.monitoring.enabled,
+        // No monitor listener runs until `monitor` toggles it; the extension
+        // owns the real listener from ticket 16.
+        monitor_running: false,
     };
 
-    Some(Protocol::new(server, styles, settings))
+    Some(Protocol::new(server, styles, data, speakers, settings))
 }
 
 fn existing_media_file(path: &Path) -> Result<PathBuf, CliError> {

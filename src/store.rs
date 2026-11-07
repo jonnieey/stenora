@@ -13,6 +13,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::domain::{Job, JobStatus, JobStore, RecentEntry, StoreError};
+use crate::proto::writer::{ClientRecord, FinishedJob, InvoiceInfo, WriterData};
 use crate::style::{ClientStyle, StyleStore, StyleType};
 use crate::timestamp::StampStyle;
 
@@ -169,6 +170,7 @@ impl SqliteJobStore {
         }
 
         migrate(&mut conn)?;
+        ensure_invoice_row(&conn)?;
         Ok(Self { conn })
     }
 
@@ -346,6 +348,129 @@ impl JobStore for SqliteJobStore {
             .map_err(Self::error)?;
         Ok(rows)
     }
+}
+
+impl WriterData for SqliteJobStore {
+    fn audio_for_document(&self, document: &str) -> Result<Option<PathBuf>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT AudioFile FROM Fs3 WHERE Document LIKE ?1 LIMIT 1")
+            .map_err(Self::error)?;
+        let needle = format!("%{document}%");
+        statement
+            .query_row([needle], |row| Ok(PathBuf::from(value_string(row, 0))))
+            .optional()
+            .map_err(Self::error)
+    }
+
+    fn client(&self, client_id: i64) -> Result<Option<ClientRecord>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT Client_name, Address_line1, Address_line2, Address_line3, \
+                        Address_line4, Postal_code, Phone_number, Email, Doc_format \
+                 FROM Clients WHERE Client_id = ?1",
+            )
+            .map_err(Self::error)?;
+        statement
+            .query_row([client_id], |row| {
+                Ok(ClientRecord {
+                    name: value_string(row, 0),
+                    address: [
+                        value_string(row, 1),
+                        value_string(row, 2),
+                        value_string(row, 3),
+                        value_string(row, 4),
+                    ],
+                    postcode: value_string(row, 5),
+                    phone: value_string(row, 6),
+                    email: value_string(row, 7),
+                    doc_format: value_string(row, 8),
+                })
+            })
+            .optional()
+            .map_err(Self::error)
+    }
+
+    fn finished_jobs(&self, client_id: i64) -> Result<Vec<FinishedJob>, StoreError> {
+        // The reference selects without an ORDER BY, so rows arrive in rowid
+        // order; keeping that order keeps multi-job invoice output stable.
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT AudioFile, Start_date, Run_time, Rate FROM Fs3 \
+                 WHERE Client_id = ?1 AND Status = 2",
+            )
+            .map_err(Self::error)?;
+        let rows = statement
+            .query_map([client_id], |row| {
+                Ok(FinishedJob {
+                    audio_file: PathBuf::from(value_string(row, 0)),
+                    start_date: value_string(row, 1),
+                    run_time: value_i64(row, 2)?,
+                    rate: value_i64(row, 3)?,
+                })
+            })
+            .map_err(Self::error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Self::error)?;
+        Ok(rows)
+    }
+
+    fn invoice_info(&self) -> Result<Option<InvoiceInfo>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT InvoiceNo, Doc_Tablename, Doc_Cell, Calc_Cell FROM Invoices LIMIT 1",
+            )
+            .map_err(Self::error)?;
+        statement
+            .query_row([], |row| {
+                Ok(InvoiceInfo {
+                    invoice_no: value_i64(row, 0)?,
+                    table_name: value_string(row, 1),
+                    doc_cell: value_string(row, 2),
+                    calc_cell: value_string(row, 3),
+                })
+            })
+            .optional()
+            .map_err(Self::error)
+    }
+
+    fn next_invoice_number(&mut self) -> Result<i64, StoreError> {
+        let transaction = self.conn.transaction().map_err(Self::error)?;
+        ensure_invoice_row(&transaction)?;
+        let invoice_no: i64 = transaction
+            .query_row("SELECT InvoiceNo FROM Invoices LIMIT 1", [], |row| {
+                value_i64(row, 0)
+            })
+            .map_err(Self::error)?;
+        transaction
+            .execute(
+                "UPDATE Invoices SET InvoiceNo = ?1",
+                rusqlite::params![invoice_no + 1],
+            )
+            .map_err(Self::error)?;
+        transaction.commit().map_err(Self::error)?;
+        Ok(invoice_no)
+    }
+}
+
+/// The reference creates its default `Invoices` row on first run. A fresh
+/// Stenora database must answer `invoicenumber` and `invoice` the same way.
+fn ensure_invoice_row(conn: &Connection) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO Invoices \
+            (InvoiceNo, Doc_Tablename, Doc_Cell, Calc_Cell, Inv_name, \
+             Inv_addr1, Inv_addr2, Inv_addr3, Inv_addr4, Inv_postcode, Inv_Pay_days) \
+         SELECT 10000, 'Table1', 'F2', 'Invoice_Number', 'Your Name', \
+                'Address line 1', 'Address line 2', 'Address line 3', 'Address line 4', \
+                'Postcode', 7 \
+          WHERE NOT EXISTS (SELECT 1 FROM Invoices)",
+        [],
+    )
+    .map_err(SqliteJobStore::error)?;
+    Ok(())
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
@@ -876,6 +1001,60 @@ mod tests {
         assert_eq!(jobs[0].status, JobStatus::InProgress);
         assert_eq!(jobs[0].work_time, 0.0);
         assert_eq!(jobs[0].document, "");
+    }
+
+    #[test]
+    fn a_fresh_database_has_the_reference_invoice_defaults() {
+        let (_directory, path) = database();
+        let store = SqliteJobStore::open(&path).expect("open");
+        let invoice = store.invoice_info().expect("invoice").expect("row");
+        assert_eq!(invoice.invoice_no, 10_000);
+        assert_eq!(invoice.table_name, "Table1");
+        assert_eq!(invoice.doc_cell, "F2");
+        assert_eq!(invoice.calc_cell, "Invoice_Number");
+    }
+
+    #[test]
+    fn the_next_invoice_number_is_returned_then_incremented() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        assert_eq!(store.next_invoice_number().expect("first"), 10_000);
+        assert_eq!(store.next_invoice_number().expect("second"), 10_001);
+    }
+
+    #[test]
+    fn writer_data_reads_clients_finished_jobs_and_document_matches() {
+        let (_directory, path) = database();
+        let connection = Connection::open(&path).expect("fixture");
+        connection
+            .execute_batch(include_str!("../fixtures/db/schema.sql"))
+            .expect("schema");
+        connection
+            .execute_batch(include_str!("../fixtures/db/seed.sql"))
+            .expect("seed");
+        drop(connection);
+        let store = SqliteJobStore::open(&path).expect("open");
+
+        let client = store.client(1).expect("client").expect("row");
+        assert_eq!(client.name, "Example Client Ltd");
+        assert_eq!(client.address[3], "");
+        assert!(store.client(999).expect("lookup").is_none());
+
+        let jobs = store.finished_jobs(1).expect("finished");
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].run_time, 5_400);
+        assert_eq!(jobs[0].rate, 2);
+
+        assert_eq!(
+            store.audio_for_document("Interview One").expect("lookup"),
+            Some(PathBuf::from("/home/example/audio/interview-001.mp3"))
+        );
+        assert_eq!(
+            store
+                .audio_for_document("No Such Document")
+                .expect("lookup"),
+            None
+        );
     }
 
     #[test]

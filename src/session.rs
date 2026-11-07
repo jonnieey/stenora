@@ -295,6 +295,13 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
             }
             _ => "loop: off".to_string(),
         },
+        Event::TimeZoom { active } => {
+            if *active {
+                "zoom: on".to_string()
+            } else {
+                "zoom: off".to_string()
+            }
+        }
         Event::Ended { reason } => format!("ended: {reason}"),
         Event::Error { message } => format!("error: {message}"),
         Event::Notice { message } => format!("notice: {message}"),

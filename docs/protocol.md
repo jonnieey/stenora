@@ -738,13 +738,13 @@ alongside the bytes it changes, with the decision's rationale.
   the seed's three base styles reproduce the golden table's `default`
   style rows.
 
-## 13. Stenora implementation decisions (ticket 08)
+## 13. Stenora implementation decisions (tickets 08–09)
 
 Sections 1–12 record what the 8.6.0 reference does. This section records where
 the Stenora server deliberately differs, so a diff is a decision rather than an
 accident. Everything not listed here is byte-identical for the commands in
-ticket 08's scope (timestamps, length, frame number, transport, unknown
-requests).
+tickets 08–09 (timestamps, length, frame number, transport, linking, loading,
+speakers, pedals, invoices, clients and the shortcut reads).
 
 - **Crashes close instead of hanging.** The reference leaves the connection
   open on an empty request, `timestamp<N>` with a non-integer argument,
@@ -791,18 +791,63 @@ requests).
   the protocol. A bind failure (for example a second session) behaves the same
   way. One request is read per connection with a single 512-byte read and the
   connection is closed after the reply.
-- **Ticket 08 scope.** Commands owned by ticket 09 (`link`, `load`, `filename`,
-  `speaker`, `get_pedals`, `get_shortcuts`, `get_Shortcut`, `invoice`,
-  `client`, `invoicenumber`) and the monitoring toggles are recognised and
-  close silently until their ticket lands. They do not return
-  `Invalid request`, because some macros would insert that reply into Writer.
-  Fire-and-forget commands (`mark`, `pedal1`–`pedal4`, `trackon`, `trackoff`,
-  `monitor`, `shortcuts`, `zoom`) already match the reference's no-reply wire
-  behaviour; their actions land with tickets 09 and 16.
-- **Corpus coverage.** The ticket-08 replay test in `src/proto/tests.rs`
-  executes every corpus case whose response belongs to this ticket (including
-  all no-reply cases), compares reply bytes exactly, and checks the recorded
-  `method_calls` against the actions dispatched (pause, back/forward, speed
-  steps, volume, instant loop/speed, seek targets and style selection). Cases
-  whose reference reply belongs to ticket 09 are excluded there and become part
-  of that ticket's harness rather than being asserted by a silent stub.
+- **Linking goes through the session.** `link` always replies `Ok\n` and
+  returns the decoded document name (or the `Unlink` clear) as a session
+  update. The engine stores it on the current job and writes the row. With no
+  media loaded there is no job to hold the name; the reply is unchanged and
+  the refusal becomes a notice instead of the reference's "Store filename
+  refused" dialog.
+- **Loading starts a session.** `load` performs the reference's substring
+  lookup, then asks the engine to open the matched audio. The reply bytes are
+  computed from the pre-request state, so they match the reference even though
+  the file is opened before the connection closes.
+- **Reopening a linked job is a notice, not a dialog.** When an audio job with
+  a stored `Document` is opened, the session emits one notice: the document is
+  available, or it is missing. The reference offers a modal open dialog and
+  warns on a vanished file; a foreground session has neither.
+- **Speakers come from `config_dir/speakers.txt`.** The shipped table is
+  embedded as the fallback. Parsing, row padding, the per-reply style override,
+  timestamp suppression (including the leading blank line) and `Extend` are
+  byte-identical. An out-of-range index or a malformed row replies
+  `Unknown Speaker\n`; a negative index is treated as unknown rather than
+  Python's negative-index wrap-around.
+- **Pedal listing is rendered from bindings.** `get_pedals` translates the
+  configured `[pedal]` bindings to the reference labels (`Jump Back`,
+  `Play/Pause`, `Jump Forward`, `*Pedal De-activated*`, …) and prints the same
+  fixed-width block and blank lines. Actions outside the reference's choice
+  list use a descriptive fallback label.
+- **Synthetic pedals use the same binding policy.** `pedal1`–`pedal4` dispatch
+  a synthetic `Down` event for the configured `pedal.key_1`–`key_4` through the
+  same controller as a physical pedal, including classic hold modes, and never
+  send bytes. The controller is attached even when no device exists.
+- **Invoice and client failures are notices.** A missing finished job or
+  unknown client sends no bytes, as the reference does, and surfaces a session
+  notice instead of a GUI dialog.
+- **The default invoice row is seeded on a write-open.** A database that has no
+  `Invoices` row gets the reference's `10000/Table1/F2/Invoice_Number` row when
+  a playback or protocol session opens it, because `invoicenumber` assumes it
+  exists. `db list`, `db show` and `ts` stay read-only and do not add it.
+- **`invoice` does not mark jobs as invoiced.** The reply, totals and `END`
+  line are identical, but the reference's "Ok to mark records as Invoiced"
+  Yes/No dialog defaults to YES. There is no non-interactive equivalent, so
+  Stenora sends the same bytes and leaves `Fs3.Status` and `InvoiceNo`
+  untouched. `invoicenumber` still returns the current number and increments
+  it, which is the reference's unconditional behaviour.
+- **Shortcut state is session state.** `get_shortcuts` reports the configured
+  shortcuts flag and whether monitored logging is running; `shortcuts` and
+  `monitor` toggle those booleans without wire bytes. `trackon`/`trackoff`
+  toggle key tracking, which is separate from the monitor listener, so they do
+  not change this report. `get_Shortcut` replies only after an expansion has
+  been recorded; before that it closes silently, matching Quirk 9.5. The actual
+  monitoring, tracking and text expansion move into the LibreOffice extension
+  (ADR-0005).
+- **Zoom is a session event.** `zoom` toggles the enlarged time display and
+  emits a session event; it never sends bytes. `get_length` continues to use
+  the configured hour/minute display.
+- **`mark` sets the job finished.** It moves `Fs3.Status` to `2` unless the row
+  is already invoiced, matching the reference's refusal. Removing the job from
+  the queue arrives with the queue ticket; the wire remains silent.
+- **Corpus coverage.** The replay test in `src/proto/tests.rs` now executes all
+  80 corpus cases, compares every reply byte, checks the recorded
+  `method_calls` against dispatched actions, and additionally asserts the
+  document update and load target for the linking cases.

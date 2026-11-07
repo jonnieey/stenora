@@ -33,6 +33,9 @@ Two commands have different needs:
   lets the inspection commands succeed on a new install.
 - A fresh database uses the legacy table and column names and
   `PRAGMA user_version = 1`; migrations are applied in version order.
+- A write-opened database also receives the reference's default `Invoices` row
+  when that table is empty, because `invoicenumber` and `invoice` assume it
+  exists. Inspection commands remain read-only and never add it.
 
 ## Consequences
 

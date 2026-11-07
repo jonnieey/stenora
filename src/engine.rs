@@ -17,7 +17,9 @@ use crate::domain::{
     format_resume, round_two, Job, JobStatus, JobStore, NoopJobStore, RecentEntry, ResumeDisplay,
     StoreError,
 };
-use crate::pedal::{PedalAction, PedalController, PedalInput, PedalSource};
+use crate::pedal::{
+    Modifiers, PedalAction, PedalController, PedalEvent, PedalInput, PedalSource, PedalTransition,
+};
 use crate::player::{EndReason, Player, PlayerCommand, PlayerError};
 use crate::time::{Millis, Secs};
 
@@ -60,7 +62,7 @@ pub struct Status {
 }
 
 /// File-specific settings the protocol surface reads from the job record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSettings {
     /// The selected client, used for style resolution.
     pub client_id: i64,
@@ -68,6 +70,8 @@ pub struct JobSettings {
     pub timecode_diff_ms: i64,
     /// The per-file timestamp-style override; `0` means none.
     pub style_id: i64,
+    /// The LibreOffice document linked to this file, or `""`.
+    pub document: String,
 }
 
 /// A change a session driver should show or a script should consume.
@@ -83,6 +87,8 @@ pub enum Event {
         position_ms: f64,
         duration_ms: Option<f64>,
     },
+    /// The enlarged time display toggled (the Writer `zoom` macro).
+    TimeZoom { active: bool },
     /// The file's length became known.
     Duration { duration_ms: f64 },
     /// The playback rate changed.
@@ -121,6 +127,12 @@ pub enum Command {
     /// Select a timestamp-style override (the reference's `style_id_override`).
     /// `0` disables the override.
     SetStyleOverride(i64),
+    /// Store or clear the LibreOffice document linked to the current job.
+    /// The empty string clears the link.
+    SetDocument(String),
+    /// Dispatch the configured binding for a zero-based pedal slot, as the
+    /// Writer `pedal1`…`pedal4` macros do.
+    SyntheticPedal(usize),
     /// Finish the session, writing accumulated job statistics and the resume
     /// position. Safe to call more than once.
     Close,
@@ -160,7 +172,9 @@ pub struct Engine<P: Player, S: JobStore = NoopJobStore, C: Clock = SystemClock>
     muted: bool,
     loop_start: Option<Millis>,
     loop_end: Option<Millis>,
+    zoom_active: bool,
     pedal: Option<AttachedPedal>,
+    pedal_controller: Option<PedalController>,
     unbound_pedal_keys: HashSet<String>,
 }
 
@@ -228,7 +242,9 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             muted: false,
             loop_start: None,
             loop_end: None,
+            zoom_active: false,
             pedal: None,
+            pedal_controller: None,
             unbound_pedal_keys: HashSet::new(),
         }
     }
@@ -239,7 +255,14 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
     /// become ordinary [`Action`]s through the one dispatcher. A session with
     /// no pedal simply never calls this.
     pub fn attach_pedal(&mut self, source: Box<dyn PedalSource>, controller: PedalController) {
+        self.pedal_controller = Some(controller.clone());
         self.pedal = Some(AttachedPedal { source, controller });
+    }
+
+    /// Attach only the binding policy. Writer's synthetic `pedalN` commands
+    /// must use the configured bindings even when no physical pedal exists.
+    pub fn attach_pedal_policy(&mut self, controller: PedalController) {
+        self.pedal_controller = Some(controller);
     }
 
     /// The single engine entry point.
@@ -252,6 +275,8 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 status: self.status(),
             }]),
             Command::SetStyleOverride(style_id) => self.set_style_override(style_id),
+            Command::SetDocument(document) => self.set_document(document),
+            Command::SyntheticPedal(index) => self.synthetic_pedal(index),
             Command::Close => self.close(),
         }
     }
@@ -266,6 +291,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             client_id: session.record.client_id,
             timecode_diff_ms: session.record.timecode_diff,
             style_id: session.record.style_id,
+            document: session.record.document.clone(),
         })
     }
 
@@ -275,6 +301,32 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             self.persist_job()?;
         }
         Ok(Vec::new())
+    }
+
+    /// Store or clear the document paired with the current job.
+    ///
+    /// The reference updates its in-memory name even with nothing loaded but
+    /// refuses to persist it. Stenora has no job to hold that name in that
+    /// case, so it reports the refusal and leaves the database untouched.
+    fn set_document(&mut self, document: String) -> Result<Vec<Event>, EngineError> {
+        let Some(session) = self.job.as_mut() else {
+            return Ok(vec![Event::Notice {
+                message: "store filename refused: no media is loaded".to_string(),
+            }]);
+        };
+        if session.record.document == document {
+            return Ok(Vec::new());
+        }
+
+        session.record.document = document.clone();
+        self.persist_job()?;
+
+        let message = if document.is_empty() {
+            "document unlinked".to_string()
+        } else {
+            format!("linked document: {document}")
+        };
+        Ok(vec![Event::Notice { message }])
     }
 
     /// The current observable state.
@@ -309,7 +361,28 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             path: path.display().to_string(),
         }];
         events.extend(self.start_loaded_file(&path)?);
+        events.extend(self.document_offer());
         Ok(events)
+    }
+
+    /// Tell the session whether the job has a usable linked document.
+    ///
+    /// The reference offers to open the document with a modal dialog and
+    /// warns when it has disappeared. A foreground session has no dialog, so
+    /// both outcomes become one notice the caller can show or act on.
+    fn document_offer(&self) -> Option<Event> {
+        let document = self
+            .job
+            .as_ref()
+            .map(|session| session.record.document.as_str())
+            .filter(|document| !document.is_empty())?;
+        let path = document.strip_prefix("file://").unwrap_or(document);
+        let message = if Path::new(path).is_file() {
+            format!("linked document is available: {document}")
+        } else {
+            format!("linked document is missing: {document}")
+        };
+        Some(Event::Notice { message })
     }
 
     /// Load an existing job, or prepare a new one. A new row is only written
@@ -503,6 +576,8 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Action::MarkLoopStart => self.mark_loop_start(),
             Action::MarkLoopEnd => self.mark_loop_end(),
             Action::ClearLoop => self.clear_loop(),
+            Action::ToggleZoom => self.toggle_zoom(),
+            Action::MarkFinished => self.mark_finished(),
         }
     }
 
@@ -674,6 +749,42 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         Ok(vec![self.loop_event()])
     }
 
+    /// Toggle the enlarged time display. The reference shows its zoom window
+    /// even with nothing loaded, so this is not transport-guarded.
+    fn toggle_zoom(&mut self) -> Result<Vec<Event>, EngineError> {
+        self.zoom_active = !self.zoom_active;
+        Ok(vec![Event::TimeZoom {
+            active: self.zoom_active,
+        }])
+    }
+
+    /// Mark the current job finished. An invoiced job is never moved backwards.
+    /// Removing it from the queue belongs to the queue ticket.
+    fn mark_finished(&mut self) -> Result<Vec<Event>, EngineError> {
+        let Some(session) = self.job.as_ref() else {
+            return Ok(vec![Event::Notice {
+                message: "mark finished refused: no media is loaded".to_string(),
+            }]);
+        };
+        let path = session.record.audio_file.display().to_string();
+        if session.record.status == JobStatus::Invoiced {
+            return Ok(vec![Event::Notice {
+                message: format!("mark finished refused: {path} is already invoiced"),
+            }]);
+        }
+        if session.record.status == JobStatus::Finished {
+            return Ok(Vec::new());
+        }
+
+        if let Some(session) = self.job.as_mut() {
+            session.record.status = JobStatus::Finished;
+        }
+        self.persist_job()?;
+        Ok(vec![Event::Notice {
+            message: format!("marked finished: {path}"),
+        }])
+    }
+
     fn ensure_loaded(&self) -> Result<(), EngineError> {
         match self.state {
             PlaybackState::Playing | PlaybackState::Paused => Ok(()),
@@ -759,6 +870,34 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         }
 
         Ok(events)
+    }
+
+    /// Dispatch a synthetic pedal press through the same policy as a physical
+    /// one. The reference posts a `Down` event with no modifiers.
+    fn synthetic_pedal(&mut self, index: usize) -> Result<Vec<Event>, EngineError> {
+        let Some(controller) = self.pedal_controller.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let Some(key) = controller.key(index) else {
+            return Ok(Vec::new());
+        };
+        let event = PedalEvent {
+            key: key.to_string(),
+            transition: PedalTransition::Down,
+            modifiers: Modifiers::NONE,
+        };
+        let action = match controller.action_for(
+            &event,
+            self.state == PlaybackState::Playing,
+            self.state == PlaybackState::Paused,
+        ) {
+            PedalAction::Action(action) => Some(action),
+            PedalAction::Ignored | PedalAction::Deactivated | PedalAction::Unbound => None,
+        };
+        match action {
+            Some(action) if self.media.is_some() => self.dispatch(action),
+            _ => Ok(Vec::new()),
+        }
     }
 
     fn poll_player(&mut self) -> Result<Vec<Event>, EngineError> {
@@ -1515,6 +1654,164 @@ mod tests {
     }
 
     #[test]
+    fn linking_and_unlinking_a_document_updates_the_job() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let linked = engine
+            .handle(Command::SetDocument(
+                "file:///docs/Interview One.odt".to_string(),
+            ))
+            .expect("link");
+        assert_eq!(
+            linked,
+            vec![Event::Notice {
+                message: "linked document: file:///docs/Interview One.odt".to_string()
+            }]
+        );
+        assert_eq!(
+            store.job("/media/tone.flac").document,
+            "file:///docs/Interview One.odt"
+        );
+        assert_eq!(
+            engine.current_job_settings().expect("job").document,
+            "file:///docs/Interview One.odt"
+        );
+
+        let unlinked = engine
+            .handle(Command::SetDocument(String::new()))
+            .expect("unlink");
+        assert_eq!(
+            unlinked,
+            vec![Event::Notice {
+                message: "document unlinked".to_string()
+            }]
+        );
+        assert_eq!(store.job("/media/tone.flac").document, "");
+    }
+
+    #[test]
+    fn a_link_without_media_is_refused_without_writing_a_row() {
+        let mut engine = engine();
+        let events = engine
+            .handle(Command::SetDocument("file:///docs/notes.odt".to_string()))
+            .expect("link");
+        assert_eq!(
+            events,
+            vec![Event::Notice {
+                message: "store filename refused: no media is loaded".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn opening_a_job_offers_an_existing_linked_document() {
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let document = directory.path().join("Interview One.odt");
+        std::fs::write(&document, b"odt").expect("document");
+
+        let mut store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut job = Job::new(PathBuf::from("/media/tone.flac"));
+        job.document = format!("file://{}", document.display());
+        store.save_job(&job).expect("seed job");
+
+        let mut engine = tracked(&store, &clock, 50);
+        let events = engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Notice { message } if message.contains("available") && message.contains("Interview One.odt")
+            )),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn opening_a_job_reports_a_missing_linked_document() {
+        let mut store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut job = Job::new(PathBuf::from("/media/tone.flac"));
+        job.document = "file:///docs/Vanished.odt".to_string();
+        store.save_job(&job).expect("seed job");
+
+        let mut engine = tracked(&store, &clock, 50);
+        let events = engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Notice { message } if message.contains("missing") && message.contains("Vanished.odt")
+            )),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn the_writer_zoom_toggles_and_is_reported() {
+        let mut engine = engine();
+        assert_eq!(
+            engine
+                .handle(Command::Action(Action::ToggleZoom))
+                .expect("zoom on"),
+            vec![Event::TimeZoom { active: true }]
+        );
+        assert_eq!(
+            engine
+                .handle(Command::Action(Action::ToggleZoom))
+                .expect("zoom off"),
+            vec![Event::TimeZoom { active: false }]
+        );
+    }
+
+    #[test]
+    fn marking_finished_moves_the_status_forward_but_never_back_from_invoiced() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let marked = engine
+            .handle(Command::Action(Action::MarkFinished))
+            .expect("mark");
+        assert_eq!(
+            marked,
+            vec![Event::Notice {
+                message: "marked finished: /media/tone.flac".to_string()
+            }]
+        );
+        assert_eq!(store.job("/media/tone.flac").status, JobStatus::Finished);
+
+        let mut invoiced = store.job("/media/tone.flac");
+        invoiced.status = JobStatus::Invoiced;
+        store.clone().save_job(&invoiced).expect("invoiced");
+        // Reload from the shared store.
+        let mut engine = tracked(&store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        let refused = engine
+            .handle(Command::Action(Action::MarkFinished))
+            .expect("refused");
+        assert!(
+            matches!(&refused[..], [Event::Notice { message }] if message.contains("invoiced")),
+            "{refused:?}"
+        );
+        assert_eq!(store.job("/media/tone.flac").status, JobStatus::Invoiced);
+    }
+
+    #[test]
     fn a_failed_load_does_not_create_or_touch_a_job() {
         let store = SharedJobStore::default();
         let clock = FakeClock::new(0);
@@ -1783,6 +2080,21 @@ mod tests {
         assert!(notices.is_empty(), "{notices:?}");
         engine.attach_pedal(Box::new(pedal.clone()), controller);
         pedal
+    }
+
+    #[test]
+    fn a_synthetic_writer_pedal_uses_the_configured_binding() {
+        let mut engine = opened();
+        attach_pedal(
+            &mut engine,
+            &[("BTN_1", "play-pause")],
+            crate::config::PedalClassic::Off,
+        );
+
+        let events = engine
+            .handle(Command::SyntheticPedal(1))
+            .expect("synthetic pedal");
+        assert_eq!(states(&events), vec![PlaybackState::Paused]);
     }
 
     #[test]
