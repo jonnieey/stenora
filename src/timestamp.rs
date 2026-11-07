@@ -14,8 +14,10 @@
 //!   decimal point is always present; the integer conversions accept integral
 //!   floats and truncate.
 //!
-//! Not a stable API yet; hidden from docs until the timestamp ticket exposes
-//! it.
+//! The formatter is pure: it takes a position in [`Millis`] and a resolved
+//! [`StampStyle`], never a clock or a database.
+
+use crate::time::Millis;
 
 /// A timestamp style, mirroring the legacy `TimeStampStyles` columns.
 ///
@@ -42,10 +44,16 @@ pub struct StampStyle {
 }
 
 /// Everything the insertion path needs from the reference's
-/// `macro_calc_Timestamp` return tuple.
+/// `macro_calc_Timestamp` return tuple, plus the style fields that are baked
+/// into the rendered timestamp (`prefix`, `suffix`, `delimiter`) so callers can
+/// pass the resolved style through to later insertion paths without a second
+/// lookup.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stamp {
     pub timestamp: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub delimiter: String,
     pub weight: String,
     pub slant: String,
     pub underline: String,
@@ -88,10 +96,11 @@ fn format_fixed(x: f64, width: usize, precision: u8) -> String {
 
 /// Format (position, style) the way the reference does.
 ///
-/// `position_ms` is milliseconds, as passed on the macro path
-/// (`ctime` / 1000 in the reference). Negative positions are not supported
-/// (the reference never sees them on this path).
-pub fn format_timestamp(position_ms: f64, style: &StampStyle) -> Stamp {
+/// `position` is milliseconds, as passed on the macro path.
+/// Negative positions are not supported (the reference never sees them on
+/// this path).
+pub fn format_timestamp(position: Millis, style: &StampStyle) -> Stamp {
+    let ctime = position.as_secs().as_f64();
     let hm = style.hmformat;
     let fmt = style.format;
     let precision = style.precision;
@@ -99,11 +108,11 @@ pub fn format_timestamp(position_ms: f64, style: &StampStyle) -> Stamp {
     let subtitle_format = hm == 4 || hm == 5;
 
     let sec = if !inc_tenths {
-        (position_ms / 1000.0).trunc()
+        ctime.trunc()
     } else if subtitle_format {
-        py_round(position_ms / 1000.0, 3)
+        py_round(ctime, 3)
     } else {
-        py_round(position_ms / 1000.0, precision)
+        py_round(ctime, precision)
     };
 
     let (m0, s) = divmod(sec, 60.0);
@@ -282,6 +291,9 @@ pub fn format_timestamp(position_ms: f64, style: &StampStyle) -> Stamp {
 
     Stamp {
         timestamp: time_stamp,
+        prefix: style.prefix.clone(),
+        suffix: style.suffix.clone(),
+        delimiter: style.delimiter.clone(),
         weight: style.weight.clone(),
         slant: style.slant.clone(),
         underline: style.underline.clone(),
@@ -296,6 +308,7 @@ pub fn format_timestamp(position_ms: f64, style: &StampStyle) -> Stamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::Millis;
 
     fn style(hmformat: u8, format: u8, precision: u8) -> StampStyle {
         StampStyle {
@@ -317,14 +330,20 @@ mod tests {
 
     #[test]
     fn zero_position_minutes_collapse() {
-        assert_eq!(format_timestamp(0.0, &style(0, 0, 1)).timestamp, "(00:00)");
-        assert_eq!(format_timestamp(0.0, &style(1, 0, 1)).timestamp, "(00:00)");
         assert_eq!(
-            format_timestamp(0.0, &style(2, 0, 1)).timestamp,
+            format_timestamp(Millis::ZERO, &style(0, 0, 1)).timestamp,
+            "(00:00)"
+        );
+        assert_eq!(
+            format_timestamp(Millis::ZERO, &style(1, 0, 1)).timestamp,
+            "(00:00)"
+        );
+        assert_eq!(
+            format_timestamp(Millis::ZERO, &style(2, 0, 1)).timestamp,
             "(00:00.0)"
         );
         assert_eq!(
-            format_timestamp(0.0, &style(6, 0, 3)).timestamp,
+            format_timestamp(Millis::ZERO, &style(6, 0, 3)).timestamp,
             "(0000.000)"
         );
     }
@@ -333,11 +352,11 @@ mod tests {
     fn exact_minute_boundary() {
         // 2:00 exactly, hours>format rules apply at the boundary.
         assert_eq!(
-            format_timestamp(120_000.0, &style(0, 0, 1)).timestamp,
+            format_timestamp(Millis::new(120_000.0), &style(0, 0, 1)).timestamp,
             "(02:00)"
         );
         assert_eq!(
-            format_timestamp(120_000.0, &style(0, 1, 1)).timestamp,
+            format_timestamp(Millis::new(120_000.0), &style(0, 1, 1)).timestamp,
             "(00:02:00)"
         );
     }
@@ -345,12 +364,27 @@ mod tests {
     #[test]
     fn subrip_uses_comma_webvtt_keeps_period() {
         assert_eq!(
-            format_timestamp(1_234.0, &style(4, 0, 0)).timestamp,
+            format_timestamp(Millis::new(1_234.0), &style(4, 0, 0)).timestamp,
             "(00:01,234)"
         );
         assert_eq!(
-            format_timestamp(1_234.0, &style(5, 0, 0)).timestamp,
+            format_timestamp(Millis::new(1_234.0), &style(5, 0, 0)).timestamp,
             "(00:01.234)"
         );
+    }
+
+    #[test]
+    fn style_fields_are_carried_through() {
+        let stamp = format_timestamp(Millis::new(120_000.0), &style(0, 0, 1));
+        assert_eq!(stamp.prefix, "(");
+        assert_eq!(stamp.suffix, ")");
+        assert_eq!(stamp.delimiter, ":");
+        assert_eq!(stamp.weight, "Normal");
+        assert_eq!(stamp.slant, "Normal");
+        assert_eq!(stamp.underline, "Normal");
+        assert_eq!(stamp.font, "");
+        assert_eq!(stamp.fontsize, 0);
+        assert_eq!(stamp.textcolour, "");
+        assert_eq!(stamp.bgcolour, "");
     }
 }

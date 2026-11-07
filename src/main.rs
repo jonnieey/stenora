@@ -1,0 +1,22 @@
+use std::process::ExitCode;
+
+use clap::Parser;
+use stenora::cli::{Cli, Command};
+
+fn main() -> ExitCode {
+    // Parsing (and clap's own usage/help exits) belongs in the binary, not in
+    // the library: `run_ts` returns typed errors rather than exiting.
+    let cli = Cli::parse();
+
+    let result = match cli.command {
+        Command::Ts(args) => stenora::cli::run_ts(args),
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

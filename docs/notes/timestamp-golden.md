@@ -57,7 +57,9 @@ formatting on insertion.
 `src/golden_timestamps.rs` (a crate unit test) embeds the fixture with `include_str!`, asserts
 that every one of the 112 default combos appears, runs `format_timestamp` over
 every case, and fails with the list of mismatches. This is the gate for any
-change to `src/timestamp.rs`.
+change to `src/timestamp.rs`. Issue 03 exposes the same formatter through
+`stenora ts --at`; the style-resolution and CLI rules are recorded in
+`docs/notes/timestamp-cli.md`.
 
 The Python percentage semantics (`%#06.3f` and friends, including the
 `%#02d`-at-precision-0 quirk and half-even ties) are deliberately pinned here

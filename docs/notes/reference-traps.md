@@ -44,7 +44,7 @@ wrong but are deliberate. Recorded so nobody rediscovers them mid-ticket.
   (`59.95` → `60.0`) falls out of `round()`-then-`divmod` ordering; ties are
   resolved half-to-even on the binary value.
 - **Rule:** never reimplement this from memory. The behaviour is pinned by
-  `fixtures/timestamp-golden.json` and `tests/golden_timestamps.rs`.
+  `fixtures/timestamp-golden.json` and `src/golden_timestamps.rs`.
 
 ## Milliseconds vs seconds in the same variable
 

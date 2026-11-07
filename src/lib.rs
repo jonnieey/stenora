@@ -1,13 +1,16 @@
 //! Stenora — cross-platform transcription driver.
 //!
-//! Foundation only: this crate contains the timestamp formatter whose
-//! behaviour is pinned by `fixtures/timestamp-golden.json`. There is no
-//! public API yet — the module is hidden and provisional so the golden
-//! table can gate changes before the timestamp ticket exposes a CLI
-//! surface. Product surfaces (CLI, TUI, engine, database, protocol) arrive
-//! with later tickets.
+//! The library currently contains the pieces the timestamp command needs: the
+//! pure formatter pinned by `fixtures/timestamp-golden.json`, style
+//! resolution over the legacy tables, and the `ts` command-line surface.
+//! Product surfaces (TUI, engine, protocol, playback) arrive with later
+//! tickets.
 
-#[doc(hidden)]
+pub mod cli;
+pub mod duration;
+pub mod store;
+pub mod style;
+pub mod time;
 pub mod timestamp;
 
 #[cfg(test)]

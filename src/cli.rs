@@ -1,0 +1,249 @@
+//! Command-line surface.
+//!
+//! `stenora ts --at` formats one timestamp against the same style rows the
+//! session uses, so a transcriber can check a style without playing audio.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
+
+use crate::duration::{parse_offset, parse_position};
+use crate::store::{default_database_path, SqliteStyleStore};
+use crate::style::{
+    resolve_style, EmptyStyleStore, StampKind, StoreError, StyleResolution, StyleStore,
+};
+use crate::time::Millis;
+use crate::timestamp::format_timestamp;
+
+/// Stenora — cross-platform transcription driver.
+#[derive(Debug, Parser)]
+#[command(name = "stenora", version, about, long_about = None)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Format a timestamp at an arbitrary position.
+    Ts(TsArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct TsArgs {
+    /// Position to format, as `[[HH:]MM:]SS[.fff]` (a plain number is seconds).
+    #[arg(long, value_name = "POSITION", value_parser = parse_position)]
+    pub at: Millis,
+
+    /// Timestamp kind: standard, unclear, unclearends, user1–3, bookmark,
+    /// comment, table or on-screen-display.
+    #[arg(
+        long = "type",
+        value_name = "TYPE",
+        value_enum,
+        default_value = "standard",
+        alias = "style-type"
+    )]
+    pub kind: StampKind,
+
+    /// Explicit style id (the reference's `style_id_override`); 0 disables it.
+    #[arg(long, value_name = "ID", default_value_t = 0, alias = "id")]
+    pub style_id: i64,
+
+    /// Client id for the client-style step of the fallback chain.
+    #[arg(long, value_name = "ID", alias = "client-id")]
+    pub client: Option<i64>,
+
+    /// SQLite database to read styles from. Defaults to the per-OS data
+    /// directory; a missing default database uses the generated style.
+    #[arg(long, value_name = "PATH", visible_alias = "db")]
+    pub database: Option<PathBuf>,
+
+    /// Timecode offset, applied only to on-screen-display timestamps.
+    #[arg(
+        long,
+        value_name = "DURATION",
+        value_parser = parse_offset,
+        alias = "offset",
+        allow_hyphen_values = true
+    )]
+    pub timecode_offset: Option<Millis>,
+
+    /// Print the multi-line LibreOffice stamp block instead of the timestamp.
+    #[arg(long)]
+    pub stamp_string: bool,
+
+    /// Print JSON, including every resolved style field.
+    #[arg(long, conflicts_with = "stamp_string")]
+    pub json: bool,
+}
+
+/// Run `ts` with already-parsed arguments.
+///
+/// Argument parsing and the process exit that follows a usage error live in
+/// `main`, so this library entry point only returns typed errors.
+pub fn run_ts(args: TsArgs) -> Result<(), CliError> {
+    let store = open_store(args.database.as_deref())?;
+    run_ts_with_store(&args, store.as_ref())
+}
+
+fn run_ts_with_store(args: &TsArgs, store: &dyn StyleStore) -> Result<(), CliError> {
+    let offset = args.timecode_offset.unwrap_or(Millis::ZERO);
+    let applied_offset = if args.kind.applies_timecode_offset() {
+        offset
+    } else {
+        Millis::ZERO
+    };
+    if !args.kind.applies_timecode_offset() && offset.as_f64() != 0.0 {
+        eprintln!(
+            "warning: --timecode-offset is ignored for {} timestamps",
+            args.kind
+        );
+    }
+
+    let position = args
+        .at
+        .checked_add(applied_offset)
+        .ok_or(CliError::PositionOverflow)?;
+    if position.is_negative() {
+        return Err(CliError::NegativePosition {
+            position_ms: position.as_f64(),
+        });
+    }
+
+    let resolution = resolve_style(store, args.kind.style_type(), args.style_id, args.client)?;
+    for fallback in &resolution.fallbacks {
+        eprintln!("warning: {}", fallback.message());
+    }
+
+    let stamp = format_timestamp(position, &resolution.style);
+
+    if args.json {
+        let output = JsonOutput::new(args, &resolution, &stamp, position, applied_offset);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&output).map_err(CliError::Json)?
+        );
+    } else if args.stamp_string {
+        print!("{}", stamp.stamp_string);
+    } else {
+        println!("{}", stamp.timestamp);
+    }
+
+    Ok(())
+}
+
+fn open_store(path: Option<&Path>) -> Result<Box<dyn StyleStore>, CliError> {
+    match path {
+        Some(path) => {
+            if !path.exists() {
+                return Err(CliError::DatabaseMissing(path.to_path_buf()));
+            }
+            Ok(Box::new(SqliteStyleStore::open_read_only(path)?))
+        }
+        None => match default_database_path() {
+            Some(path) if path.exists() => Ok(Box::new(SqliteStyleStore::open_read_only(&path)?)),
+            _ => Ok(Box::new(EmptyStyleStore)),
+        },
+    }
+}
+
+#[derive(Serialize)]
+struct JsonOutput<'a> {
+    timestamp: &'a str,
+    prefix: &'a str,
+    suffix: &'a str,
+    delimiter: &'a str,
+    weight: &'a str,
+    slant: &'a str,
+    underline: &'a str,
+    font: &'a str,
+    font_size: i64,
+    text_colour: &'a str,
+    background_colour: &'a str,
+    stamp_string: &'a str,
+    request_type: &'a str,
+    style_type: &'a str,
+    style_id: Option<i64>,
+    client_id: Option<i64>,
+    position_ms: f64,
+    timecode_offset_ms: f64,
+    resolved_from: &'a str,
+    fallbacks: Vec<String>,
+}
+
+impl<'a> JsonOutput<'a> {
+    fn new(
+        args: &TsArgs,
+        resolution: &'a StyleResolution,
+        stamp: &'a crate::timestamp::Stamp,
+        position: Millis,
+        offset: Millis,
+    ) -> Self {
+        Self {
+            timestamp: &stamp.timestamp,
+            prefix: &stamp.prefix,
+            suffix: &stamp.suffix,
+            delimiter: &stamp.delimiter,
+            weight: &stamp.weight,
+            slant: &stamp.slant,
+            underline: &stamp.underline,
+            font: &stamp.font,
+            font_size: stamp.fontsize,
+            text_colour: &stamp.textcolour,
+            background_colour: &stamp.bgcolour,
+            stamp_string: &stamp.stamp_string,
+            request_type: args.kind.as_str(),
+            style_type: resolution.style_type.as_str(),
+            style_id: resolution.style_id,
+            client_id: args.client,
+            position_ms: position.as_f64(),
+            timecode_offset_ms: offset.as_f64(),
+            resolved_from: resolution.resolved_from.as_str(),
+            fallbacks: resolution
+                .fallbacks
+                .iter()
+                .map(|fallback| fallback.message())
+                .collect(),
+        }
+    }
+}
+
+/// A failure after argument parsing.
+#[derive(Debug)]
+pub enum CliError {
+    Store(StoreError),
+    DatabaseMissing(PathBuf),
+    PositionOverflow,
+    NegativePosition { position_ms: f64 },
+    Json(serde_json::Error),
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(error) => write!(f, "{error}"),
+            Self::DatabaseMissing(path) => write!(
+                f,
+                "database {} does not exist (pass --database to point at an existing file)",
+                path.display()
+            ),
+            Self::PositionOverflow => f.write_str("position plus timecode offset is out of range"),
+            Self::NegativePosition { position_ms } => write!(
+                f,
+                "the timecode offset moves the position below zero ({position_ms} ms)"
+            ),
+            Self::Json(error) => write!(f, "cannot render JSON: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for CliError {}
+
+impl From<StoreError> for CliError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}

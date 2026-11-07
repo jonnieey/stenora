@@ -223,7 +223,7 @@ client-style/style-0 path notifies.
 - **Request:** `get_unclear\n` · **Emitted by:** `macros/fsUnclear.py:78`
 - **Reply (ptime > 0):** Timestamp-formula `stamp_string` with the
   **Unclear** client style resolution (Unclear override → client
-  `Unclear_style` → Unclear style 0 → generated default `(Unclear …)`).
+  `Unclear_style` → Unclear style 0 → generated default `[Unclear …]`).
   Seeded: `[Unclear 02:00]\nNormal\nItalic\nNormal\nTextColour\n\nTextBgColour\n\n`
 - **Corpus:** `get_unclear-playing`, `get_unclear-position-zero`
 

@@ -3,6 +3,7 @@
 //! `docs/notes/timestamp-golden.md`).
 
 use super::timestamp::{format_timestamp, StampStyle};
+use crate::time::Millis;
 
 const GOLDEN: &str = include_str!("../fixtures/timestamp-golden.json");
 
@@ -53,7 +54,7 @@ fn formatter_matches_python_golden_table() {
         };
 
         let position_ms = case["position_ms"].as_u64().unwrap() as f64;
-        let out = format_timestamp(position_ms, &style);
+        let out = format_timestamp(Millis::new(position_ms), &style);
 
         let expected_ts = case["timestamp"].as_str().unwrap();
         let expected_stamp = case["stamp_string"].as_str().unwrap();

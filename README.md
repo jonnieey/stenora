@@ -5,23 +5,47 @@ transcription driver while keeping the workflow: keyboard-first TUI, USB foot
 pedal control, byte-compatible LibreOffice extension protocol, and the
 timestamp conventions the existing documents rely on.
 
-This repository is in its **foundation** phase: the build is green with no
-product functionality yet. What exists today is the pinned oracle of the
-Python implementation's behaviour, a synthetic database fixture, and the
-decisions recorded so that later tickets can be verified against committed
-artefacts rather than against memory.
+This repository is in its **foundation** phase: the timestamp formatter, the
+style-resolution path and the `ts --at` command are implemented; the rest of
+the product arrives with later tickets. The Python implementation's behaviour
+is pinned by committed artefacts so those later tickets can be verified
+against them rather than against memory.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `src/` | Rust library — currently only `timestamp`, behaviour pinned by the golden table |
+| `src/` | Rust library and binary — formatter, style resolution, `ts` command |
 | `fixtures/timestamp-golden.json` | Timestamp golden table, generated from the never-committed Python sources (see `docs/notes/timestamp-golden.md`) |
 | `fixtures/db/` | Synthetic legacy-schema database fixture (`schema.sql`, `seed.sql`) — no personal data |
 | `docs/adr/` | Architecture decision records |
-| `docs/notes/` | Reference notes: 8.1.0 → 8.6.0 delta, reference traps, golden-table provenance |
+| `docs/notes/` | Reference notes: 8.1.0 → 8.6.0 delta, reference traps, golden-table provenance, `ts` command |
 | `LICENSE` | GNU GPL v3 or later (inherited from Footswitch3) |
 | `copyright` | The inherited Footswitch3 copyright notice and provenance note |
+
+## Checking a timestamp
+
+`stenora ts --at` formats one position against the same `TimeStampStyles` and
+`Clients` rows the session uses, so a style can be checked without playing
+audio:
+
+```sh
+stenora ts --at 1:02:03.456 --type standard
+stenora ts --at 59:59.5 --type on-screen-display --timecode-offset 500ms
+stenora ts --at 2:00 --style-id 3 --database /path/to/stenora.db
+stenora ts --at 2:00 --type user1 --json
+```
+
+`--at` accepts `[[HH:]MM:]SS[.fff]`; a plain number is seconds. `--type`
+selects the request kind (`standard`, `unclear`, `unclearends`, `user1`–`3`,
+`bookmark`, `comment`, `table`, `on-screen-display`). `--style-id` is the
+reference's explicit override, and `--client` enables the client-style step of
+the fallback chain. The timecode offset is applied only to
+`on-screen-display`. `--stamp-string` prints the multi-line block consumed by
+the LibreOffice macro; `--json` prints every resolved style field.
+
+Exit codes are `0` for success, `1` for a runtime failure and `2` for a usage
+error (bad position, unknown flag or type).
 
 ## Building and testing
 
@@ -31,7 +55,8 @@ cargo test
 ```
 
 The test suite asserts the Rust timestamp formatter against the committed
-golden table; nothing else is implemented yet.
+golden table, exercises the style fallback chain, and runs the `ts` command
+against the synthetic database.
 
 ## Licence
 
