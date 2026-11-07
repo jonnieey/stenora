@@ -9,8 +9,12 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 
+use crate::action::ActionDefaults;
 use crate::config::{Config, ConfigError, ConfigFile, ConfigPaths};
 use crate::duration::{parse_offset, parse_position};
+use crate::engine::Engine;
+use crate::player::{MpvPlayer, PlayerError};
+use crate::session::{self, Mode, SessionError};
 use crate::store::SqliteStyleStore;
 use crate::style::{
     resolve_style, EmptyStyleStore, StampKind, StoreError, StyleResolution, StyleStore,
@@ -32,6 +36,22 @@ pub enum Command {
     Ts(TsArgs),
     /// Inspect, validate or initialise the three configuration files.
     Config(ConfigArgs),
+    /// Open a local media file in a foreground command session.
+    Play(SessionArgs),
+    /// Open a local media file and emit newline-delimited JSON events.
+    Serve(SessionArgs),
+}
+
+/// Arguments shared by `play` and `serve`.
+#[derive(Debug, Args)]
+pub struct SessionArgs {
+    /// Media file to open and play.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+
+    /// mpv binary to run (default: `mpv`).
+    #[arg(long, value_name = "PATH")]
+    pub mpv: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -179,6 +199,48 @@ fn run_config_init(paths: &ConfigPaths) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Run `play FILE` in an interactive foreground session.
+pub fn run_play(args: SessionArgs) -> Result<(), CliError> {
+    run_session(args.file, args.mpv, Mode::Interactive)
+}
+
+/// Run `serve FILE`, emitting newline-delimited JSON events.
+pub fn run_serve(args: SessionArgs) -> Result<(), CliError> {
+    run_session(args.file, args.mpv, Mode::Serve)
+}
+
+fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), CliError> {
+    let file = existing_media_file(&file)?;
+    let paths = ConfigPaths::platform()?;
+    let loaded = Config::load(&paths)?;
+    for issue in loaded.report.warnings() {
+        eprintln!("warning: {issue}");
+    }
+    let config = loaded.require_valid()?;
+
+    let binary = mpv.unwrap_or_else(|| PathBuf::from("mpv"));
+    let runtime_dir = ConfigPaths::runtime_dir()?;
+    let player = MpvPlayer::launch(&binary, &runtime_dir)?;
+    let defaults = ActionDefaults::new(
+        config.behaviour.playback.jump_seconds,
+        config.behaviour.playback.volume_step,
+    );
+    let mut engine = Engine::new(player, config.behaviour.playback.volume);
+
+    match session::run(&mut engine, mode, file, defaults) {
+        Ok(()) | Err(SessionError::OutputClosed) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn existing_media_file(path: &Path) -> Result<PathBuf, CliError> {
+    if path.is_file() {
+        Ok(path.to_path_buf())
+    } else {
+        Err(CliError::MediaNotFound(path.to_path_buf()))
+    }
+}
+
 fn run_ts_with_store(args: &TsArgs, store: &dyn StyleStore) -> Result<(), CliError> {
     let offset = args.timecode_offset.unwrap_or(Millis::ZERO);
     let applied_offset = if args.kind.applies_timecode_offset() {
@@ -296,6 +358,9 @@ pub enum CliError {
     NegativePosition { position_ms: f64 },
     Json(serde_json::Error),
     InvalidConfiguration,
+    MediaNotFound(PathBuf),
+    Player(PlayerError),
+    Session(SessionError),
 }
 
 impl fmt::Display for CliError {
@@ -315,6 +380,13 @@ impl fmt::Display for CliError {
             ),
             Self::Json(error) => write!(f, "cannot render JSON: {error}"),
             Self::InvalidConfiguration => f.write_str("configuration is invalid"),
+            Self::MediaNotFound(path) => write!(
+                f,
+                "media file {} does not exist or is not a regular file",
+                path.display()
+            ),
+            Self::Player(error) => write!(f, "{error}"),
+            Self::Session(error) => write!(f, "{error}"),
         }
     }
 }
@@ -330,5 +402,17 @@ impl From<ConfigError> for CliError {
 impl From<StoreError> for CliError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
+    }
+}
+
+impl From<PlayerError> for CliError {
+    fn from(error: PlayerError) -> Self {
+        Self::Player(error)
+    }
+}
+
+impl From<SessionError> for CliError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
     }
 }

@@ -237,6 +237,19 @@ impl ConfigPaths {
         ))
     }
 
+    /// The per-OS runtime directory for the mpv socket and pid files
+    /// (ADR-0004), with a process-specific temp subdirectory as fallback.
+    pub fn runtime_dir() -> Result<PathBuf, ConfigError> {
+        let dirs = directories::ProjectDirs::from("", "", "stenora")
+            .ok_or(ConfigError::PlatformDirectoriesUnavailable)?;
+        Ok(dirs
+            .runtime_dir()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("stenora-{}", std::process::id()))
+            }))
+    }
+
     /// Explicit directories, used by tests and by callers that relocate data.
     pub fn new(config_dir: PathBuf, data_dir: PathBuf) -> Self {
         let home_dir = directories::UserDirs::new()

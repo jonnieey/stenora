@@ -22,9 +22,11 @@ Stenora is one Cargo package producing one binary, `stenora`.
 - Distribution via `cargo-dist`; release archives carry the binary, the
   licence (`LICENSE`, `copyright`), third-party notices, the LibreOffice
   extension (`footswitch3.oxt`), the udev/hwdb rules and the shell completions.
-- Module structure stays a single Cargo package (`config`, `store`,
-  `domain`, `engine`, `player`, `pedal`, `proto`, `macros`, `tui`, `cli`);
-  splitting into crates is allowed only if compile times demand it.
+- Module structure stays a single Cargo package (`config`, `store`, `action`,
+  `engine`, `player`, `pedal`, `proto`, `macros`, `tui`, `session`, `cli`);
+  `action` is the domain verb vocabulary and `session` is the foreground
+  driver shared by `play` and `serve`. Splitting into crates is allowed only if
+  compile times demand it.
 - mpv and ffmpeg are documented runtime dependencies, never vendored.
 
 ## Consequences

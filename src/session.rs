@@ -1,0 +1,419 @@
+//! The foreground session loop shared by `play` and `serve`.
+//!
+//! `play` renders human lines and prints a prompt; `serve` emits one JSON
+//! object per line and never prints a prompt, so its output can be piped
+//! directly into a script. Both feed the same parsed [`Action`]s to the same
+//! engine.
+
+use std::fmt;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
+use crate::action::{parse_action, ActionDefaults};
+use crate::engine::{Command, Engine, EngineError, Event, PlaybackState, Status};
+use crate::player::Player;
+use crate::time::Millis;
+
+/// How the session renders itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Human-readable command line (`stenora play FILE`).
+    Interactive,
+    /// Newline-delimited JSON (`stenora serve FILE`).
+    Serve,
+}
+
+/// Run a session until the user quits, the input closes, or (for `serve`)
+/// playback ends.
+pub fn run<P: Player>(
+    engine: &mut Engine<P>,
+    mode: Mode,
+    path: PathBuf,
+    defaults: ActionDefaults,
+) -> Result<(), SessionError> {
+    let interactive = mode == Mode::Interactive;
+    let stdout_is_terminal = io::stdout().is_terminal();
+    let mut input_open = true;
+    let receiver = spawn_input();
+
+    let opened = engine.handle(Command::Open(path))?;
+    let mut summary = render_events(mode, opened)?;
+    if mode == Mode::Serve {
+        if let Some(error) = summary.error {
+            return Err(SessionError::Playback(error));
+        }
+        if summary.ended {
+            return Ok(());
+        }
+    }
+
+    if interactive && stdout_is_terminal {
+        prompt()?;
+    }
+
+    loop {
+        let events = engine.handle(Command::Poll)?;
+        let polled = render_events(mode, events)?;
+        summary.ended |= polled.ended;
+        if mode == Mode::Serve {
+            if let Some(error) = polled.error {
+                return Err(SessionError::Playback(error));
+            }
+            if summary.ended || (!input_open && engine.status().state == PlaybackState::Stopped) {
+                return Ok(());
+            }
+        }
+
+        if !input_open {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+
+        match receiver.recv_timeout(Duration::from_millis(20)) {
+            Ok(Input::Line(line)) => {
+                let outcome = handle_line(engine, mode, &line, &defaults)?;
+                match outcome {
+                    LineOutcome::Continue => {
+                        if interactive && stdout_is_terminal {
+                            prompt()?;
+                        }
+                    }
+                    LineOutcome::Quit => return Ok(()),
+                }
+            }
+            Ok(Input::Eof) => {
+                input_open = false;
+                if interactive {
+                    return Ok(());
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                input_open = false;
+                if interactive {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+enum Input {
+    Line(String),
+    Eof,
+}
+
+enum LineOutcome {
+    Continue,
+    Quit,
+}
+
+fn spawn_input() -> mpsc::Receiver<Input> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let stdin = io::stdin();
+        let mut lock = stdin.lock();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match lock.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = sender.send(Input::Eof);
+                    break;
+                }
+                Ok(_) => {
+                    let line = line.trim_end_matches(['\r', '\n']).to_string();
+                    if sender.send(Input::Line(line)).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    let _ = sender.send(Input::Eof);
+                    break;
+                }
+            }
+        }
+    });
+    receiver
+}
+
+fn handle_line<P: Player>(
+    engine: &mut Engine<P>,
+    mode: Mode,
+    line: &str,
+    defaults: &ActionDefaults,
+) -> Result<LineOutcome, SessionError> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Ok(LineOutcome::Continue);
+    }
+
+    let verb = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+
+    match verb.as_str() {
+        "quit" | "exit" | "q" => Ok(LineOutcome::Quit),
+        "help" | "?" => {
+            match mode {
+                Mode::Interactive => write_line(&help_text())?,
+                Mode::Serve => emit_error("help is not available in serve mode")?,
+            }
+            Ok(LineOutcome::Continue)
+        }
+        "status" => {
+            let events = engine.handle(Command::Status)?;
+            render_events(mode, events)?;
+            Ok(LineOutcome::Continue)
+        }
+        _ => {
+            let action = match parse_action(trimmed, defaults) {
+                Ok(action) => action,
+                Err(error) => {
+                    return report_error(mode, &error.to_string()).map(|_| LineOutcome::Continue)
+                }
+            };
+            match engine.handle(Command::Action(action)) {
+                Ok(events) => {
+                    render_events(mode, events)?;
+                    // The prompt REPL has no live status line, so show the
+                    // complete state after every action.
+                    if mode == Mode::Interactive {
+                        let status = engine.handle(Command::Status)?;
+                        render_events(mode, status)?;
+                    }
+                    Ok(LineOutcome::Continue)
+                }
+                Err(error @ EngineError::Player(_)) => Err(error.into()),
+                Err(error) => {
+                    report_error(mode, &error.to_string())?;
+                    Ok(LineOutcome::Continue)
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct RenderSummary {
+    ended: bool,
+    error: Option<String>,
+}
+
+/// Render a batch of events and report terminal conditions.
+fn render_events(mode: Mode, events: Vec<Event>) -> Result<RenderSummary, SessionError> {
+    let mut summary = RenderSummary::default();
+    for event in events {
+        match &event {
+            Event::Ended { .. } => summary.ended = true,
+            Event::Error { message } => summary.error = Some(message.clone()),
+            _ => {}
+        }
+        match mode {
+            Mode::Interactive => render_interactive(&event)?,
+            Mode::Serve => emit_json(&event)?,
+        }
+    }
+    Ok(summary)
+}
+
+fn render_interactive(event: &Event) -> Result<(), SessionError> {
+    let line = match event {
+        Event::File { path } => format!("file: {path}"),
+        Event::State { state } => format!("state: {state}"),
+        Event::Position { .. } => return Ok(()),
+        Event::Duration { duration_ms } => {
+            format!("duration: {}", Millis::new(*duration_ms).format_clock())
+        }
+        Event::Rate { rate } => format!("rate: {rate:.2}x"),
+        Event::Volume { volume, muted } => {
+            if *muted {
+                format!("volume: {volume} (muted)")
+            } else {
+                format!("volume: {volume}")
+            }
+        }
+        Event::Loop { start_ms, end_ms } => match (start_ms, end_ms) {
+            (Some(start), Some(end)) => format!(
+                "loop: {} - {}",
+                Millis::new(*start).format_clock(),
+                Millis::new(*end).format_clock()
+            ),
+            (Some(start), None) => {
+                format!("loop start: {}", Millis::new(*start).format_clock())
+            }
+            _ => "loop: off".to_string(),
+        },
+        Event::Ended { reason } => format!("ended: {reason}"),
+        Event::Error { message } => format!("error: {message}"),
+        Event::Status { status } => status_line(status),
+    };
+    write_line(&line)
+}
+
+fn status_line(status: &Status) -> String {
+    let duration = status
+        .duration_ms
+        .map(|duration| Millis::new(duration).format_clock())
+        .unwrap_or_else(|| "--:--.---".to_string());
+    let mute = if status.muted { " muted" } else { "" };
+    let loop_text = match (status.loop_start_ms, status.loop_end_ms) {
+        (Some(start), Some(end)) => format!(
+            " loop {}-{}",
+            Millis::new(start).format_clock(),
+            Millis::new(end).format_clock()
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "{} / {}  {}  {:.2}x  vol {}{}{}",
+        Millis::new(status.position_ms).format_clock(),
+        duration,
+        status.state,
+        status.rate,
+        status.volume,
+        mute,
+        loop_text
+    )
+}
+
+fn emit_json(event: &Event) -> Result<(), SessionError> {
+    let text =
+        serde_json::to_string(event).map_err(|error| SessionError::Json(error.to_string()))?;
+    write_line(&text)
+}
+
+fn emit_error(message: &str) -> Result<(), SessionError> {
+    emit_json(&Event::Error {
+        message: message.to_string(),
+    })
+}
+
+fn report_error(mode: Mode, message: &str) -> Result<(), SessionError> {
+    match mode {
+        Mode::Interactive => {
+            let mut stderr = io::stderr().lock();
+            let _ = writeln!(stderr, "error: {message}");
+            let _ = stderr.flush();
+            Ok(())
+        }
+        Mode::Serve => emit_error(message),
+    }
+}
+
+fn write_line(line: &str) -> Result<(), SessionError> {
+    let mut stdout = io::stdout().lock();
+    match writeln!(stdout, "{line}") {
+        Ok(()) => stdout.flush().map_err(output_error),
+        Err(error) => Err(output_error(error)),
+    }
+}
+
+fn prompt() -> Result<(), SessionError> {
+    let mut stdout = io::stdout().lock();
+    match write!(stdout, "stenora> ") {
+        Ok(()) => stdout.flush().map_err(output_error),
+        Err(error) => Err(output_error(error)),
+    }
+}
+
+fn output_error(error: io::Error) -> SessionError {
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        SessionError::OutputClosed
+    } else {
+        SessionError::Io(error)
+    }
+}
+
+fn help_text() -> String {
+    [
+        "commands:",
+        "  play | pause | play-pause | stop",
+        "  seek POSITION              absolute seek, e.g. `seek 1:02:03.5`",
+        "  jump OFFSET                relative jump, e.g. `jump -4`",
+        "  back [SECONDS] | forward [SECONDS]",
+        "  rate SPEED                 e.g. `rate 1.5`; `rate +0.25` steps",
+        "  faster | slower | normal",
+        "  volume N | volume +N | volume -N | volume-up | volume-down",
+        "  mute [on|off|toggle]",
+        "  loop START END | loop start | loop end | loop off",
+        "  status",
+        "  quit",
+    ]
+    .join("\n")
+}
+
+/// A session failure that must end the process.
+#[derive(Debug)]
+pub enum SessionError {
+    Engine(EngineError),
+    Io(io::Error),
+    Json(String),
+    /// The player reported a fatal error during the session.
+    Playback(String),
+    /// The consumer of the event stream went away (for example `| head`).
+    OutputClosed,
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Engine(error) => write!(f, "{error}"),
+            Self::Io(error) => write!(f, "cannot write session output: {error}"),
+            Self::Json(error) => write!(f, "cannot render JSON: {error}"),
+            Self::Playback(message) => f.write_str(message),
+            Self::OutputClosed => f.write_str("output stream closed"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+impl From<EngineError> for SessionError {
+    fn from(error: EngineError) -> Self {
+        Self::Engine(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::FakePlayer;
+    use std::path::PathBuf;
+
+    fn engine() -> Engine<FakePlayer> {
+        let mut engine = Engine::new(FakePlayer::new(), 100);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+    }
+
+    #[test]
+    fn status_line_shows_position_duration_state_rate_and_volume() {
+        let mut engine = engine();
+        let events = engine.handle(Command::Status).expect("status");
+        let Event::Status { status } = &events[0] else {
+            panic!("expected status");
+        };
+        let line = status_line(status);
+        assert!(line.contains("00:00.000 / --:--.---"), "{line}");
+        assert!(line.contains("playing"), "{line}");
+        assert!(line.contains("1.00x"), "{line}");
+        assert!(line.contains("vol 100"), "{line}");
+    }
+
+    #[test]
+    fn quit_is_a_control_word_not_an_action() {
+        let mut engine = engine();
+        let defaults = crate::action::ActionDefaults::new(4.0, 20);
+        assert!(matches!(
+            handle_line(&mut engine, Mode::Interactive, "quit", &defaults),
+            Ok(LineOutcome::Quit)
+        ));
+    }
+}

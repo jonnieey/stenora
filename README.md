@@ -5,21 +5,23 @@ transcription driver while keeping the workflow: keyboard-first TUI, USB foot
 pedal control, byte-compatible LibreOffice extension protocol, and the
 timestamp conventions the existing documents rely on.
 
-This repository is in its **foundation** phase: the timestamp formatter, the
-style-resolution path and the `ts --at` command are implemented; the rest of
-the product arrives with later tickets. The Python implementation's behaviour
-is pinned by committed artefacts so those later tickets can be verified
-against them rather than against memory.
+This repository is in its **early implementation** phase: the timestamp
+formatter, configuration, style resolution, `ts --at`, and local playback with
+mpv (`play` and `serve`) are implemented; the TUI, protocol and pedal arrive
+with later tickets. The Python implementation's behaviour is pinned by
+committed artefacts so those later tickets can be verified against them rather
+than against memory.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `src/` | Rust library and binary — formatter, style resolution, `ts` command |
+| `src/` | Rust library and binary — formatter, config, action vocabulary, session engine, mpv adapter |
 | `fixtures/timestamp-golden.json` | Timestamp golden table, generated from the never-committed Python sources (see `docs/notes/timestamp-golden.md`) |
 | `fixtures/db/` | Synthetic legacy-schema database fixture (`schema.sql`, `seed.sql`) — no personal data |
+| `fixtures/media/` | Synthetic tone corpus for the feature-gated real-playback tests |
 | `docs/adr/` | Architecture decision records |
-| `docs/notes/` | Reference notes: 8.1.0 → 8.6.0 delta, reference traps, golden-table provenance, `ts` command |
+| `docs/notes/` | Reference notes: 8.1.0 → 8.6.0 delta, reference traps, golden-table provenance, `ts` command, playback latency |
 | `LICENSE` | GNU GPL v3 or later (inherited from Footswitch3) |
 | `copyright` | The inherited Footswitch3 copyright notice and provenance note |
 
@@ -75,6 +77,56 @@ means the file supplied the value. Unknown keys are warnings and survive a
 rewrite. `config check` exits `1` for wrong types or out-of-range values and
 `0` when only unknown keys were found.
 
+## Playing a file
+
+`stenora play` opens a local file in a foreground command session. Playback
+starts immediately:
+
+```sh
+stenora play interview.flac
+stenora play interview.flac --mpv /opt/mpv/bin/mpv
+```
+
+The command line and the session engine share one action vocabulary, so keyboard,
+pedal and later protocol handlers cannot drift apart:
+
+```text
+play | pause | play-pause | stop
+seek POSITION              e.g. `seek 1:02:03.5`
+jump OFFSET                e.g. `jump -4`
+back [SECONDS] | forward [SECONDS]
+rate SPEED                 e.g. `rate 1.5`; `rate +0.25` steps
+faster | slower | normal
+volume N | volume +N | volume -N | volume-up | volume-down
+mute [on|off|toggle]
+loop START END | loop start | loop end | loop off
+status
+quit
+```
+
+`status` prints position, duration, state, rate, volume and loop points. End of
+file is reported as an `ended` event. Speed changes use mpv's pitch correction,
+so a faster pass does not raise the voice.
+
+`stenora serve FILE` runs the same session and emits one JSON object per line,
+suitable for a pipe:
+
+```sh
+stenora serve interview.flac
+# {"event":"file","path":"interview.flac"}
+# {"event":"state","state":"playing"}
+# {"event":"duration","duration_ms":6000.0}
+# {"event":"position","position_ms":1250.4,"duration_ms":6000.0}
+# {"event":"ended","reason":"eof"}
+```
+
+It reads the same action lines from standard input (`seek 2`, `mute on`,
+`quit`, …) and exits when the file ends or `quit` is received. Closing stdin
+does not stop the stream.
+
+mpv is a runtime dependency. If the binary is missing, `play`/`serve` print one
+clear error and exit non-zero. `--mpv PATH` overrides the binary.
+
 ## Building and testing
 
 ```sh
@@ -82,9 +134,21 @@ cargo build
 cargo test
 ```
 
-The test suite asserts the Rust timestamp formatter against the committed
-golden table, exercises the style fallback chain, and runs the `ts` command
-against the synthetic database.
+The default suite asserts the Rust timestamp formatter against the committed
+golden table, exercises the style fallback chain, runs the `ts` command against
+the synthetic database, and drives the engine with a deterministic
+`FakePlayer`.
+
+Real playback is an opt-in feature because mpv is a runtime dependency:
+
+```sh
+cargo test --features real-media -- --nocapture
+```
+
+That suite uses `fixtures/media/` to assert duration, position, end-of-file,
+pause/stop/reload, loop wrapping, pitch-preserving speed changes, player and
+socket cleanup on normal exit and panic, the `play`/`serve` surfaces, and the
+latency budgets recorded in `docs/notes/playback-latency.md`.
 
 ## Licence
 
