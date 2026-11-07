@@ -6,11 +6,11 @@ pedal control, byte-compatible LibreOffice extension protocol, and the
 timestamp conventions the existing documents rely on.
 
 This repository is in its **early implementation** phase: the timestamp
-formatter, configuration, style resolution, `ts --at`, and local playback with
-mpv (`play` and `serve`) are implemented; the TUI, protocol and pedal arrive
-with later tickets. The Python implementation's behaviour is pinned by
-committed artefacts so those later tickets can be verified against them rather
-than against memory.
+formatter, configuration, style resolution, `ts --at`, local playback with
+mpv (`play` and `serve`) and the job/recent database are implemented; the TUI,
+protocol and pedal arrive with later tickets. The Python implementation's
+behaviour is pinned by committed artefacts so those later tickets can be
+verified against them rather than against memory.
 
 ## Layout
 
@@ -126,6 +126,43 @@ does not stop the stream.
 
 mpv is a runtime dependency. If the binary is missing, `play`/`serve` print one
 clear error and exit non-zero. `--mpv PATH` overrides the binary.
+
+## Job records and the database
+
+Opening a file creates or updates its row in the legacy `Fs3` table. Start and
+last dates use the local day; the file length becomes `Run_time`; pauses,
+forward jumps, backward jumps and work time are accumulated in every session.
+A new job is `loaded` (status 0) until its first play, then `in progress`
+(status 1); finished (2) and invoiced (3) jobs are never moved backwards. Work
+time is monotonic, so a system clock change cannot corrupt it.
+
+The reference's `Recent` list is kept too, with the position where the file was
+last stopped (`MM:SS` or `HH:MM:SS`). `playback.max_recent` controls how many
+entries survive; oldest entries are dropped first. As in the reference, a file
+may have several resume points in the list.
+
+Inspect the database without starting playback:
+
+```sh
+stenora db list                       # status, run/work time, pauses and jumps
+stenora db show interview.flac         # one job in detail
+stenora db list --json                # machine-readable
+stenora db show interview.flac --json
+stenora db list --database /path/to/old.db
+```
+
+`db show` for a file with no row prints `no job record for …` and exits `0`:
+an absent row is a normal answer, not a database failure.
+
+The database lives at `database.path`, defaulting to `stenora.db` in the
+per-OS data directory. A fresh database is created with the Footswitch3 8.6.0
+table and column names and `PRAGMA user_version = 1`. A playback session
+pointed at an older database upgrades it in place (the reference's historical
+`ALTER TABLE` columns); `db list`, `db show` and `ts` open an existing database
+read-only and never rewrite it, so a legacy file can be inspected safely.
+WAL mode and a busy timeout let those commands read the database while a
+session is writing it. `Time_stamp` is carried through unchanged and never
+drives behaviour: it is dead in the reference.
 
 ## Building and testing
 

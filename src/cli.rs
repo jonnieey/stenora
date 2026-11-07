@@ -2,6 +2,7 @@
 //!
 //! `stenora ts --at` formats one timestamp against the same style rows the
 //! session uses, so a transcriber can check a style without playing audio.
+//! `stenora db` inspects the job records and statistics the session writes.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -10,15 +11,15 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 
 use crate::action::ActionDefaults;
-use crate::config::{Config, ConfigError, ConfigFile, ConfigPaths};
+use crate::clock::SystemClock;
+use crate::config::{Config, ConfigError, ConfigFile, ConfigPaths, TimeDisplay};
+use crate::domain::{format_hms, format_hms_precise, Job, JobStore, ResumeDisplay, StoreError};
 use crate::duration::{parse_offset, parse_position};
-use crate::engine::Engine;
+use crate::engine::{Engine, EngineSettings};
 use crate::player::{MpvPlayer, PlayerError};
 use crate::session::{self, Mode, SessionError};
-use crate::store::SqliteStyleStore;
-use crate::style::{
-    resolve_style, EmptyStyleStore, StampKind, StoreError, StyleResolution, StyleStore,
-};
+use crate::store::{SqliteJobStore, SqliteStyleStore};
+use crate::style::{resolve_style, EmptyStyleStore, StampKind, StyleResolution, StyleStore};
 use crate::time::Millis;
 use crate::timestamp::format_timestamp;
 
@@ -40,6 +41,8 @@ pub enum Command {
     Play(SessionArgs),
     /// Open a local media file and emit newline-delimited JSON events.
     Serve(SessionArgs),
+    /// Inspect the job database.
+    Db(DbArgs),
 }
 
 /// Arguments shared by `play` and `serve`.
@@ -52,6 +55,35 @@ pub struct SessionArgs {
     /// mpv binary to run (default: `mpv`).
     #[arg(long, value_name = "PATH")]
     pub mpv: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct DbArgs {
+    /// SQLite database to inspect. Defaults to the configured `database.path`.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub database: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: DbCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DbCommand {
+    /// List every job with its status and statistics.
+    List {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one job in detail.
+    Show {
+        /// The audio file's path (a `file://` URI is accepted too).
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -199,6 +231,176 @@ fn run_config_init(paths: &ConfigPaths) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Run `db list` or `db show`.
+pub fn run_db(args: DbArgs) -> Result<(), CliError> {
+    let paths = ConfigPaths::platform()?;
+    let loaded = Config::load(&paths)?;
+    for issue in loaded.report.warnings() {
+        eprintln!("warning: {issue}");
+    }
+    let config = loaded.require_valid()?;
+    let database = args
+        .database
+        .unwrap_or_else(|| config.behaviour.database.path.clone());
+    // Inspection must not rewrite an old database, and must work on a
+    // read-only file. Only a missing database is created (with the fresh
+    // legacy schema) so `db list` works on a new install.
+    let store = if database.exists() {
+        SqliteJobStore::open_read_only(&database)?
+    } else {
+        SqliteJobStore::open(&database)?
+    };
+
+    match args.command {
+        DbCommand::List { json } => {
+            let jobs = store.list_jobs()?;
+            if json {
+                let output: Vec<JobJson> = jobs.iter().map(JobJson::from).collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&output).map_err(CliError::Json)?
+                );
+            } else if jobs.is_empty() {
+                println!("no jobs recorded");
+            } else {
+                println!(
+                    "{:<12} {:>9} {:>12} {:>6} {:>6} {:>5} {:>7}  FILE",
+                    "STATUS", "RUN", "WORK", "PAUSE", "BACK", "FWD", "CLIENT"
+                );
+                for job in &jobs {
+                    println!(
+                        "{:<12} {:>9} {:>12} {:>6} {:>6} {:>5} {:>7}  {}",
+                        job.status.label(),
+                        format_hms(job.run_time),
+                        format_hms_precise(job.work_time),
+                        job.pause,
+                        job.jump_bwd,
+                        job.jump_fwd,
+                        job.client_id,
+                        job.audio_file.display()
+                    );
+                }
+            }
+        }
+        DbCommand::Show { file, json } => {
+            // Playback canonicalises its path, so look up the argument both
+            // as given and as the canonical path when the file exists.
+            let mut job = store.job(&file)?;
+            if job.is_none() {
+                if let Ok(canonical) = file.canonicalize() {
+                    if canonical != file {
+                        job = store.job(&canonical)?;
+                    }
+                }
+            }
+            match job {
+                Some(job) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&JobJson::from(&job))
+                                .map_err(CliError::Json)?
+                        );
+                    } else {
+                        print_job(&job);
+                    }
+                }
+                None => {
+                    // Absence is a normal answer, not a database error.
+                    println!("no job record for {}", file.display());
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn print_job(job: &Job) {
+    println!("file: {}", job.audio_file.display());
+    println!(
+        "status: {} ({})",
+        job.status.description(),
+        job.status.code()
+    );
+    println!("start: {}", display_date(&job.start_date));
+    println!("last: {}", display_date(&job.last_date));
+    println!("run time: {}", format_hms(job.run_time));
+    println!("work time: {}", format_hms_precise(job.work_time));
+    println!("level: {:.2}", job.level);
+    println!("pauses: {}", job.pause);
+    println!("jumps: {} back, {} forward", job.jump_bwd, job.jump_fwd);
+    println!(
+        "client: {}  rate: {}  invoice: {}",
+        job.client_id, job.rate, job.invoice_no
+    );
+    println!("timecode offset: {} ms", job.timecode_diff);
+    println!(
+        "eq: {:?}  volume: {}  style: {}",
+        job.eq_setting, job.volume, job.style_id
+    );
+    println!("document: {}", job.document);
+}
+
+fn display_date(date: &str) -> String {
+    if date.len() == 8 && date.chars().all(|character| character.is_ascii_digit()) {
+        format!("{}-{}-{}", &date[0..4], &date[4..6], &date[6..8])
+    } else if date.is_empty() {
+        "-".to_string()
+    } else {
+        date.to_string()
+    }
+}
+
+#[derive(Serialize)]
+struct JobJson {
+    audio_file: String,
+    status: String,
+    status_code: i64,
+    start_date: String,
+    last_date: String,
+    run_time_seconds: i64,
+    work_time_seconds: f64,
+    level: f64,
+    pauses: i64,
+    jumps_forward: i64,
+    jumps_backward: i64,
+    client_id: i64,
+    rate: i64,
+    invoice_no: i64,
+    timecode_offset_ms: i64,
+    eq_setting: String,
+    volume: i64,
+    style_id: i64,
+    document: String,
+}
+
+impl From<&Job> for JobJson {
+    fn from(job: &Job) -> Self {
+        Self {
+            audio_file: job.audio_file.display().to_string(),
+            status: job.status.label(),
+            status_code: job.status.code(),
+            start_date: job.start_date.clone(),
+            last_date: job.last_date.clone(),
+            run_time_seconds: job.run_time,
+            work_time_seconds: job.work_time,
+            level: job.level,
+            pauses: job.pause,
+            jumps_forward: job.jump_fwd,
+            jumps_backward: job.jump_bwd,
+            client_id: job.client_id,
+            rate: job.rate,
+            invoice_no: job.invoice_no,
+            timecode_offset_ms: job.timecode_diff,
+            eq_setting: job.eq_setting.clone(),
+            volume: job.volume,
+            style_id: job.style_id,
+            document: job.document.clone(),
+        }
+    }
+}
+
 /// Run `play FILE` in an interactive foreground session.
 pub fn run_play(args: SessionArgs) -> Result<(), CliError> {
     run_session(args.file, args.mpv, Mode::Interactive)
@@ -225,7 +427,21 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
         config.behaviour.playback.jump_seconds,
         config.behaviour.playback.volume_step,
     );
-    let mut engine = Engine::new(player, config.behaviour.playback.volume);
+    let store = SqliteJobStore::open(&config.behaviour.database.path)?;
+    let settings = EngineSettings {
+        recent_max: usize::try_from(config.behaviour.playback.max_recent).unwrap_or(0),
+        resume_display: match config.behaviour.timestamps.time_display {
+            TimeDisplay::Hours => ResumeDisplay::Hours,
+            TimeDisplay::Minutes => ResumeDisplay::Minutes,
+        },
+    };
+    let mut engine = Engine::with_jobs(
+        player,
+        config.behaviour.playback.volume,
+        store,
+        SystemClock::new(),
+        settings,
+    );
 
     match session::run(&mut engine, mode, file, defaults) {
         Ok(()) | Err(SessionError::OutputClosed) => Ok(()),
@@ -235,7 +451,9 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
 
 fn existing_media_file(path: &Path) -> Result<PathBuf, CliError> {
     if path.is_file() {
-        Ok(path.to_path_buf())
+        // A canonical path makes `play ./tone.flac` and `play /abs/tone.flac`
+        // the same job and recent-list entry.
+        Ok(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
     } else {
         Err(CliError::MediaNotFound(path.to_path_buf()))
     }

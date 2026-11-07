@@ -26,6 +26,7 @@ use std::fmt;
 
 use clap::ValueEnum;
 
+use crate::domain::StoreError;
 use crate::timestamp::StampStyle;
 
 /// The `TimeStampStyles.Style_type` values the reference understands.
@@ -265,28 +266,6 @@ pub trait StyleStore {
         style_type: StyleType,
     ) -> Result<ClientStyle, StoreError>;
 }
-
-/// An error from a style store.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoreError {
-    message: String,
-}
-
-impl StoreError {
-    pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
-}
-
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for StoreError {}
 
 /// A store with no rows; used when no database exists yet.
 #[derive(Debug, Default, Clone, Copy)]

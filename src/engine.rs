@@ -1,9 +1,9 @@
 //! Session state and action dispatch.
 //!
 //! The engine performs no I/O. It owns the observable playback state and
-//! reaches the outside world only through a [`Player`]. One entry point,
-//! [`Engine::handle`], accepts a [`Command`] and returns the resulting
-//! [`Event`]s.
+//! reaches the outside world only through a [`Player`], a [`JobStore`] and a
+//! [`Clock`]. One entry point, [`Engine::handle`], accepts a [`Command`] and
+//! returns the resulting [`Event`]s.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -11,8 +11,13 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::action::{Action, MAX_RATE, MIN_RATE};
+use crate::clock::{Clock, SystemClock};
+use crate::domain::{
+    format_resume, round_two, Job, JobStatus, JobStore, NoopJobStore, RecentEntry, ResumeDisplay,
+    StoreError,
+};
 use crate::player::{EndReason, Player, PlayerCommand, PlayerError};
-use crate::time::Millis;
+use crate::time::{Millis, Secs};
 
 /// The player's observable state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -98,11 +103,36 @@ pub enum Command {
     Poll,
     /// Emit the current status.
     Status,
+    /// Finish the session, writing accumulated job statistics and the resume
+    /// position. Safe to call more than once.
+    Close,
+}
+
+/// Settings the session driver supplies from configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineSettings {
+    /// `playback.max_recent`; `0` disables the recent list.
+    pub recent_max: usize,
+    /// `timestamps.time_display`, used for recent resume positions.
+    pub resume_display: ResumeDisplay,
+}
+
+impl Default for EngineSettings {
+    fn default() -> Self {
+        Self {
+            recent_max: 0,
+            resume_display: ResumeDisplay::Hours,
+        }
+    }
 }
 
 /// The session state machine.
-pub struct Engine<P: Player> {
+pub struct Engine<P: Player, S: JobStore = NoopJobStore, C: Clock = SystemClock> {
     player: P,
+    store: S,
+    clock: C,
+    settings: EngineSettings,
+    job: Option<JobSession>,
     media: Option<PathBuf>,
     state: PlaybackState,
     position: Millis,
@@ -114,10 +144,56 @@ pub struct Engine<P: Player> {
     loop_end: Option<Millis>,
 }
 
-impl<P: Player> Engine<P> {
+/// Statistics accumulated during the current playback window.
+///
+/// Pauses and jumps are counted as they happen and merged into the stored job
+/// when the window closes. Work time is measured from the monotonic clock at
+/// the same boundaries, matching the reference's `active_time`; paused time is
+/// included, as it is in the reference.
+struct JobSession {
+    record: Job,
+    /// False until a successful load has written the row and its first recent
+    /// entry. A failed load must not leave a phantom job behind.
+    persisted: bool,
+    pauses: i64,
+    jump_fwd: i64,
+    jump_bwd: i64,
+    work_started_ms: Option<u64>,
+}
+
+impl JobSession {
+    fn has_activity(&self) -> bool {
+        self.work_started_ms.is_some() || self.pauses > 0 || self.jump_fwd > 0 || self.jump_bwd > 0
+    }
+}
+
+impl<P: Player> Engine<P, NoopJobStore, SystemClock> {
     pub fn new(player: P, initial_volume: i64) -> Self {
+        Self::with_jobs(
+            player,
+            initial_volume,
+            NoopJobStore,
+            SystemClock::new(),
+            EngineSettings::default(),
+        )
+    }
+}
+
+impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
+    /// Build an engine with a persistent job store and a controllable clock.
+    pub fn with_jobs(
+        player: P,
+        initial_volume: i64,
+        store: S,
+        clock: C,
+        settings: EngineSettings,
+    ) -> Self {
         Self {
             player,
+            store,
+            clock,
+            settings,
+            job: None,
             media: None,
             state: PlaybackState::Idle,
             position: Millis::ZERO,
@@ -139,6 +215,7 @@ impl<P: Player> Engine<P> {
             Command::Status => Ok(vec![Event::Status {
                 status: self.status(),
             }]),
+            Command::Close => self.close(),
         }
     }
 
@@ -158,17 +235,52 @@ impl<P: Player> Engine<P> {
     }
 
     fn open(&mut self, path: PathBuf) -> Result<Vec<Event>, EngineError> {
+        // Switching files closes the previous playback window first, so its
+        // statistics and resume position are not lost or attributed to the
+        // new file.
+        self.finalize_job(self.position)?;
+        self.job = None;
+
+        let session = self.prepare_job(&path)?;
+        // Load before attaching the job: a rejected file must not leave a
+        // phantom record behind.
+        self.player.load(&path)?;
+        self.job = Some(session);
+
         let mut events = vec![Event::File {
             path: path.display().to_string(),
         }];
-        events.extend(self.start_file(&path)?);
+        events.extend(self.start_loaded_file(&path)?);
         Ok(events)
+    }
+
+    /// Load an existing job, or prepare a new one. A new row is only written
+    /// after the player has accepted the file, matching the reference's
+    /// "record after successful play" behaviour.
+    fn prepare_job(&mut self, path: &Path) -> Result<JobSession, EngineError> {
+        let existing = self.store.job(path)?;
+        let created = existing.is_none();
+        let record = existing.unwrap_or_else(|| Job::new(path.to_path_buf()));
+
+        Ok(JobSession {
+            record,
+            persisted: !created,
+            pauses: 0,
+            jump_fwd: 0,
+            jump_bwd: 0,
+            work_started_ms: None,
+        })
     }
 
     /// Load a file at the beginning and reset per-file playback state.
     fn start_file(&mut self, path: &Path) -> Result<Vec<Event>, EngineError> {
         self.player.load(path)?;
+        self.start_loaded_file(path)
+    }
 
+    /// The part of [`Self::start_file`] that runs after the player accepted
+    /// the file.
+    fn start_loaded_file(&mut self, path: &Path) -> Result<Vec<Event>, EngineError> {
         self.media = Some(path.to_path_buf());
         self.state = PlaybackState::Playing;
         self.position = Millis::ZERO;
@@ -186,6 +298,14 @@ impl<P: Player> Engine<P> {
             end: None,
         })?;
 
+        self.persist_new_job()?;
+
+        let now = self.clock.now_millis();
+        if let Some(session) = self.job.as_mut() {
+            session.work_started_ms = Some(now);
+        }
+        self.mark_in_progress()?;
+
         Ok(vec![
             Event::State { state: self.state },
             self.position_event(),
@@ -196,6 +316,110 @@ impl<P: Player> Engine<P> {
             },
             self.loop_event(),
         ])
+    }
+
+    /// Write a new job row and its `00:00` recent entry once playback starts.
+    fn persist_new_job(&mut self) -> Result<(), EngineError> {
+        let Some(session) = self.job.as_ref() else {
+            return Ok(());
+        };
+        if session.persisted {
+            return Ok(());
+        }
+        let record = session.record.clone();
+
+        self.store.save_job(&record)?;
+        self.store.record_recent(
+            &RecentEntry::new(&record.audio_file, "00:00"),
+            self.settings.recent_max,
+        )?;
+        if let Some(session) = self.job.as_mut() {
+            session.persisted = true;
+        }
+        Ok(())
+    }
+
+    /// Move a new job to "in progress" on its first play.
+    ///
+    /// Finished and invoiced jobs are never dragged backwards.
+    fn mark_in_progress(&mut self) -> Result<(), EngineError> {
+        let Some(session) = self.job.as_ref() else {
+            return Ok(());
+        };
+        if session.record.status != JobStatus::Loaded {
+            return Ok(());
+        }
+        if let Some(session) = self.job.as_mut() {
+            session.record.status = JobStatus::InProgress;
+        }
+        self.persist_job()
+    }
+
+    fn close(&mut self) -> Result<Vec<Event>, EngineError> {
+        self.finalize_job(self.position)?;
+        self.job = None;
+        Ok(Vec::new())
+    }
+
+    fn persist_job(&mut self) -> Result<(), EngineError> {
+        let record = match self.job.as_ref() {
+            Some(session) if session.persisted => session.record.clone(),
+            _ => return Ok(()),
+        };
+        self.store.save_job(&record)?;
+        Ok(())
+    }
+
+    /// Merge the current playback window into the stored job.
+    ///
+    /// `position` is the resume point recorded in `Recent`. Work time is only
+    /// counted once per window; after the merge the window is closed, so
+    /// calling this again adds nothing.
+    fn finalize_job(&mut self, position: Millis) -> Result<(), EngineError> {
+        let Some(session) = self.job.as_ref() else {
+            return Ok(());
+        };
+        if !session.persisted || !session.has_activity() {
+            return Ok(());
+        }
+
+        let now = self.clock.now_millis();
+        let active_seconds = session
+            .work_started_ms
+            .map(|started| now.saturating_sub(started) as f64 / 1000.0)
+            .unwrap_or(0.0);
+
+        let mut record = session.record.clone();
+        record.work_time = round_two(record.work_time + active_seconds);
+        record.pause = record.pause.saturating_add(session.pauses);
+        record.jump_fwd = record.jump_fwd.saturating_add(session.jump_fwd);
+        record.jump_bwd = record.jump_bwd.saturating_add(session.jump_bwd);
+        if let Some(duration) = self.duration {
+            record.run_time = whole_seconds(duration);
+        }
+        record.level = record.compute_level();
+
+        self.store.save_job(&record)?;
+        // The reference records any position greater than zero, including
+        // positions that truncate to `00:00`; that replaces the opening entry
+        // rather than adding a duplicate.
+        if position.as_f64() > 0.0 {
+            self.store.record_recent(
+                &RecentEntry::new(
+                    &record.audio_file,
+                    format_resume(position, self.settings.resume_display),
+                ),
+                self.settings.recent_max,
+            )?;
+        }
+
+        let session = self.job.as_mut().expect("checked above");
+        session.record = record;
+        session.pauses = 0;
+        session.jump_fwd = 0;
+        session.jump_bwd = 0;
+        session.work_started_ms = None;
+        Ok(())
     }
 
     fn dispatch(&mut self, action: Action) -> Result<Vec<Event>, EngineError> {
@@ -210,10 +434,7 @@ impl<P: Player> Engine<P> {
             },
             Action::Stop => self.stop(),
             Action::Seek { position } => self.seek(position),
-            Action::Jump { by } => {
-                let target = Millis::new(self.position.as_f64() + by.as_millis().as_f64());
-                self.seek(target)
-            }
+            Action::Jump { by } => self.jump(by),
             Action::SetRate { rate } => self.set_rate(rate),
             Action::AdjustRate { delta } => self.set_rate(self.rate + delta),
             Action::SetVolume { volume } => self.set_volume(volume),
@@ -250,6 +471,9 @@ impl<P: Player> Engine<P> {
         }
         self.player.execute(PlayerCommand::SetPause(true))?;
         self.state = PlaybackState::Paused;
+        if let Some(session) = self.job.as_mut() {
+            session.pauses += 1;
+        }
         Ok(vec![Event::State { state: self.state }])
     }
 
@@ -258,11 +482,16 @@ impl<P: Player> Engine<P> {
             return Ok(vec![Event::State { state: self.state }]);
         }
 
+        let resume_position = self.position;
         self.player.execute(PlayerCommand::Stop)?;
         self.player.execute(PlayerCommand::SetLoop {
             start: None,
             end: None,
         })?;
+        // Write the record while the position still means "where the user
+        // stopped"; the session clock resets below.
+        self.finalize_job(resume_position)?;
+
         self.state = PlaybackState::Stopped;
         self.position = Millis::ZERO;
         self.loop_start = None;
@@ -273,6 +502,19 @@ impl<P: Player> Engine<P> {
             self.position_event(),
             self.loop_event(),
         ])
+    }
+
+    fn jump(&mut self, by: Secs) -> Result<Vec<Event>, EngineError> {
+        let target = Millis::new(self.position.as_f64() + by.as_millis().as_f64());
+        let events = self.seek(target)?;
+        if let Some(session) = self.job.as_mut() {
+            if by.as_f64() > 0.0 {
+                session.jump_fwd += 1;
+            } else if by.as_f64() < 0.0 {
+                session.jump_bwd += 1;
+            }
+        }
+        Ok(events)
     }
 
     fn seek(&mut self, target: Millis) -> Result<Vec<Event>, EngineError> {
@@ -409,6 +651,10 @@ impl<P: Player> Engine<P> {
                 crate::player::PlayerEvent::Duration(Some(duration)) => {
                     if self.duration != Some(duration) {
                         self.duration = Some(duration);
+                        if let Some(session) = self.job.as_mut() {
+                            session.record.run_time = whole_seconds(duration);
+                        }
+                        self.persist_job()?;
                         events.push(Event::Duration {
                             duration_ms: duration.as_f64(),
                         });
@@ -469,7 +715,7 @@ impl<P: Player> Engine<P> {
                     }
                 }
                 crate::player::PlayerEvent::EndFile { reason, message } => {
-                    events.extend(self.end_file(reason, message));
+                    events.extend(self.end_file(reason, message)?);
                 }
                 crate::player::PlayerEvent::Shutdown => {
                     if !matches!(self.state, PlaybackState::Stopped | PlaybackState::Ended) {
@@ -486,42 +732,54 @@ impl<P: Player> Engine<P> {
         Ok(events)
     }
 
-    fn end_file(&mut self, reason: EndReason, message: Option<String>) -> Vec<Event> {
+    fn end_file(
+        &mut self,
+        reason: EndReason,
+        message: Option<String>,
+    ) -> Result<Vec<Event>, EngineError> {
         match reason {
             EndReason::Eof => {
                 self.state = PlaybackState::Ended;
                 if let Some(duration) = self.duration {
                     self.position = duration;
                 }
+                self.finalize_job(self.position)?;
                 let mut events = vec![self.position_event()];
                 events.push(Event::Ended {
                     reason: reason.as_str().to_string(),
                 });
                 events.push(Event::State { state: self.state });
-                events
+                Ok(events)
             }
             EndReason::Error => {
+                let resume_position = self.position;
+                self.finalize_job(resume_position)?;
                 self.state = PlaybackState::Stopped;
                 let detail = message.unwrap_or_else(|| "playback failed".to_string());
-                vec![
+                Ok(vec![
                     Event::Error { message: detail },
                     Event::State { state: self.state },
-                ]
+                ])
             }
             EndReason::Stop | EndReason::Quit | EndReason::Redirect | EndReason::Unknown => {
                 if !matches!(self.state, PlaybackState::Stopped | PlaybackState::Ended) {
+                    let resume_position = self.position;
+                    self.finalize_job(resume_position)?;
                     self.state = PlaybackState::Stopped;
                     self.position = Millis::ZERO;
-                    vec![Event::State { state: self.state }, self.position_event()]
+                    Ok(vec![
+                        Event::State { state: self.state },
+                        self.position_event(),
+                    ])
                 } else {
-                    Vec::new()
+                    Ok(Vec::new())
                 }
             }
         }
     }
 }
 
-impl<P: Player> Drop for Engine<P> {
+impl<P: Player, S: JobStore, C: Clock> Drop for Engine<P, S, C> {
     fn drop(&mut self) {
         let _ = self.player.shutdown();
     }
@@ -531,10 +789,15 @@ fn nearly_equal(left: Millis, right: Millis) -> bool {
     (left.as_f64() - right.as_f64()).abs() < 0.5
 }
 
+fn whole_seconds(duration: Millis) -> i64 {
+    (duration.as_f64() / 1000.0) as i64
+}
+
 /// A failure the session driver must report.
 #[derive(Debug)]
 pub enum EngineError {
     Player(PlayerError),
+    Store(StoreError),
     NoFile,
     NotPlaying { state: PlaybackState },
     InvalidRate { rate: f64 },
@@ -547,6 +810,7 @@ impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Player(error) => write!(f, "{error}"),
+            Self::Store(error) => write!(f, "{error}"),
             Self::NoFile => f.write_str("no file is open; run `stenora play FILE`"),
             Self::NotPlaying { state } => {
                 write!(f, "no file is playing (state: {state})")
@@ -580,10 +844,98 @@ impl From<PlayerError> for EngineError {
     }
 }
 
+impl From<StoreError> for EngineError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use crate::clock::FakeClock;
     use crate::player::{FakePlayer, PlayerEvent};
+
+    #[derive(Default)]
+    struct MemoryJobStore {
+        jobs: HashMap<PathBuf, Job>,
+        recent: Vec<RecentEntry>,
+    }
+
+    /// A job store shared with the test, so assertions can inspect what the
+    /// engine wrote after it has taken ownership of the store.
+    #[derive(Default, Clone)]
+    struct SharedJobStore(Rc<RefCell<MemoryJobStore>>);
+
+    impl SharedJobStore {
+        fn job(&self, path: &str) -> Job {
+            self.0
+                .borrow()
+                .jobs
+                .get(Path::new(path))
+                .cloned()
+                .unwrap_or_else(|| panic!("no job for {path}"))
+        }
+
+        fn recent(&self) -> Vec<RecentEntry> {
+            self.0.borrow().recent.clone()
+        }
+    }
+
+    impl JobStore for SharedJobStore {
+        fn job(&self, path: &Path) -> Result<Option<Job>, StoreError> {
+            Ok(self.0.borrow().jobs.get(path).cloned())
+        }
+
+        fn save_job(&mut self, job: &Job) -> Result<(), StoreError> {
+            self.0
+                .borrow_mut()
+                .jobs
+                .insert(job.audio_file.clone(), job.clone());
+            Ok(())
+        }
+
+        fn record_recent(
+            &mut self,
+            entry: &RecentEntry,
+            max_entries: usize,
+        ) -> Result<(), StoreError> {
+            let mut state = self.0.borrow_mut();
+            state.recent.retain(|existing| {
+                !(existing.filename == entry.filename && existing.position == entry.position)
+            });
+            state.recent.insert(0, entry.clone());
+            state.recent.truncate(max_entries);
+            Ok(())
+        }
+
+        fn recent(&self, limit: usize) -> Result<Vec<RecentEntry>, StoreError> {
+            let mut recent = self.0.borrow().recent.clone();
+            recent.truncate(limit);
+            Ok(recent)
+        }
+    }
+
+    fn tracked(
+        store: &SharedJobStore,
+        clock: &FakeClock,
+        recent_max: usize,
+    ) -> Engine<FakePlayer, SharedJobStore, FakeClock> {
+        Engine::with_jobs(
+            FakePlayer::new(),
+            100,
+            store.clone(),
+            clock.clone(),
+            EngineSettings {
+                recent_max,
+                ..EngineSettings::default()
+            },
+        )
+    }
 
     fn engine() -> Engine<FakePlayer> {
         Engine::new(FakePlayer::new(), 100)
@@ -606,8 +958,8 @@ mod tests {
         engine
     }
 
-    impl Engine<FakePlayer> {
-        fn player_mut_for_test(&mut self) -> &mut FakePlayer {
+    impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
+        fn player_mut_for_test(&mut self) -> &mut P {
             &mut self.player
         }
     }
@@ -961,5 +1313,246 @@ mod tests {
             }
             other => panic!("expected status, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn opening_a_file_creates_a_job_and_the_first_play_marks_it_in_progress() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let job = store.job("/media/tone.flac");
+        assert_eq!(job.status, JobStatus::InProgress);
+        assert_eq!(job.run_time, 0);
+        assert_eq!(store.recent().len(), 1);
+        assert_eq!(store.recent()[0].position, "00:00");
+
+        engine
+            .player_mut_for_test()
+            .push(PlayerEvent::Duration(Some(Millis::new(6_000.0))));
+        engine.handle(Command::Poll).expect("duration");
+
+        assert_eq!(store.job("/media/tone.flac").run_time, 6);
+    }
+
+    #[test]
+    fn a_failed_load_does_not_create_or_touch_a_job() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine.player_mut_for_test().fail_next("no audio device");
+
+        assert!(engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .is_err());
+
+        assert!(store.0.borrow().jobs.is_empty());
+        assert!(store.recent().is_empty());
+    }
+
+    #[test]
+    fn a_failed_switch_does_not_attach_the_new_job() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/a.flac")))
+            .expect("open a");
+
+        engine.player_mut_for_test().fail_next("unsupported codec");
+        assert!(engine
+            .handle(Command::Open(PathBuf::from("/media/b.flac")))
+            .is_err());
+
+        assert!(
+            !store
+                .0
+                .borrow()
+                .jobs
+                .contains_key(Path::new("/media/b.flac")),
+            "the rejected file must not get a job row"
+        );
+        // A late player event must not resurrect the rejected job either.
+        engine
+            .player_mut_for_test()
+            .push(PlayerEvent::Duration(Some(Millis::new(1_000.0))));
+        let _ = engine.handle(Command::Poll);
+        assert!(!store
+            .0
+            .borrow()
+            .jobs
+            .contains_key(Path::new("/media/b.flac")));
+    }
+
+    #[test]
+    fn pauses_jumps_and_work_time_accumulate_across_sessions() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+
+        {
+            let mut engine = tracked(&store, &clock, 50);
+            engine
+                .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+                .expect("open");
+            engine
+                .player_mut_for_test()
+                .push(PlayerEvent::Duration(Some(Millis::new(60_000.0))));
+            engine.handle(Command::Poll).expect("duration");
+            clock.advance(10_000);
+            engine
+                .handle(Command::Action(Action::PlayPause))
+                .expect("pause");
+            engine
+                .handle(Command::Action(Action::Jump {
+                    by: Secs::new(-4.0),
+                }))
+                .expect("back");
+            engine
+                .handle(Command::Action(Action::Jump { by: Secs::new(2.0) }))
+                .expect("forward");
+            engine.handle(Command::Action(Action::Stop)).expect("stop");
+        }
+
+        let job = store.job("/media/tone.flac");
+        assert_eq!(job.work_time, 10.0);
+        assert_eq!(job.pause, 1);
+        assert_eq!(job.jump_bwd, 1);
+        assert_eq!(job.jump_fwd, 1);
+        assert_eq!(job.run_time, 60);
+        assert_eq!(job.level, 0.2);
+
+        {
+            let mut engine = tracked(&store, &clock, 50);
+            engine
+                .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+                .expect("reopen");
+            clock.advance(5_000);
+            engine.handle(Command::Action(Action::Stop)).expect("stop");
+        }
+
+        let job = store.job("/media/tone.flac");
+        assert_eq!(job.work_time, 15.0);
+        assert_eq!(job.pause, 1);
+        assert_eq!(job.jump_bwd, 1);
+        assert_eq!(job.jump_fwd, 1);
+        assert_eq!(job.status, JobStatus::InProgress);
+    }
+
+    #[test]
+    fn stopping_records_the_resume_position_in_recent() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .player_mut_for_test()
+            .push(PlayerEvent::Duration(Some(Millis::new(600_000.0))));
+        engine.handle(Command::Poll).expect("duration");
+        engine
+            .handle(Command::Action(Action::Seek {
+                position: Millis::new(65_000.0),
+            }))
+            .expect("seek");
+        engine.handle(Command::Action(Action::Stop)).expect("stop");
+
+        let recent = store.recent();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].filename, PathBuf::from("/media/tone.flac"));
+        assert_eq!(recent[0].position, "01:05");
+        assert_eq!(recent[0].icon, "audio");
+        assert_eq!(recent[1].position, "00:00");
+    }
+
+    #[test]
+    fn closing_the_session_writes_the_resume_position_once() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::Seek {
+                position: Millis::new(125_000.0),
+            }))
+            .expect("seek");
+
+        engine.handle(Command::Close).expect("close");
+        engine.handle(Command::Close).expect("close again");
+
+        let recent = store.recent();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].position, "02:05");
+        assert_eq!(recent[1].position, "00:00");
+    }
+
+    #[test]
+    fn paused_time_counts_as_work_time_like_the_reference() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        clock.advance(1_000);
+        engine
+            .handle(Command::Action(Action::PlayPause))
+            .expect("pause");
+        clock.advance(2_000);
+        engine.handle(Command::Action(Action::Stop)).expect("stop");
+
+        let job = store.job("/media/tone.flac");
+        assert_eq!(job.work_time, 3.0);
+        assert_eq!(job.pause, 1);
+    }
+
+    #[test]
+    fn a_finished_job_is_not_dragged_back_to_in_progress() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut job = Job::new(PathBuf::from("/media/tone.flac"));
+        job.status = JobStatus::Finished;
+        job.work_time = 30.0;
+        store
+            .0
+            .borrow_mut()
+            .jobs
+            .insert(job.audio_file.clone(), job);
+
+        let mut engine = tracked(&store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        clock.advance(2_500);
+        engine.handle(Command::Action(Action::Stop)).expect("stop");
+
+        let job = store.job("/media/tone.flac");
+        assert_eq!(job.status, JobStatus::Finished);
+        assert_eq!(job.work_time, 32.5);
+    }
+
+    #[test]
+    fn recent_is_trimmed_to_the_configured_number_of_entries() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 2);
+
+        for path in ["/media/a.flac", "/media/b.flac", "/media/c.flac"] {
+            engine
+                .handle(Command::Open(PathBuf::from(path)))
+                .expect("open");
+            engine.handle(Command::Action(Action::Stop)).expect("stop");
+        }
+
+        let recent = store.recent();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].filename, PathBuf::from("/media/c.flac"));
+        assert_eq!(recent[1].filename, PathBuf::from("/media/b.flac"));
     }
 }

@@ -12,6 +12,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use crate::action::{parse_action, ActionDefaults};
+use crate::clock::Clock;
+use crate::domain::JobStore;
 use crate::engine::{Command, Engine, EngineError, Event, PlaybackState, Status};
 use crate::player::Player;
 use crate::time::Millis;
@@ -27,8 +29,30 @@ pub enum Mode {
 
 /// Run a session until the user quits, the input closes, or (for `serve`)
 /// playback ends.
-pub fn run<P: Player>(
-    engine: &mut Engine<P>,
+///
+/// The accumulated job record is written on every exit path, including a
+/// closed output pipe and an end-of-file in `serve` mode.
+pub fn run<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    mode: Mode,
+    path: PathBuf,
+    defaults: ActionDefaults,
+) -> Result<(), SessionError> {
+    let outcome = run_inner(engine, mode, path, defaults);
+    let closed = engine
+        .handle(Command::Close)
+        .map(|_| ())
+        .map_err(SessionError::from);
+
+    match (outcome, closed) {
+        (Err(error), _) => Err(error),
+        (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
+fn run_inner<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
     mode: Mode,
     path: PathBuf,
     defaults: ActionDefaults,
@@ -139,8 +163,8 @@ fn spawn_input() -> mpsc::Receiver<Input> {
     receiver
 }
 
-fn handle_line<P: Player>(
-    engine: &mut Engine<P>,
+fn handle_line<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
     mode: Mode,
     line: &str,
     defaults: &ActionDefaults,

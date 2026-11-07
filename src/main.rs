@@ -13,6 +13,7 @@ fn main() -> ExitCode {
         Command::Config(args) => stenora::cli::run_config(args),
         Command::Play(args) => stenora::cli::run_play(args),
         Command::Serve(args) => stenora::cli::run_serve(args),
+        Command::Db(args) => stenora::cli::run_db(args),
     };
 
     match result {

@@ -2,12 +2,14 @@
 //!
 //! The library contains the timestamp formatter and style resolution, the
 //! typed configuration, the playback action vocabulary, the I/O-free session
-//! engine and the mpv adapter. The TUI and protocol surfaces arrive with
-//! later tickets.
+//! engine, the mpv adapter, and the SQLite job/recent store. The TUI and
+//! protocol surfaces arrive with later tickets.
 
 pub mod action;
 pub mod cli;
+pub mod clock;
 pub mod config;
+pub mod domain;
 pub mod duration;
 pub mod engine;
 pub mod player;

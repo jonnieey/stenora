@@ -1,6 +1,6 @@
 # ADR-0004: Per-OS data locations via platform directories
 
-- Status: accepted
+- Status: accepted; amended by ADR-0006 (configured legacy databases)
 - Date: 2026-11-06
 
 ## Context
@@ -32,7 +32,9 @@ home-relative paths.
 
 The database is created **fresh** on first run in the data directory. There is
 no automatic import of `~/fs3` or the old config directory; a configurable
-database path can point at an old database later, read-only semantics aside.
+database path can point at an old database later. A playback session pointed
+at such a file upgrades it in place, while inspection commands stay read-only;
+see ADR-0006 for that split and its consequences.
 
 Assets (colours, EQ presets, manuals, the extension) ship beside the binary
 or into the data directory — never under `/usr/share`.
