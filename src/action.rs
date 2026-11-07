@@ -39,8 +39,14 @@ pub enum Action {
     Stop,
     /// Seek to an absolute position.
     Seek { position: Millis },
+    /// Seek to the beginning of the file.
+    SeekStart,
+    /// Seek to the end of the file.
+    SeekEnd,
     /// Jump by a signed offset from the current position.
     Jump { by: Secs },
+    /// Step one video frame forward or backward (25 fps fallback).
+    StepFrame { forward: bool },
     /// Set an absolute rate.
     SetRate { rate: f64 },
     /// Add a delta to the current rate.
@@ -59,6 +65,9 @@ pub enum Action {
     MarkLoopStart,
     /// Mark the current position as the loop end and activate the loop.
     MarkLoopEnd,
+    /// Mark the last `seconds` as a loop and jump to its start, or clear an
+    /// active loop.
+    InstantLoop { seconds: Secs },
     /// Remove the loop points.
     ClearLoop,
     /// Toggle the enlarged time display requested by the Writer zoom macro.
@@ -112,7 +121,10 @@ impl Action {
             Self::PlayPause => "play-pause",
             Self::Stop => "stop",
             Self::Seek { .. } => "seek",
+            Self::SeekStart => "seek-start",
+            Self::SeekEnd => "seek-end",
             Self::Jump { .. } => "jump",
+            Self::StepFrame { .. } => "step-frame",
             Self::SetRate { .. } => "set-rate",
             Self::AdjustRate { .. } => "adjust-rate",
             Self::SetVolume { .. } => "set-volume",
@@ -122,6 +134,7 @@ impl Action {
             Self::SetLoop { .. } => "set-loop",
             Self::MarkLoopStart => "loop-start",
             Self::MarkLoopEnd => "loop-end",
+            Self::InstantLoop { .. } => "instant-loop",
             Self::ClearLoop => "loop-clear",
             Self::ToggleZoom => "zoom",
             Self::MarkFinished => "mark-finished",
@@ -157,16 +170,43 @@ impl fmt::Display for Action {
 pub struct ActionDefaults {
     /// `playback.jump_seconds`.
     pub jump: Secs,
+    /// `playback.long_jump_seconds`.
+    pub long_jump: Secs,
     /// `playback.volume_step`.
     pub volume_step: i64,
+    /// `playback.instant_loop_seconds`.
+    pub instant_loop: Secs,
 }
 
 impl ActionDefaults {
+    /// The defaults shared by the command line, pedal and keymap.
+    ///
+    /// The long jump and instant loop start at the shipped configuration
+    /// values; callers that have read `config.toml` override them with
+    /// [`Self::with_long_jump`] and [`Self::with_instant_loop`].
     pub fn new(jump_seconds: f64, volume_step: i64) -> Self {
         Self {
             jump: Secs::new(jump_seconds),
+            long_jump: Secs::new(10.0),
             volume_step,
+            instant_loop: Secs::new(10.0),
         }
+    }
+
+    pub fn with_long_jump(mut self, seconds: f64) -> Self {
+        self.long_jump = Secs::new(seconds);
+        self
+    }
+
+    pub fn with_instant_loop(mut self, seconds: f64) -> Self {
+        self.instant_loop = Secs::new(seconds);
+        self
+    }
+}
+
+impl Default for ActionDefaults {
+    fn default() -> Self {
+        Self::new(4.0, 20)
     }
 }
 
@@ -198,25 +238,37 @@ pub fn parse_action(line: &str, defaults: &ActionDefaults) -> Result<Action, Act
                 position: parse_position(value).map_err(ActionParseError::from)?,
             })
         }
+        "seek-start" | "start" => no_args(&verb, &args, Action::SeekStart),
+        "seek-end" | "end" => no_args(&verb, &args, Action::SeekEnd),
         "jump" => {
             let value = one_arg(&verb, &args)?;
             let by = parse_offset(value).map_err(ActionParseError::from)?;
             Ok(Action::Jump { by: by.as_secs() })
         }
-        "back" | "jump-back" => jump_relative(&verb, &args, -1.0, defaults),
-        "forward" | "jump-forward" => jump_relative(&verb, &args, 1.0, defaults),
+        "back" | "jump-back" => jump_relative(&verb, &args, -1.0, defaults.jump),
+        "forward" | "jump-forward" => jump_relative(&verb, &args, 1.0, defaults.jump),
+        "long-jump-back" | "long-back" => jump_relative(&verb, &args, -1.0, defaults.long_jump),
+        "long-jump-forward" | "long-forward" => {
+            jump_relative(&verb, &args, 1.0, defaults.long_jump)
+        }
+        "step-frame-back" | "frame-back" => {
+            no_args(&verb, &args, Action::StepFrame { forward: false })
+        }
+        "step-frame-forward" | "frame-forward" => {
+            no_args(&verb, &args, Action::StepFrame { forward: true })
+        }
         "rate" | "speed" => {
             let value = one_arg(&verb, &args)?;
             parse_rate(value)
         }
-        "faster" => no_args(
+        "faster" | "speed-up" => no_args(
             &verb,
             &args,
             Action::AdjustRate {
                 delta: DEFAULT_RATE_STEP,
             },
         ),
-        "slower" => no_args(
+        "slower" | "speed-down" => no_args(
             &verb,
             &args,
             Action::AdjustRate {
@@ -243,7 +295,17 @@ pub fn parse_action(line: &str, defaults: &ActionDefaults) -> Result<Action, Act
             },
         ),
         "mute" => parse_mute(&args),
+        "instant-loop" => no_args(
+            &verb,
+            &args,
+            Action::InstantLoop {
+                seconds: defaults.instant_loop,
+            },
+        ),
         "loop" => parse_loop(&args),
+        "loop-start" => no_args(&verb, &args, Action::MarkLoopStart),
+        "loop-end" => no_args(&verb, &args, Action::MarkLoopEnd),
+        "loop-clear" => no_args(&verb, &args, Action::ClearLoop),
         "zoom" => no_args(&verb, &args, Action::ToggleZoom),
         "mark" | "mark-finished" => no_args(&verb, &args, Action::MarkFinished),
         "silence-detect" | "detect-silences" => no_args(&verb, &args, Action::DetectSilences),
@@ -351,10 +413,10 @@ fn jump_relative(
     verb: &str,
     args: &[&str],
     direction: f64,
-    defaults: &ActionDefaults,
+    default: Secs,
 ) -> Result<Action, ActionParseError> {
     let seconds = match args {
-        [] => defaults.jump.as_f64(),
+        [] => default.as_f64(),
         [value] => parse_offset(value)
             .map_err(ActionParseError::from)?
             .as_secs()
@@ -574,6 +636,38 @@ mod tests {
     }
 
     #[test]
+    fn parses_long_jumps_frame_steps_and_seek_edges() {
+        assert_eq!(
+            action("long-jump-back"),
+            Action::Jump {
+                by: Secs::new(-10.0)
+            }
+        );
+        assert_eq!(
+            action("long-jump-forward"),
+            Action::Jump {
+                by: Secs::new(10.0)
+            }
+        );
+        assert_eq!(
+            action("step-frame-back"),
+            Action::StepFrame { forward: false }
+        );
+        assert_eq!(
+            action("step-frame-forward"),
+            Action::StepFrame { forward: true }
+        );
+        assert_eq!(action("seek-start"), Action::SeekStart);
+        assert_eq!(action("seek-end"), Action::SeekEnd);
+        assert_eq!(
+            action("instant-loop"),
+            Action::InstantLoop {
+                seconds: Secs::new(10.0)
+            }
+        );
+    }
+
+    #[test]
     fn parses_rates_set_adjust_and_presets() {
         assert_eq!(action("rate 1.5"), Action::SetRate { rate: 1.5 });
         assert_eq!(action("speed 0.75"), Action::SetRate { rate: 0.75 });
@@ -581,6 +675,8 @@ mod tests {
         assert_eq!(action("rate -0.5"), Action::AdjustRate { delta: -0.5 });
         assert_eq!(action("faster"), Action::AdjustRate { delta: 0.25 });
         assert_eq!(action("slower"), Action::AdjustRate { delta: -0.25 });
+        assert_eq!(action("speed-up"), Action::AdjustRate { delta: 0.25 });
+        assert_eq!(action("speed-down"), Action::AdjustRate { delta: -0.25 });
         assert_eq!(action("normal"), Action::SetRate { rate: 1.0 });
         assert_eq!(action("reset-speed"), Action::SetRate { rate: 1.0 });
     }

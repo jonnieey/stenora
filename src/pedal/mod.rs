@@ -457,7 +457,11 @@ fn pedal_label(action: Option<Action>) -> &'static str {
         Some(Action::Pause) => "Pause",
         Some(Action::Jump { by }) if by.as_f64() < 0.0 => "Jump Back",
         Some(Action::Jump { .. }) => "Jump Forward",
+        Some(Action::StepFrame { forward: false }) => "Frame Back",
+        Some(Action::StepFrame { forward: true }) => "Frame Forward",
         Some(Action::ToggleZoom) => "Time Zoom",
+        Some(Action::SeekStart) => "Seek Start",
+        Some(Action::SeekEnd) => "Seek End",
         Some(Action::Seek { position }) if position.as_f64() == 0.0 => "Seek Start",
         Some(Action::Seek { .. }) => "Seek",
         Some(Action::SetRate { .. }) => "Instant Speed",
@@ -468,6 +472,7 @@ fn pedal_label(action: Option<Action>) -> &'static str {
         Some(Action::SetLoop { .. })
         | Some(Action::MarkLoopStart)
         | Some(Action::MarkLoopEnd)
+        | Some(Action::InstantLoop { .. })
         | Some(Action::ClearLoop) => "Instant Loop",
         Some(Action::Play) => "Play",
         Some(Action::Stop) => "Stop",

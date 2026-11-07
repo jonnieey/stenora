@@ -16,9 +16,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{
-    self, Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-};
+use crossterm::event::{self, Event as TerminalEvent, KeyEvent, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -26,14 +24,13 @@ use crossterm::terminal::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-use crate::action::Action;
 use crate::clock::Clock;
 use crate::config::LayoutConfig;
 use crate::domain::JobStore;
 use crate::engine::{Command, Engine, EngineError};
+use crate::keymap::{self, Key, KeyAction, KeyResult, Keymap, Mode};
 use crate::player::Player;
 use crate::proto::Protocol;
-use crate::time::Secs;
 
 pub use app::{App, TransportView};
 pub use ui::Theme;
@@ -42,14 +39,14 @@ pub use ui::Theme;
 const TICK: Duration = Duration::from_millis(50);
 
 /// The settings the screen inherits from configuration.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TuiOptions {
     pub theme: Theme,
     pub layout: LayoutConfig,
-    /// `playback.jump_seconds`.
-    pub jump: Secs,
-    /// `playback.long_jump_seconds`.
-    pub long_jump: Secs,
+    pub keymap: Keymap,
+    /// Non-fatal problems to show in the status area and log pane once the
+    /// screen starts (for example rejected key bindings).
+    pub notices: Vec<String>,
 }
 
 /// Run the transport screen until the user quits.
@@ -62,7 +59,15 @@ pub fn run<P: Player, S: JobStore, C: Clock>(
     file: Option<PathBuf>,
     options: TuiOptions,
 ) -> Result<(), TuiError> {
-    let mut app = App::new(options.theme, options.layout, protocol.is_some());
+    let mut app = App::with_keymap(
+        options.theme,
+        options.layout,
+        protocol.is_some(),
+        options.keymap.clone(),
+    );
+    for notice in &options.notices {
+        app.report(notice.clone());
+    }
 
     if let Some(path) = file {
         let events = engine.handle(Command::Open(path))?;
@@ -76,7 +81,7 @@ pub fn run<P: Player, S: JobStore, C: Clock>(
 
     install_panic_hook();
     let mut terminal = TerminalGuard::start()?;
-    let outcome = event_loop(&mut terminal, engine, &mut protocol, &mut app, options);
+    let outcome = event_loop(&mut terminal, engine, &mut protocol, &mut app);
     let closed = engine.handle(Command::Close).map_err(TuiError::from);
     let restored = terminal.restore();
 
@@ -91,7 +96,6 @@ fn event_loop<P: Player, S: JobStore, C: Clock>(
     engine: &mut Engine<P, S, C>,
     protocol: &mut Option<&mut Protocol>,
     app: &mut App,
-    options: TuiOptions,
 ) -> Result<(), TuiError> {
     loop {
         if let Some(protocol) = protocol.as_deref_mut() {
@@ -114,7 +118,7 @@ fn event_loop<P: Player, S: JobStore, C: Clock>(
         if event::poll(TICK)? {
             match event::read()? {
                 TerminalEvent::Key(key) if key.kind == KeyEventKind::Press => {
-                    handle_key(engine, app, key, options)?;
+                    handle_key(engine, app, key)?;
                 }
                 // ratatui re-queries the terminal size on every draw; marking
                 // the view dirty is enough to reflow without a stale frame.
@@ -139,36 +143,56 @@ fn redraw_if_dirty(terminal: &mut TerminalGuard, app: &mut App) -> Result<(), Tu
 fn handle_key<P: Player, S: JobStore, C: Clock>(
     engine: &mut Engine<P, S, C>,
     app: &mut App,
-    key: KeyEvent,
-    options: TuiOptions,
+    event: KeyEvent,
 ) -> Result<(), TuiError> {
-    let action = match (key.code, key.modifiers) {
-        (KeyCode::Char('q'), _)
-        | (KeyCode::Esc, _)
-        | (KeyCode::Char('c' | 'C'), KeyModifiers::CONTROL) => {
-            app.quit = true;
-            return Ok(());
-        }
-        (KeyCode::Char(' '), _) => Action::PlayPause,
-        (KeyCode::Char('s'), _) => Action::Stop,
-        (KeyCode::Char('h'), _) => Action::Jump {
-            by: Secs::new(-options.jump.as_f64()),
-        },
-        (KeyCode::Char('l'), _) => Action::Jump { by: options.jump },
-        (KeyCode::Char('H'), _) => Action::Jump {
-            by: Secs::new(-options.long_jump.as_f64()),
-        },
-        (KeyCode::Char('L'), _) => Action::Jump {
-            by: options.long_jump,
-        },
-        _ => return Ok(()),
+    let Some(key) = Key::from_event(event) else {
+        return Ok(());
     };
 
-    app.note_action(action.name());
-    match engine.handle(Command::Action(action)) {
-        Ok(events) => app.apply_events(&events),
-        Err(error @ EngineError::Player(_)) => return Err(TuiError::Engine(error)),
-        Err(error) => app.report(error.to_string()),
+    let outcome = app.press_key(key);
+    match outcome {
+        KeyResult::Pending | KeyResult::Cancelled => {}
+        KeyResult::Unbound { sequence } => {
+            // In insert mode an unbound character is ordinary text; there is
+            // no text field yet, so it stays silent. In normal mode an
+            // unknown sequence is worth reporting.
+            if app.view.mode == Mode::Normal {
+                app.report(format!("unbound key sequence: {sequence}"));
+            }
+        }
+        KeyResult::Resolved { action, count } => dispatch_key_action(engine, app, action, count)?,
+    }
+    Ok(())
+}
+
+fn dispatch_key_action<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+    action: KeyAction,
+    count: u32,
+) -> Result<(), TuiError> {
+    match action {
+        KeyAction::Quit => app.quit = true,
+        KeyAction::Mode(_) => {
+            // `press_key` already moved the session and the visible mode.
+        }
+        KeyAction::Timestamp(kind) => {
+            let label = format!("timestamp-{}", kind.as_str());
+            app.note_action(&label);
+            // The extension owns insertion; a keyboard timestamp shows the
+            // current position so the user can confirm what Writer will add.
+            app.report(format!("{label} at {}", app.view.position_label()));
+        }
+        KeyAction::Playback(action) => {
+            app.note_action(action.name());
+            for action in keymap::repeat_action(action, count) {
+                match engine.handle(Command::Action(action)) {
+                    Ok(events) => app.apply_events(&events),
+                    Err(error @ EngineError::Player(_)) => return Err(TuiError::Engine(error)),
+                    Err(error) => app.report(error.to_string()),
+                }
+            }
+        }
     }
     Ok(())
 }

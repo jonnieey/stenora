@@ -282,6 +282,50 @@ fn check_reports_out_of_range_values_and_names_the_key() {
 }
 
 #[test]
+fn check_reports_invalid_key_bindings_with_the_offending_sequence() {
+    let home = Home::new();
+    assert_success(&home.run(&["config", "show"]));
+
+    let path = home.config_dir().join("keybind.toml");
+    let mut contents = std::fs::read_to_string(&path).expect("read keybind");
+    contents.push_str("\n[keys]\n\"g hyper\" = \"play\"\n");
+    std::fs::write(&path, contents).expect("write keybind");
+
+    let output = home.run(&["config", "check"]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    assert!(
+        err.contains("g hyper"),
+        "sequence should be named, got:\n{err}"
+    );
+    assert!(
+        err.contains("unknown key"),
+        "reason should be named, got:\n{err}"
+    );
+}
+
+#[test]
+fn check_reports_conflicting_key_bindings() {
+    let home = Home::new();
+    assert_success(&home.run(&["config", "show"]));
+
+    let path = home.config_dir().join("keybind.toml");
+    let mut contents = std::fs::read_to_string(&path).expect("read keybind");
+    // `T` is a complete binding and the prefix of the built-in `T e` family.
+    contents.push_str("\n[keys]\nT = \"stop\"\n");
+    std::fs::write(&path, contents).expect("write keybind");
+
+    let output = home.run(&["config", "check"]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    assert!(
+        err.contains("conflicts"),
+        "conflict should be named, got:\n{err}"
+    );
+    assert!(err.contains("T"), "sequence should be named, got:\n{err}");
+}
+
+#[test]
 fn init_adds_missing_defaults_and_preserves_unknown_keys() {
     let home = Home::new();
     write_config(

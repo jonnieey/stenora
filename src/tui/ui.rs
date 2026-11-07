@@ -81,7 +81,7 @@ fn parse_colour(name: &str) -> Color {
 /// Draw the whole screen.
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    let status_height = if app.layout.show_status { 5 } else { 0 };
+    let status_height = if app.layout.show_status { 6 } else { 0 };
     let log_height = if app.layout.show_log {
         u16::try_from(app.layout.log_height).unwrap_or(8)
     } else {
@@ -228,6 +228,10 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
 
     let lines = vec![
         Line::from(vec![
+            label(" Mode         "),
+            value(app.view.mode.label().to_string()),
+        ]),
+        Line::from(vec![
             label(" Last action  "),
             value(
                 app.view
@@ -274,7 +278,14 @@ fn draw_messages(frame: &mut Frame, area: Rect, app: &App) {
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme;
-    let hints = " space play/pause   s stop   h/l jump   q quit";
+    let hints = match app.which_key_hint() {
+        Some(pending) => format!(" {}   {}", app.view.mode.label(), pending),
+        None => format!(
+            " {}   {}",
+            app.view.mode.label(),
+            app.keymap.hint(app.view.mode)
+        ),
+    };
     let paragraph =
         Paragraph::new(hints).style(Style::default().fg(theme.text_on_dark).bg(theme.panel));
     frame.render_widget(paragraph, area);

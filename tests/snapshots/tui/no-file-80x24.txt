@@ -6,9 +6,9 @@
 │                                      0.0%                                    │
 │1.00x   vol 100   loop off                                                    │
 │                                                                              │
-│                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌ Status ──────────────────────────────────────────────────────────────────────┐
+│ Mode         NORMAL                                                          │
 │ Last action  none                                                            │
 │ Extension    waiting for Writer                                              │
 │ Message      none                                                            │
@@ -21,4 +21,4 @@
 │                                                                              │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
- space play/pause   s stop   h/l jump   q quit
+ NORMAL   space play/pause   s stop   h/l jump   H/L long   t/u/T stamps   z loo

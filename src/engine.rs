@@ -672,7 +672,10 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             },
             Action::Stop => self.stop(),
             Action::Seek { position } => self.seek(position),
+            Action::SeekStart => self.seek(Millis::ZERO),
+            Action::SeekEnd => self.seek_end(),
             Action::Jump { by } => self.jump(by),
+            Action::StepFrame { forward } => self.step_frame(forward),
             Action::SetRate { rate } => self.set_rate(rate),
             Action::AdjustRate { delta } => self.set_rate(self.rate + delta),
             Action::SetVolume { volume } => self.set_volume(volume),
@@ -682,6 +685,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Action::SetLoop { start, end } => self.set_loop(start, end),
             Action::MarkLoopStart => self.mark_loop_start(),
             Action::MarkLoopEnd => self.mark_loop_end(),
+            Action::InstantLoop { seconds } => self.instant_loop(seconds),
             Action::ClearLoop => self.clear_loop(),
             Action::ToggleZoom => self.toggle_zoom(),
             Action::MarkFinished => self.mark_finished(),
@@ -793,6 +797,29 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         Ok(events)
     }
 
+    /// Seek to the end once the duration is known.
+    ///
+    /// Duration is only known after the player reports it; before that a
+    /// notice is clearer than a seek to an arbitrary position.
+    fn seek_end(&mut self) -> Result<Vec<Event>, EngineError> {
+        match self.duration {
+            Some(duration) => self.seek(duration),
+            None => {
+                self.ensure_loaded()?;
+                Ok(vec![Event::Notice {
+                    message: "cannot seek to the end: the file length is not known yet".to_string(),
+                }])
+            }
+        }
+    }
+
+    /// Step one video frame using the reference's 25 fps fallback.
+    fn step_frame(&mut self, forward: bool) -> Result<Vec<Event>, EngineError> {
+        const FRAME_MS: f64 = 1000.0 / 25.0;
+        let offset = if forward { FRAME_MS } else { -FRAME_MS };
+        self.seek(Millis::new(self.position.as_f64() + offset))
+    }
+
     fn set_rate(&mut self, rate: f64) -> Result<Vec<Event>, EngineError> {
         if !rate.is_finite() || !(MIN_RATE..=MAX_RATE).contains(&rate) {
             return Err(EngineError::InvalidRate { rate });
@@ -864,6 +891,30 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         })?;
         self.loop_end = Some(end);
         Ok(vec![self.loop_event()])
+    }
+
+    /// The reference's instant loop: mark the last `seconds` and replay it, or
+    /// clear the loop if one is already active.
+    fn instant_loop(&mut self, seconds: Secs) -> Result<Vec<Event>, EngineError> {
+        self.ensure_loaded()?;
+        // A completed loop is cancelled; a pending loop-start mark is replaced
+        // by the instant loop's own points.
+        if self.loop_end.is_some() {
+            return self.clear_loop();
+        }
+
+        let end = self.position;
+        let start = Millis::new((end.as_f64() - seconds.as_millis().as_f64()).max(0.0));
+        if end <= start {
+            return Ok(vec![Event::Notice {
+                message: "instant loop needs a position greater than zero".to_string(),
+            }]);
+        }
+
+        self.set_loop(start, end)?;
+        let mut events = vec![self.loop_event()];
+        events.extend(self.seek(start)?);
+        Ok(events)
     }
 
     fn clear_loop(&mut self) -> Result<Vec<Event>, EngineError> {
@@ -2316,6 +2367,76 @@ mod tests {
                 start_ms: Some(3_000.0),
                 end_ms: Some(4_000.0)
             }]
+        );
+    }
+
+    #[test]
+    fn instant_loop_marks_the_last_seconds_and_toggles_off() {
+        let mut engine = opened();
+
+        let events = engine
+            .handle(Command::Action(Action::InstantLoop {
+                seconds: Secs::new(1.0),
+            }))
+            .expect("instant loop");
+        assert!(events.contains(&Event::Loop {
+            start_ms: Some(2_000.0),
+            end_ms: Some(3_000.0)
+        }));
+        assert_eq!(positions(&events), vec![2_000.0]);
+
+        let cleared = engine
+            .handle(Command::Action(Action::InstantLoop {
+                seconds: Secs::new(1.0),
+            }))
+            .expect("clear instant loop");
+        assert!(cleared.contains(&Event::Loop {
+            start_ms: None,
+            end_ms: None
+        }));
+    }
+
+    #[test]
+    fn frame_steps_and_seek_edges_move_to_the_expected_position() {
+        let mut engine = opened();
+
+        let forward = engine
+            .handle(Command::Action(Action::StepFrame { forward: true }))
+            .expect("frame forward");
+        assert_eq!(positions(&forward), vec![3_040.0]);
+
+        let backward = engine
+            .handle(Command::Action(Action::StepFrame { forward: false }))
+            .expect("frame back");
+        assert_eq!(positions(&backward), vec![3_000.0]);
+
+        let start = engine
+            .handle(Command::Action(Action::SeekStart))
+            .expect("seek start");
+        assert_eq!(positions(&start), vec![0.0]);
+
+        let end = engine
+            .handle(Command::Action(Action::SeekEnd))
+            .expect("seek end");
+        assert_eq!(positions(&end), vec![6_000.0]);
+    }
+
+    #[test]
+    fn seek_end_before_the_duration_is_known_is_a_notice() {
+        let mut engine = engine();
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let events = engine
+            .handle(Command::Action(Action::SeekEnd))
+            .expect("seek end");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Notice { message } if message.contains("length is not known")
+            )),
+            "{events:?}"
         );
     }
 

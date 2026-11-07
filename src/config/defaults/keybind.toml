@@ -8,7 +8,10 @@
 preset = "vim"
 
 [keys]
-# Sequence = action.
+# Sequence = action. A sequence of more than one key is written with spaces
+# and quoted: "T e" = "timestamp-unclearends". An empty action unbinds a
+# normal-mode preset sequence. Numeric counts work before a motion: `3h` jumps
+# back three configured steps.
 space = "play-pause"
 s = "stop"
 h = "jump-back"
@@ -17,12 +20,17 @@ H = "long-jump-back"
 L = "long-jump-forward"
 t = "timestamp-standard"
 u = "timestamp-unclear"
-i = "instant-loop"
 r = "reset-speed"
 "+" = "speed-up"
 "-" = "speed-down"
 "0" = "seek-start"
 "$" = "seek-end"
+
+# The vim preset also provides these prefixes, discoverable in the which-key
+# bar:
+#   T e / T 1 / T 2 / T 3 / T b / T c / T t / T o   timestamp kinds
+#   z s / z e / z i / z c                            loop start, end, instant, clear
+#   i / v / : / /                                    insert, visual, command, search
 
 [pedal]
 # evdev key name = action. The defaults mirror the reference's PEDAL_1,

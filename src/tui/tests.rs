@@ -10,6 +10,7 @@ use ratatui::Terminal;
 
 use crate::config::LayoutConfig;
 use crate::engine::PlaybackState;
+use crate::keymap::{Key, KeyAction, KeyKind, KeyResult, Mode};
 
 use super::app::App;
 use super::ui::{self, Theme};
@@ -173,6 +174,100 @@ fn status_area_shows_last_action_and_last_extension_request() {
     assert!(
         screen.contains("Message      silence jumping: on"),
         "{screen}"
+    );
+}
+
+#[test]
+fn mode_changes_are_visible_in_the_status_area() {
+    let mut app = playing_app();
+    let outcome = app.press_key(Key::char('i'));
+
+    assert_eq!(
+        outcome,
+        KeyResult::Resolved {
+            action: KeyAction::Mode(Mode::Insert),
+            count: 1,
+        }
+    );
+    assert_eq!(app.view.mode, Mode::Insert);
+
+    let screen = render(&app, 100, 24);
+    assert!(screen.contains("Mode         INSERT"), "{screen}");
+    assert!(screen.contains("INSERT   esc normal"), "{screen}");
+    assert!(screen.contains("mode: INSERT"), "{screen}");
+}
+
+#[test]
+fn the_which_key_bar_lists_prefix_continuations() {
+    let mut app = playing_app();
+    assert_eq!(app.press_key(Key::char('T')), KeyResult::Pending);
+
+    let hint = app.which_key_hint().expect("pending hint");
+    assert!(hint.contains("T"), "{hint}");
+    assert!(hint.contains("unclearends"), "{hint}");
+    assert!(hint.contains("timestamp user1"), "{hint}");
+    assert!(hint.contains("esc cancel"), "{hint}");
+
+    let screen = render(&app, 240, 24);
+    assert!(screen.contains("unclearends"), "{screen}");
+    assert!(screen.contains("esc cancel"), "{screen}");
+
+    let outcome = app.press_key(Key::char('e'));
+    assert_eq!(
+        outcome,
+        KeyResult::Resolved {
+            action: KeyAction::Timestamp(crate::style::StampKind::Unclearends),
+            count: 1,
+        }
+    );
+    assert!(app.which_key_hint().is_none());
+}
+
+#[test]
+fn the_which_key_bar_can_be_disabled_by_configuration() {
+    let mut app = playing_app();
+    app.layout.show_which_key = false;
+    app.press_key(Key::char('T'));
+
+    assert_eq!(app.which_key_hint().as_deref(), Some("T   ..."));
+    let screen = render(&app, 100, 24);
+    assert!(screen.contains("T   ..."), "{screen}");
+    assert!(!screen.contains("unclearends"), "{screen}");
+}
+
+#[test]
+fn a_numeric_count_is_shown_before_the_motion() {
+    let mut app = playing_app();
+    assert_eq!(app.press_key(Key::char('3')), KeyResult::Pending);
+    assert_eq!(app.which_key_hint().as_deref(), Some("3   type a motion"));
+
+    let outcome = app.press_key(Key::char('h'));
+    assert!(matches!(
+        outcome,
+        KeyResult::Resolved {
+            action: KeyAction::Playback(_),
+            count: 3
+        }
+    ));
+    assert!(app.which_key_hint().is_none());
+}
+
+#[test]
+fn escape_cancels_a_prefix_before_it_quits() {
+    let mut app = playing_app();
+    app.press_key(Key::char('z'));
+    assert_eq!(
+        app.press_key(Key::plain(KeyKind::Esc)),
+        KeyResult::Cancelled
+    );
+    assert!(!app.quit);
+
+    assert_eq!(
+        app.press_key(Key::plain(KeyKind::Esc)),
+        KeyResult::Resolved {
+            action: KeyAction::Quit,
+            count: 1,
+        }
     );
 }
 

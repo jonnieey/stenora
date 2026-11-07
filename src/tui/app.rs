@@ -6,6 +6,7 @@
 
 use crate::config::LayoutConfig;
 use crate::engine::{Event, PlaybackState, Status};
+use crate::keymap::{Key, KeyResult, KeySession, Keymap, Mode};
 use crate::time::Millis;
 
 use super::ui::Theme;
@@ -18,6 +19,8 @@ const MESSAGE_LIMIT: usize = 200;
 pub struct TransportView {
     pub file: Option<String>,
     pub state: PlaybackState,
+    /// The active input mode.
+    pub mode: Mode,
     pub position_ms: f64,
     pub duration_ms: Option<f64>,
     pub rate: f64,
@@ -43,6 +46,7 @@ impl TransportView {
         Self {
             file: None,
             state: PlaybackState::Idle,
+            mode: Mode::Normal,
             position_ms: 0.0,
             duration_ms: None,
             rate: 1.0,
@@ -123,21 +127,85 @@ pub struct App {
     pub view: TransportView,
     pub theme: Theme,
     pub layout: LayoutConfig,
+    pub keymap: Keymap,
+    pub keys: KeySession,
     pub quit: bool,
     pub dirty: bool,
 }
 
 impl App {
+    /// Build the screen with the default vim keymap.
     pub fn new(theme: Theme, layout: LayoutConfig, extension_connected: bool) -> Self {
+        Self::with_keymap(theme, layout, extension_connected, Keymap::default())
+    }
+
+    pub fn with_keymap(
+        theme: Theme,
+        layout: LayoutConfig,
+        extension_connected: bool,
+        keymap: Keymap,
+    ) -> Self {
         let mut view = TransportView::new();
         view.extension_connected = extension_connected;
         Self {
             view,
             theme,
             layout,
+            keymap,
+            keys: KeySession::new(),
             quit: false,
             dirty: true,
         }
+    }
+
+    /// Feed one pressed key through the keymap and keep the visible mode in
+    /// sync with the session.
+    pub fn press_key(&mut self, key: Key) -> KeyResult {
+        let outcome = self.keys.press(key, &self.keymap);
+        self.dirty = true;
+
+        if self.view.mode != self.keys.mode() {
+            self.view.mode = self.keys.mode();
+            self.push_message(format!("mode: {}", self.view.mode.label()));
+        }
+        outcome
+    }
+
+    /// The which-key line for a pending prefix or count, if any.
+    pub fn which_key_hint(&self) -> Option<String> {
+        if self.keys.pending().is_empty() && self.keys.count().is_none() {
+            return None;
+        }
+
+        let mut text = String::new();
+        if let Some(count) = self.keys.count() {
+            text.push_str(&format!("{count} "));
+        }
+        text.push_str(&self.keys.pending().to_string());
+
+        let continuations = self.keys.continuations(&self.keymap);
+        if continuations.is_empty() {
+            if self.keys.count().is_some() {
+                text.push_str("  type a motion");
+            }
+            return Some(text);
+        }
+
+        if self.layout.show_which_key {
+            text.push_str("   ");
+            let labels: Vec<String> = continuations
+                .iter()
+                .map(|continuation| match &continuation.action {
+                    Some(action) => format!("{} {}", continuation.key, action.label()),
+                    None => continuation.key.to_string(),
+                })
+                .collect();
+            text.push_str(&labels.join("   "));
+            text.push_str("   esc cancel");
+        } else {
+            text.push_str("   ...");
+        }
+        Some(text)
     }
 
     /// Replace every observable field from an explicit status request.

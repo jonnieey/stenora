@@ -18,6 +18,7 @@ use crate::domain::{
 };
 use crate::duration::{parse_offset, parse_position};
 use crate::engine::{Engine, EngineSettings};
+use crate::keymap::{Keymap, KeymapIssue};
 use crate::pedal::PedalBindings;
 use crate::player::{MpvPlayer, PlayerError};
 use crate::proto::{
@@ -262,6 +263,9 @@ fn run_config_show(paths: &ConfigPaths) -> Result<(), CliError> {
         eprintln!("warning: {issue}");
     }
     let config = loaded.require_valid()?;
+    for issue in keymap_for(&config).1 {
+        eprintln!("warning: {issue}");
+    }
 
     for file in ConfigFile::ALL {
         println!("{} {}", file.name(), paths.file(file).display());
@@ -282,6 +286,15 @@ fn run_config_check(paths: &ConfigPaths) -> Result<(), CliError> {
 
     if loaded.report.has_errors() {
         eprintln!("configuration is invalid; fix the errors above");
+        return Err(CliError::InvalidConfiguration);
+    }
+
+    let (_, keymap_issues) = keymap_for(&loaded.config);
+    for issue in &keymap_issues {
+        eprintln!("error: {}: {issue}", ConfigFile::Keybinds);
+    }
+    if !keymap_issues.is_empty() {
+        eprintln!("configuration is invalid; fix the key bindings above");
         return Err(CliError::InvalidConfiguration);
     }
 
@@ -589,13 +602,14 @@ pub fn run_tui(args: TuiArgs) -> Result<(), CliError> {
     let SessionRuntime {
         mut engine,
         mut protocol,
-        defaults,
+        ..
     } = runtime;
+    let (keymap, keymap_issues) = keymap_for(&config);
     let options = TuiOptions {
         theme: (&config.tui.colours).into(),
         layout: config.tui.layout,
-        jump: defaults.jump,
-        long_jump: Secs::new(config.behaviour.playback.long_jump_seconds),
+        keymap,
+        notices: keymap_issues.iter().map(ToString::to_string).collect(),
     };
     tui::run(&mut engine, protocol.as_mut(), file, options).map_err(CliError::Tui)
 }
@@ -629,14 +643,29 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
     }
 }
 
+/// The action amounts shared by the command line, pedal and keymap.
+fn action_defaults(config: &Config) -> ActionDefaults {
+    ActionDefaults::new(
+        config.behaviour.playback.jump_seconds,
+        config.behaviour.playback.volume_step,
+    )
+    .with_long_jump(config.behaviour.playback.long_jump_seconds)
+    .with_instant_loop(config.behaviour.playback.instant_loop_seconds)
+}
+
+fn keymap_for(config: &Config) -> (Keymap, Vec<KeymapIssue>) {
+    Keymap::from_config(
+        config.keybinds.preset,
+        &config.keybinds.keys,
+        &action_defaults(config),
+    )
+}
+
 fn build_runtime(config: &Config, mpv: Option<PathBuf>) -> Result<SessionRuntime, CliError> {
     let binary = mpv.unwrap_or_else(|| PathBuf::from("mpv"));
     let runtime_dir = ConfigPaths::runtime_dir()?;
     let player = MpvPlayer::launch(&binary, &runtime_dir)?;
-    let defaults = ActionDefaults::new(
-        config.behaviour.playback.jump_seconds,
-        config.behaviour.playback.volume_step,
-    );
+    let defaults = action_defaults(config);
     let store = SqliteJobStore::open(&config.behaviour.database.path)?;
     let settings = EngineSettings {
         recent_max: usize::try_from(config.behaviour.playback.max_recent).unwrap_or(0),
@@ -726,10 +755,7 @@ fn start_protocol(config: &Config) -> Option<Protocol> {
         }
     };
 
-    let defaults = ActionDefaults::new(
-        config.behaviour.playback.jump_seconds,
-        config.behaviour.playback.volume_step,
-    );
+    let defaults = action_defaults(config);
     let (bindings, _issues) = PedalBindings::parse(&config.keybinds.pedal, &defaults);
     let speakers = SpeakerTable::load(&config.paths.config_dir.join("speakers.txt"));
 

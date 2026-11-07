@@ -15,6 +15,7 @@ pub mod config;
 pub mod domain;
 pub mod duration;
 pub mod engine;
+pub mod keymap;
 pub mod pedal;
 pub mod player;
 pub mod proto;

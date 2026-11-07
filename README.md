@@ -12,10 +12,11 @@ pedal, the job/recent database, the job queue and batch play-through, and the
 complete 8.6.0 LibreOffice protocol are implemented, including document
 linking, loading by linked name,
 speaker/phrase insertion, pedal enumeration, invoice/client reads and the
-shortcut state, and the keyboard-first transport screen (`stenora tui`). The
-interactive panels and the full keymap arrive with later tickets. The Python
-implementation's behaviour is pinned by committed artefacts so those later
-tickets can be verified against them rather than against memory.
+shortcut state, and the keyboard-first transport screen (`stenora tui`) with
+its configurable, modal vim and classic keymaps. The interactive panels and
+command palette arrive with later tickets. The Python implementation's
+behaviour is pinned by committed artefacts so those later tickets can be
+verified against them rather than against memory.
 
 ## Layout
 
@@ -165,12 +166,33 @@ stenora tui            # start with no file loaded
 The screen refreshes from engine observations only, so a paused file leaves the
 display still while the pedal, Writer and keyboard remain responsive. Terminal
 resizing reflows the layout, and quitting (`q`, `Esc` or `Ctrl+C`) restores the
-alternate screen, cursor and raw mode even if the session fails.
+alternate screen, cursor and raw mode even if the session fails. The active
+mode is shown in the status area.
 
-Interim transport keys are `space` (play/pause), `s` (stop), `h`/`l` (jump one
-configured step), `H`/`L` (long jump) and `q` (quit). The configurable vim and
-classic presets, prefixes, counts, which-key bar, panels and command palette
-arrive with the keymap and panel tickets.
+The default `vim` preset in `keybind.toml` covers the whole transcription loop:
+
+| Keys | Action |
+| --- | --- |
+| `space` / `p` / `P` / `s` | play-pause / play / pause / stop |
+| `h` / `l`, `H` / `L` | ordinary and long jumps |
+| `0` / `$` | seek to start / end |
+| `t` / `u` | standard / unclear timestamp |
+| `T e`, `T 1`–`T 3`, `T b`, `T c`, `T t`, `T o` | other timestamp kinds |
+| `z s`, `z e`, `z i`, `z c` | loop start, loop end, instant loop, clear |
+| `+` / `-`, `r` | faster / slower, normal speed |
+| `>` / `<`, `m` | volume up / down, mute |
+| `[` / `]` | previous / next silence |
+| `i`, `v`, `:`, `/` | insert, visual, command and search modes |
+
+`Esc` or `Ctrl+C` quits from normal mode. A prefix such as `T` or `z` opens the
+which-key bar, which lists the valid continuations; `Esc` cancels it. A numeric
+count repeats a motion: `3h` jumps back three steps, `10]` advances ten
+silences. `preset = "classic"` switches to the historical function keys
+(`F1`–`F10`) and the reference's `Ctrl`/`Alt` menu accelerators. Individual
+normal-mode sequences override the preset in `[keys]`; an empty action unbinds
+one, and invalid or conflicting sequences are reported by
+`stenora config check` and when the screen starts. Panels and the command
+palette arrive with a later ticket.
 
 ## Silences
 
