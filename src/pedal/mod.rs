@@ -2,7 +2,7 @@
 //!
 //! The pedal is an evdev key device. A reader thread turns kernel events into
 //! [`PedalEvent`]s; [`PedalBindings`] resolves each event against the same
-//! [`Action`](crate::action::Action) vocabulary the keyboard and command line
+//! [`Action`] vocabulary the keyboard and command line
 //! use. The engine drains a [`PedalSource`] on every poll, so no playback path
 //! exists outside the single dispatcher.
 //!

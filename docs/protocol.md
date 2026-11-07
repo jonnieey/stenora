@@ -737,3 +737,72 @@ alongside the bytes it changes, with the decision's rationale.
   consistent: the corpus's mock cursor returns exactly the seed rows, and
   the seed's three base styles reproduce the golden table's `default`
   style rows.
+
+## 13. Stenora implementation decisions (ticket 08)
+
+Sections 1–12 record what the 8.6.0 reference does. This section records where
+the Stenora server deliberately differs, so a diff is a decision rather than an
+accident. Everything not listed here is byte-identical for the commands in
+ticket 08's scope (timestamps, length, frame number, transport, unknown
+requests).
+
+- **Crashes close instead of hanging.** The reference leaves the connection
+  open on an empty request, `timestamp<N>` with a non-integer argument,
+  `seek<N>` with a non-integer argument, and undecodable UTF-8 (§6.4). Stenora
+  sends no bytes and closes the connection. Macros only time out either way;
+  closing releases the descriptor. The corpus expectation (`response: null`) is
+  unchanged.
+- **`get_timecode` with a zero offset.** The reference replies and pops a modal
+  "define the difference" dialog (Quirk 9.13). Stenora sends the identical
+  reply and shows no dialog; the modal has no wire representation.
+- **Notifications are not raised.** `get_timeB`'s `BookMark…` notification and
+  the missing-style `TimeStamp is missing` notification are GUI side effects
+  with no wire bytes. The reply bytes are identical; the status/log surface
+  arrives with the TUI ticket.
+- **Negative seeks are no-ops.** `seek<N>` still computes
+  `int(N - timecode_diff/1000)` with truncation toward zero, matching the
+  reference arithmetic. When the result is `<= 0` the reference calls
+  `OnSeek`, which returns immediately (Quirk 9.8); Stenora dispatches no seek
+  action. No bytes differ.
+- **Stopped-length substitution applies before dispatch.** The reference
+  computes `ptime`, substitutes `stopped_length` when the position is negative,
+  and only then branches on the command (`fs3.py:7358-7361`). Stenora therefore
+  uses the retained length for the `pause` reply as well as the timestamp
+  commands. After end-of-file or stop the last known duration is retained so
+  this fallback and the resume position keep working.
+- **Per-file style and timecode settings.** `timestamp<N>` updates the session
+  override and stores it as the job's `Style_id`; opening a file adopts a
+  non-zero `Style_id`, while `0` leaves the current selection in place, matching
+  `database_NewRec` and `OnStyleid` (`fs3.py:3688-3702`, `:5594-5599`).
+  `get_timecode` and `seek<N>` read the job's `Timecode_diff` unchanged.
+- **Frame number without media.** `get_frameno` replies `0` when no file is
+  loaded; the reference queries GStreamer's position, which is effectively
+  zero there, so the rounded frame is zero. `get_length` renders with the
+  configured `timedisplay` (`H`/`M`), exactly as `calc_Timestamp` does.
+- **Transport guards.** `back`, `forward`, `faster`, `slower`, `normal`, `loop`
+  and `speed` act only while playback is playing or paused, as the reference's
+  `OnBack`/`OnForward`/`OnFast`/`OnSlow`/`OnNorm`/`InstantLoop`/`InstantSpeed`
+  guards do. `volup`/`voldown` are not guarded, matching `MacroVolume`.
+  `faster` adds 0.10 while the rate is below 2.0 and `slower` subtracts 0.10
+  while it is above 0.6, matching the reference rather than the command line's
+  larger step.
+- **Listener scope.** The configured `protocol.server` is accepted only when it
+  resolves to a loopback address; otherwise the session warns and runs without
+  the protocol. A bind failure (for example a second session) behaves the same
+  way. One request is read per connection with a single 512-byte read and the
+  connection is closed after the reply.
+- **Ticket 08 scope.** Commands owned by ticket 09 (`link`, `load`, `filename`,
+  `speaker`, `get_pedals`, `get_shortcuts`, `get_Shortcut`, `invoice`,
+  `client`, `invoicenumber`) and the monitoring toggles are recognised and
+  close silently until their ticket lands. They do not return
+  `Invalid request`, because some macros would insert that reply into Writer.
+  Fire-and-forget commands (`mark`, `pedal1`–`pedal4`, `trackon`, `trackoff`,
+  `monitor`, `shortcuts`, `zoom`) already match the reference's no-reply wire
+  behaviour; their actions land with tickets 09 and 16.
+- **Corpus coverage.** The ticket-08 replay test in `src/proto/tests.rs`
+  executes every corpus case whose response belongs to this ticket (including
+  all no-reply cases), compares reply bytes exactly, and checks the recorded
+  `method_calls` against the actions dispatched (pause, back/forward, speed
+  steps, volume, instant loop/speed, seek targets and style selection). Cases
+  whose reference reply belongs to ticket 09 are excluded there and become part
+  of that ticket's harness rather than being asserted by a silent stub.

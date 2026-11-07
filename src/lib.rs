@@ -15,6 +15,7 @@ pub mod duration;
 pub mod engine;
 pub mod pedal;
 pub mod player;
+pub mod proto;
 pub mod session;
 pub mod store;
 pub mod style;

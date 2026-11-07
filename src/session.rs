@@ -2,7 +2,7 @@
 //!
 //! `play` renders human lines and prints a prompt; `serve` emits one JSON
 //! object per line and never prints a prompt, so its output can be piped
-//! directly into a script. Both feed the same parsed [`Action`]s to the same
+//! directly into a script. Both feed the same parsed [`crate::action::Action`]s to the same
 //! engine.
 
 use std::fmt;
@@ -16,6 +16,7 @@ use crate::clock::Clock;
 use crate::domain::JobStore;
 use crate::engine::{Command, Engine, EngineError, Event, PlaybackState, Status};
 use crate::player::Player;
+use crate::proto::Protocol;
 use crate::time::Millis;
 
 /// How the session renders itself.
@@ -32,13 +33,17 @@ pub enum Mode {
 ///
 /// The accumulated job record is written on every exit path, including a
 /// closed output pipe and an end-of-file in `serve` mode.
+///
+/// Protocol requests are answered between input polls; the listener itself is
+/// optional so a session starts normally when port 5005 is already in use.
 pub fn run<P: Player, S: JobStore, C: Clock>(
     engine: &mut Engine<P, S, C>,
     mode: Mode,
     path: PathBuf,
     defaults: ActionDefaults,
+    protocol: Option<&mut Protocol>,
 ) -> Result<(), SessionError> {
-    let outcome = run_inner(engine, mode, path, defaults);
+    let outcome = run_inner(engine, mode, path, defaults, protocol);
     let closed = engine
         .handle(Command::Close)
         .map(|_| ())
@@ -56,6 +61,7 @@ fn run_inner<P: Player, S: JobStore, C: Clock>(
     mode: Mode,
     path: PathBuf,
     defaults: ActionDefaults,
+    mut protocol: Option<&mut Protocol>,
 ) -> Result<(), SessionError> {
     let interactive = mode == Mode::Interactive;
     let stdout_is_terminal = io::stdout().is_terminal();
@@ -63,6 +69,9 @@ fn run_inner<P: Player, S: JobStore, C: Clock>(
     let receiver = spawn_input();
 
     let opened = engine.handle(Command::Open(path))?;
+    if let Some(protocol) = protocol.as_deref_mut() {
+        protocol.on_file_opened(engine);
+    }
     let mut summary = render_events(mode, opened)?;
     if mode == Mode::Serve {
         if let Some(error) = summary.error {
@@ -78,6 +87,20 @@ fn run_inner<P: Player, S: JobStore, C: Clock>(
     }
 
     loop {
+        if let Some(protocol) = protocol.as_deref_mut() {
+            let requested = protocol.poll(engine);
+            let polled = render_events(mode, requested)?;
+            summary.ended |= polled.ended;
+            if mode == Mode::Serve {
+                if let Some(error) = polled.error {
+                    return Err(SessionError::Playback(error));
+                }
+                if summary.ended {
+                    return Ok(());
+                }
+            }
+        }
+
         let events = engine.handle(Command::Poll)?;
         let polled = render_events(mode, events)?;
         summary.ended |= polled.ended;

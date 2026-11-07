@@ -17,10 +17,11 @@ use crate::domain::{format_hms, format_hms_precise, Job, JobStore, ResumeDisplay
 use crate::duration::{parse_offset, parse_position};
 use crate::engine::{Engine, EngineSettings};
 use crate::player::{MpvPlayer, PlayerError};
+use crate::proto::{Protocol, ProtocolServer, ProtocolSettings};
 use crate::session::{self, Mode, SessionError};
 use crate::store::{SqliteJobStore, SqliteStyleStore};
 use crate::style::{resolve_style, EmptyStyleStore, StampKind, StyleResolution, StyleStore};
-use crate::time::Millis;
+use crate::time::{Millis, Secs};
 use crate::timestamp::format_timestamp;
 
 /// Stenora — cross-platform transcription driver.
@@ -443,6 +444,8 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
         settings,
     );
 
+    let mut protocol = start_protocol(&config);
+
     let pedal = crate::pedal::start(&config.behaviour.pedal, &config.keybinds.pedal, &defaults);
     for notice in &pedal.notices {
         eprintln!("warning: {notice}");
@@ -451,10 +454,60 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
         engine.attach_pedal(source, pedal.controller);
     }
 
-    match session::run(&mut engine, mode, file, defaults) {
+    match session::run(&mut engine, mode, file, defaults, protocol.as_mut()) {
         Ok(()) | Err(SessionError::OutputClosed) => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Start the LibreOffice listener, or warn and continue without it.
+///
+/// The reference keeps the port open for the whole session. A second process
+/// (or any other holder of the port) must not stop a transcription session, so
+/// a bind failure is a warning and the protocol is simply disabled.
+fn start_protocol(config: &Config) -> Option<Protocol> {
+    let configured = &config.behaviour.protocol;
+    let Ok(port) = u16::try_from(configured.port) else {
+        eprintln!(
+            "warning: the LibreOffice protocol is disabled: port {} is outside 1..=65535",
+            configured.port
+        );
+        return None;
+    };
+    let server = match ProtocolServer::bind(&configured.server, port) {
+        Ok(server) => server,
+        Err(error) => {
+            eprintln!(
+                "warning: the LibreOffice protocol is disabled: cannot listen on {}:{}: {error}",
+                configured.server, configured.port
+            );
+            return None;
+        }
+    };
+
+    let styles: Box<dyn StyleStore> = match SqliteStyleStore::open_read_only(
+        &config.behaviour.database.path,
+    ) {
+        Ok(store) => Box::new(store),
+        Err(error) => {
+            eprintln!(
+                "warning: cannot read timestamp styles from {}: {error}; generated defaults will be used",
+                config.behaviour.database.path.display()
+            );
+            Box::new(EmptyStyleStore)
+        }
+    };
+
+    let settings = ProtocolSettings {
+        jump: Secs::new(config.behaviour.playback.jump_seconds),
+        volume_step: config.behaviour.playback.volume_step,
+        instant_loop_seconds: Secs::new(config.behaviour.playback.instant_loop_seconds),
+        instant_loop_speed: config.behaviour.playback.instant_loop_speed,
+        instant_speed: config.behaviour.playback.instant_speed,
+        time_display: config.behaviour.timestamps.time_display,
+    };
+
+    Some(Protocol::new(server, styles, settings))
 }
 
 fn existing_media_file(path: &Path) -> Result<PathBuf, CliError> {

@@ -7,8 +7,9 @@ timestamp conventions the existing documents rely on.
 
 This repository is in its **early implementation** phase: the timestamp
 formatter, configuration, style resolution, `ts --at`, local playback with
-mpv (`play` and `serve`), the Linux foot pedal and the job/recent database are
-implemented; the TUI and protocol arrive with later tickets. The Python
+mpv (`play` and `serve`), the Linux foot pedal, the job/recent database and the
+playback/timestamp half of the LibreOffice protocol are implemented; the TUI and
+the remaining protocol commands arrive with later tickets. The Python
 implementation's behaviour is pinned by committed artefacts so those later
 tickets can be verified against them rather than against memory.
 
@@ -126,6 +127,33 @@ does not stop the stream.
 
 mpv is a runtime dependency. If the binary is missing, `play`/`serve` print one
 clear error and exit non-zero. `--mpv PATH` overrides the binary.
+
+## LibreOffice protocol
+
+While a session runs, Stenora listens on the configured
+`[protocol] server`/`port` (default loopback `localhost:5005`) for the shipped
+`footswitch3.oxt` macros. It accepts one request per connection, reads at most
+512 bytes, and closes after the reply, matching the reference.
+
+Implemented in this phase (ticket 08):
+
+- `get_time`, `get_timeB`, `get_timecode`, `get_unclear`, `get_unclearends`,
+  `get_user1`–`get_user3` with byte-identical stamp blocks;
+- `timestamp<N>` style selection, `get_length`, `get_frameno`;
+- `pause`, `seek<N>`, `back`, `forward`, `faster`, `slower`, `normal`, `volup`,
+  `voldown`, `loop` and `speed`, dispatched through the same `Action`
+  vocabulary as the command line;
+- `Invalid request` for unknown commands.
+
+Linking, speakers, pedal enumeration, invoice/client reads and the remaining
+commands land with ticket 09. They close silently for now rather than
+returning `Invalid request`, so an unsupported macro does not insert that text
+into a document. The byte-level contract and the deliberate deviations are in
+`docs/protocol.md`; the replay corpus is
+`fixtures/protocol/transcripts.json`.
+
+Starting a second session while the port is held prints a warning and
+continues without the protocol, so a stray process never blocks transcription.
 
 ## Foot pedal
 

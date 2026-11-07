@@ -8,9 +8,11 @@
 
 #![cfg(feature = "real-media")]
 
-use std::io::Write;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command as ProcessCommand, Stdio};
+use std::process::{Child, Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -448,4 +450,130 @@ fn percentile(samples: &mut [Duration], percent: usize) -> Duration {
 
 fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
+}
+
+// ---------------------------------------------------------------------------
+// The LibreOffice protocol against a real session
+// ---------------------------------------------------------------------------
+
+fn free_port() -> u16 {
+    TcpListener::bind(("127.0.0.1", 0))
+        .expect("ephemeral port")
+        .local_addr()
+        .expect("address")
+        .port()
+}
+
+fn home_with_protocol(port: u16) -> TempDir {
+    let home = TempDir::new().expect("temp home");
+    let config_dir = home.path().join("config").join("stenora");
+    fs::create_dir_all(&config_dir).expect("config dir");
+    fs::write(
+        config_dir.join("config.toml"),
+        format!("[protocol]\nserver = \"127.0.0.1\"\nport = {port}\n"),
+    )
+    .expect("config");
+    home
+}
+
+fn spawn_session(home: &TempDir) -> Child {
+    ProcessCommand::new(bin())
+        .arg("play")
+        .arg(media("tone-6s.flac"))
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("HOME", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn stenora")
+}
+
+fn wait_for_listener(port: u16) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "protocol listener did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn request(port: u16, bytes: &[u8]) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream.write_all(bytes).expect("write request");
+    stream
+        .shutdown(std::net::Shutdown::Write)
+        .expect("shutdown write");
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).expect("read reply");
+    String::from_utf8(reply).expect("utf-8 reply")
+}
+
+#[test]
+fn a_real_session_serves_timestamps_length_frames_and_transport_requests() {
+    let port = free_port();
+    let home = home_with_protocol(port);
+    let mut child = spawn_session(&home);
+    wait_for_listener(port);
+
+    // Let playback leave position zero; timestamps are wire-silent there.
+    std::thread::sleep(Duration::from_millis(700));
+
+    let timestamp = request(port, b"get_time\n");
+    assert!(timestamp.starts_with('('), "timestamp reply: {timestamp:?}");
+    assert!(
+        timestamp.ends_with("TextBgColour\n\n"),
+        "complete stamp block: {timestamp:?}"
+    );
+
+    let length = request(port, b"get_length\n");
+    assert_eq!(length, "00:06\n");
+
+    let frame = request(port, b"get_frameno\n");
+    assert!(
+        frame.trim_end().parse::<u64>().is_ok(),
+        "frame reply: {frame:?}"
+    );
+
+    assert_eq!(request(port, b"frobnicate\n"), "Invalid request\n");
+
+    let paused = request(port, b"pause\n");
+    assert!(paused.starts_with("pausing at "), "{paused:?}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn a_second_session_warns_and_continues_without_the_protocol() {
+    let port = free_port();
+    let first_home = home_with_protocol(port);
+    let mut first = spawn_session(&first_home);
+    wait_for_listener(port);
+
+    let second_home = home_with_protocol(port);
+    let mut second = spawn_session(&second_home);
+    // Give the second process time to launch mpv and attempt the bind.
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(
+        second.try_wait().expect("second status").is_none(),
+        "the second session must keep running without the protocol"
+    );
+    let _ = second.kill();
+    let output = second.wait_with_output().expect("second stderr");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("LibreOffice protocol is disabled"),
+        "the second session must warn and continue: {stderr}"
+    );
+    assert!(
+        stderr.contains(&port.to_string()),
+        "the warning should name the port: {stderr}"
+    );
+
+    let _ = first.kill();
+    let _ = first.wait();
 }

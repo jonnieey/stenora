@@ -59,6 +59,17 @@ pub struct Status {
     pub loop_end_ms: Option<f64>,
 }
 
+/// File-specific settings the protocol surface reads from the job record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobSettings {
+    /// The selected client, used for style resolution.
+    pub client_id: i64,
+    /// The per-file OSD timecode offset, in milliseconds.
+    pub timecode_diff_ms: i64,
+    /// The per-file timestamp-style override; `0` means none.
+    pub style_id: i64,
+}
+
 /// A change a session driver should show or a script should consume.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -107,6 +118,9 @@ pub enum Command {
     Poll,
     /// Emit the current status.
     Status,
+    /// Select a timestamp-style override (the reference's `style_id_override`).
+    /// `0` disables the override.
+    SetStyleOverride(i64),
     /// Finish the session, writing accumulated job statistics and the resume
     /// position. Safe to call more than once.
     Close,
@@ -237,8 +251,30 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Command::Status => Ok(vec![Event::Status {
                 status: self.status(),
             }]),
+            Command::SetStyleOverride(style_id) => self.set_style_override(style_id),
             Command::Close => self.close(),
         }
+    }
+
+    /// The file-specific settings the LibreOffice protocol needs from the
+    /// current job.
+    ///
+    /// This is deliberately narrower than the whole row: the protocol should
+    /// not be able to read or infer unrelated statistics through this accessor.
+    pub fn current_job_settings(&self) -> Option<JobSettings> {
+        self.job.as_ref().map(|session| JobSettings {
+            client_id: session.record.client_id,
+            timecode_diff_ms: session.record.timecode_diff,
+            style_id: session.record.style_id,
+        })
+    }
+
+    fn set_style_override(&mut self, style_id: i64) -> Result<Vec<Event>, EngineError> {
+        if let Some(session) = self.job.as_mut() {
+            session.record.style_id = style_id;
+            self.persist_job()?;
+        }
+        Ok(Vec::new())
     }
 
     /// The current observable state.
@@ -744,7 +780,13 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                     }
                 }
                 crate::player::PlayerEvent::Duration(None) => {
-                    self.duration = None;
+                    // mpv reports the duration as unavailable when it unloads
+                    // the file at end of playback. The session keeps the last
+                    // known length so the stopped-length fallback and the
+                    // resume position still work.
+                    if matches!(self.state, PlaybackState::Playing | PlaybackState::Paused) {
+                        self.duration = None;
+                    }
                 }
                 crate::player::PlayerEvent::Position(position) => {
                     // Late position events after stop/end must not overwrite
@@ -1322,6 +1364,24 @@ mod tests {
     }
 
     #[test]
+    fn a_late_duration_none_after_end_keeps_the_retained_length() {
+        let mut engine = opened();
+        engine.player_mut_for_test().push(PlayerEvent::EndFile {
+            reason: EndReason::Eof,
+            message: None,
+        });
+        engine.handle(Command::Poll).expect("end");
+        engine
+            .player_mut_for_test()
+            .push(PlayerEvent::Duration(None));
+
+        engine.handle(Command::Poll).expect("duration cleared");
+
+        assert_eq!(engine.status().duration_ms, Some(6_000.0));
+        assert_eq!(engine.status().state, PlaybackState::Ended);
+    }
+
+    #[test]
     fn a_late_position_after_end_does_not_overwrite_the_end_position() {
         let mut engine = opened();
         engine.player_mut_for_test().push(PlayerEvent::EndFile {
@@ -1337,6 +1397,19 @@ mod tests {
 
         assert!(events.is_empty(), "{events:?}");
         assert_eq!(engine.status().position_ms, 6_000.0);
+    }
+
+    #[test]
+    fn a_duration_none_while_playing_clears_the_length() {
+        let mut engine = opened();
+        engine
+            .player_mut_for_test()
+            .push(PlayerEvent::Duration(None));
+
+        let events = engine.handle(Command::Poll).expect("duration cleared");
+
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(engine.status().duration_ms, None);
     }
 
     #[test]
@@ -1422,6 +1495,23 @@ mod tests {
         engine.handle(Command::Poll).expect("duration");
 
         assert_eq!(store.job("/media/tone.flac").run_time, 6);
+    }
+
+    #[test]
+    fn a_timestamp_style_override_is_stored_on_the_job() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        engine
+            .handle(Command::SetStyleOverride(7))
+            .expect("set style");
+
+        assert_eq!(engine.current_job_settings().expect("job").style_id, 7);
+        assert_eq!(store.job("/media/tone.flac").style_id, 7);
     }
 
     #[test]
