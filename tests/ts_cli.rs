@@ -59,15 +59,26 @@ fn insert_style(path: &Path, style_type: &str, style_id: i64, prefix: &str, suff
 }
 
 fn run(args: &[&str]) -> Output {
-    Command::new(bin())
+    // Every invocation gets its own platform directories: `ts` now loads the
+    // typed configuration, and tests must not share first-run files.
+    let home = TempDir::new().expect("test home");
+    let mut command = Command::new(bin());
+    command
         .args(args)
-        .output()
-        .expect("run stenora")
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("HOME", home.path());
+    command.output().expect("run stenora")
 }
 
 fn run_with_env(args: &[&str], env: &[(&str, &Path)]) -> Output {
+    let home = TempDir::new().expect("test home");
     let mut command = Command::new(bin());
-    command.args(args);
+    command
+        .args(args)
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("HOME", home.path());
     for (key, value) in env {
         command.env(key, value);
     }

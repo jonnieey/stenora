@@ -1,0 +1,87 @@
+# Stenora behaviour, paths and session defaults.
+#
+# The values below are the Footswitch3 8.6.0 in-code fallbacks (the values the
+# reference uses when a key is missing), not the stale packaged fs3.cfg.
+# Unknown keys are kept when this file is rewritten.
+
+[database]
+# Empty means the platform data directory's stenora.db.
+path = ""
+
+[general]
+# Reference NOTIFY: notification display time in milliseconds.
+notification_millis = 5000
+# Reference ENGINE: search engine used by the help browser.
+search_engine = "https://duckduckgo.com"
+
+[playback]
+# Reference JUMP_LENGTH, JUMP_LENGTH_L and PAUSE_JUMP, in seconds.
+jump_seconds = 4.0
+long_jump_seconds = 10.0
+pause_jump_seconds = 2.0
+# Reference VOLUME and VOLUME_ADJ.
+volume = 100
+volume_step = 20
+# Reference INSTANTLOOPLENGTH, INSTANTLOOPSPEED, INSTANTSPEED and
+# FASTFORWARDSPEED.
+instant_loop_seconds = 10.0
+instant_loop_speed = 1.0
+instant_speed = 0.75
+fast_forward_speed = 10.0
+# Reference PAUSEONLASTFRAME and STAYONTOP.
+pause_on_last_frame = false
+stay_on_top = true
+# Reference DEFAULT_OPEN_DIR, AUTOSAVEFORMAT and MAXRECENT.
+default_open_dir = ""
+autosave_format = ".odt"
+max_recent = 50
+
+[timestamps]
+# Reference AUTOTIMESTAMP, TIMESTAMPPRECISION, TIMEDISPLAY and
+# EXTENDEDBOOKMARK.
+auto_interval_seconds = 60
+precision = 1
+time_display = "H"
+extended_bookmark = false
+
+[silence]
+# Reference TestSilence dialog defaults: minimum silence length and the
+# decibel modifier applied to the measured mean volume.
+min_duration_seconds = 5
+db_modifier = -3
+# Reference ReduceSilence dialog default, in seconds.
+reduce_max_seconds = 0.5
+
+[protocol]
+# Reference TCP_PORT and TCP_SERVER. The listener stays loopback-only.
+port = 5005
+server = "localhost"
+
+[pedal]
+# Reference HID_FILE_ID, HID_FILE_LOCK, FOOTPEDAL_VPID_LOCK and
+# FOOTPEDAL_VPID_VERSION.
+device = "/dev/input/eventx"
+lock_device = false
+vpid_lock = ""
+vpid_version = ""
+# Reference PEDALCODE1 through PEDALCODE4.
+key_1 = "BTN_0"
+key_2 = "BTN_1"
+key_3 = "BTN_2"
+key_4 = "BTN_3"
+
+[logging]
+# Reference DEBUG_LEVEL: 0 off, 1 log, 2 log without notifications.
+debug_level = 0
+
+[monitoring]
+# Reference SHORTCUTS, BACKGROUND_MONITOR and BACKGROUND_WAIT.
+enabled = false
+background = false
+background_wait = false
+# Reference TRACK_KEY_1..3.
+track_keys = ["None", "None", "None"]
+
+[libreoffice]
+# Reference TEMPLATES: additional directories searched for Writer templates.
+templates = []

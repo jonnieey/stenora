@@ -10,6 +10,7 @@ fn main() -> ExitCode {
 
     let result = match cli.command {
         Command::Ts(args) => stenora::cli::run_ts(args),
+        Command::Config(args) => stenora::cli::run_config(args),
     };
 
     match result {

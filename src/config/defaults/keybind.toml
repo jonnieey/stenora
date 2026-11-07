@@ -1,0 +1,36 @@
+# Stenora key sequences, pedal bindings and macro hotkeys.
+#
+# `preset` selects the built-in keymap. A `[keys]` entry overrides one binding
+# from that preset; `[pedal]` maps an evdev key name to the same action
+# vocabulary the keyboard uses. Unknown keys are preserved on rewrite.
+
+# "vim" (default) or "classic".
+preset = "vim"
+
+[keys]
+# Sequence = action.
+space = "play-pause"
+s = "stop"
+h = "jump-back"
+l = "jump-forward"
+H = "long-jump-back"
+L = "long-jump-forward"
+t = "timestamp-standard"
+u = "timestamp-unclear"
+i = "instant-loop"
+r = "reset-speed"
+"+" = "speed-up"
+"-" = "speed-down"
+"0" = "seek-start"
+"$" = "seek-end"
+
+[pedal]
+# evdev key name = action. The defaults mirror the reference's PEDAL_1,
+# PEDAL_2 and PEDAL_3 assignments (jump back, play/pause, jump forward).
+BTN_0 = "jump-back"
+BTN_1 = "play-pause"
+BTN_2 = "jump-forward"
+
+[macros]
+# Reference TRACK_KEY_MACRO_1..3: hotkeys that fire while monitoring.
+hotkeys = ["None", "None", "None"]

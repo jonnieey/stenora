@@ -7,6 +7,7 @@
 //! tickets.
 
 pub mod cli;
+pub mod config;
 pub mod duration;
 pub mod store;
 pub mod style;

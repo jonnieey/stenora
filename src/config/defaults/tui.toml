@@ -1,0 +1,18 @@
+# Stenora theme, colours and layout.
+#
+# Unknown keys are preserved on rewrite.
+
+[colours]
+# Reference COLOUR, SUBCOLOUR, TEXTDARK and TEXTLIGHT.
+accent = "yellow"
+panel = "goldenrod"
+text_on_light = "black"
+text_on_dark = "white"
+
+[layout]
+show_status = true
+show_which_key = true
+show_log = true
+log_height = 8
+# Mouse support is additive and can be disabled so terminal selection works.
+mouse = true

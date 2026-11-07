@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 
+use crate::config::{Config, ConfigError, ConfigFile, ConfigPaths};
 use crate::duration::{parse_offset, parse_position};
-use crate::store::{default_database_path, SqliteStyleStore};
+use crate::store::SqliteStyleStore;
 use crate::style::{
     resolve_style, EmptyStyleStore, StampKind, StoreError, StyleResolution, StyleStore,
 };
@@ -29,6 +30,24 @@ pub struct Cli {
 pub enum Command {
     /// Format a timestamp at an arbitrary position.
     Ts(TsArgs),
+    /// Inspect, validate or initialise the three configuration files.
+    Config(ConfigArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ConfigArgs {
+    #[command(subcommand)]
+    pub command: ConfigCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Print effective settings and whether each came from a file or a default.
+    Show,
+    /// Report unknown keys, wrong types and out-of-range values.
+    Check,
+    /// Create missing files and add missing default keys without overwriting.
+    Init,
 }
 
 #[derive(Debug, Args)]
@@ -85,8 +104,79 @@ pub struct TsArgs {
 /// Argument parsing and the process exit that follows a usage error live in
 /// `main`, so this library entry point only returns typed errors.
 pub fn run_ts(args: TsArgs) -> Result<(), CliError> {
-    let store = open_store(args.database.as_deref())?;
+    let paths = ConfigPaths::platform()?;
+    let loaded = Config::load(&paths)?;
+    let config = loaded.require_valid()?;
+    let database = args
+        .database
+        .clone()
+        .unwrap_or_else(|| config.behaviour.database.path.clone());
+    let using_default_database =
+        args.database.is_none() && config.behaviour.database.path == paths.default_database;
+    let missing_is_error = !using_default_database;
+
+    let store = open_store(&database, missing_is_error)?;
     run_ts_with_store(&args, store.as_ref())
+}
+
+fn open_store(path: &Path, missing_is_error: bool) -> Result<Box<dyn StyleStore>, CliError> {
+    if path.exists() {
+        Ok(Box::new(SqliteStyleStore::open_read_only(path)?))
+    } else if missing_is_error {
+        Err(CliError::DatabaseMissing(path.to_path_buf()))
+    } else {
+        Ok(Box::new(EmptyStyleStore))
+    }
+}
+
+/// Run `config show`, `config check` or `config init`.
+pub fn run_config(args: ConfigArgs) -> Result<(), CliError> {
+    let paths = ConfigPaths::platform()?;
+    match args.command {
+        ConfigCommand::Show => run_config_show(&paths),
+        ConfigCommand::Check => run_config_check(&paths),
+        ConfigCommand::Init => run_config_init(&paths),
+    }
+}
+
+fn run_config_show(paths: &ConfigPaths) -> Result<(), CliError> {
+    let loaded = Config::load(paths)?;
+    for issue in loaded.report.warnings() {
+        eprintln!("warning: {issue}");
+    }
+    let config = loaded.require_valid()?;
+
+    for file in ConfigFile::ALL {
+        println!("{} {}", file.name(), paths.file(file).display());
+        for entry in config.entries().iter().filter(|entry| entry.file == file) {
+            println!("  {} = {} [{}]", entry.key, entry.value, entry.source);
+        }
+    }
+
+    Ok(())
+}
+
+fn run_config_check(paths: &ConfigPaths) -> Result<(), CliError> {
+    let loaded = Config::load(paths)?;
+    for issue in &loaded.report.issues {
+        let label = issue.severity.as_str();
+        eprintln!("{label}: {issue}");
+    }
+
+    if loaded.report.has_errors() {
+        eprintln!("configuration is invalid; fix the errors above");
+        return Err(CliError::InvalidConfiguration);
+    }
+
+    println!("configuration is valid");
+    Ok(())
+}
+
+fn run_config_init(paths: &ConfigPaths) -> Result<(), CliError> {
+    for outcome in Config::initialise(paths)? {
+        println!("{outcome}");
+    }
+    Ok(())
 }
 
 fn run_ts_with_store(args: &TsArgs, store: &dyn StyleStore) -> Result<(), CliError> {
@@ -133,21 +223,6 @@ fn run_ts_with_store(args: &TsArgs, store: &dyn StyleStore) -> Result<(), CliErr
     }
 
     Ok(())
-}
-
-fn open_store(path: Option<&Path>) -> Result<Box<dyn StyleStore>, CliError> {
-    match path {
-        Some(path) => {
-            if !path.exists() {
-                return Err(CliError::DatabaseMissing(path.to_path_buf()));
-            }
-            Ok(Box::new(SqliteStyleStore::open_read_only(path)?))
-        }
-        None => match default_database_path() {
-            Some(path) if path.exists() => Ok(Box::new(SqliteStyleStore::open_read_only(&path)?)),
-            _ => Ok(Box::new(EmptyStyleStore)),
-        },
-    }
 }
 
 #[derive(Serialize)]
@@ -214,16 +289,19 @@ impl<'a> JsonOutput<'a> {
 /// A failure after argument parsing.
 #[derive(Debug)]
 pub enum CliError {
+    Config(ConfigError),
     Store(StoreError),
     DatabaseMissing(PathBuf),
     PositionOverflow,
     NegativePosition { position_ms: f64 },
     Json(serde_json::Error),
+    InvalidConfiguration,
 }
 
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Config(error) => write!(f, "{error}"),
             Self::Store(error) => write!(f, "{error}"),
             Self::DatabaseMissing(path) => write!(
                 f,
@@ -236,11 +314,18 @@ impl fmt::Display for CliError {
                 "the timecode offset moves the position below zero ({position_ms} ms)"
             ),
             Self::Json(error) => write!(f, "cannot render JSON: {error}"),
+            Self::InvalidConfiguration => f.write_str("configuration is invalid"),
         }
     }
 }
 
 impl std::error::Error for CliError {}
+
+impl From<ConfigError> for CliError {
+    fn from(error: ConfigError) -> Self {
+        Self::Config(error)
+    }
+}
 
 impl From<StoreError> for CliError {
     fn from(error: StoreError) -> Self {

@@ -4,7 +4,7 @@
 //! from `TimeStampStyles` and one style id from `Clients`. The rest of the
 //! database layer arrives with the job-record ticket.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -17,15 +17,6 @@ use crate::timestamp::StampStyle;
 /// ADR/spec: the database uses WAL and a busy timeout so a stateless CLI
 /// command can run while a session is open.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The default database location from ADR-0004.
-///
-/// The configuration ticket will make this configurable; until then the
-/// command has a sensible per-OS default and an explicit `--database`
-/// override.
-pub fn default_database_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "stenora").map(|dirs| dirs.data_dir().join("stenora.db"))
-}
 
 /// A read-only view of the legacy `TimeStampStyles` and `Clients` tables.
 pub struct SqliteStyleStore {

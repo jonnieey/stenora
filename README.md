@@ -47,6 +47,34 @@ the LibreOffice macro; `--json` prints every resolved style field.
 Exit codes are `0` for success, `1` for a runtime failure and `2` for a usage
 error (bad position, unknown flag or type).
 
+## Configuration
+
+Settings live in three purpose-specific TOML files under the per-OS
+configuration directory (Linux: `$XDG_CONFIG_HOME/stenora` or
+`~/.config/stenora`):
+
+| File | What it holds |
+| --- | --- |
+| `config.toml` | Behaviour, paths, playback, timestamps, silence, protocol, pedal, logging, monitoring and LibreOffice |
+| `keybind.toml` | Key sequences, pedal bindings, macro hotkeys and the keymap preset |
+| `tui.toml` | Theme, colours and layout |
+
+All three are created on first run as commented skeletons. Defaults are the
+Footswitch3 8.6.0 in-code fallbacks, not the stale packaged `fs3.cfg`; the
+legacy ConfigObj file is never read. The database defaults to `stenora.db` in
+the per-OS data directory and can be changed with `database.path`.
+
+```sh
+stenora config show   # effective settings, each labelled [file] or [default]
+stenora config check  # unknown keys, wrong types and out-of-range values
+stenora config init   # add missing default keys, preserving edits and unknowns
+```
+
+`[default]` means the key was absent, so the shipped default applies; `[file]`
+means the file supplied the value. Unknown keys are warnings and survive a
+rewrite. `config check` exits `1` for wrong types or out-of-range values and
+`0` when only unknown keys were found.
+
 ## Building and testing
 
 ```sh
