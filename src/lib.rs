@@ -4,9 +4,9 @@
 //! typed configuration, the playback action vocabulary, the session engine
 //! (I/O-free: it reaches the player, pedal and external tools only through
 //! traits), the mpv adapter, the Linux pedal reader, silence detection and
-//! reduction, queue and batch play-through, and the SQLite
-//! job/recent/silence/queue store. The TUI and protocol surfaces arrive with
-//! later tickets.
+//! reduction, queue and batch play-through, the SQLite
+//! job/recent/silence/queue store, and the terminal transport screen. The
+//! interactive panels arrive with later tickets.
 
 pub mod action;
 pub mod cli;
@@ -24,6 +24,7 @@ pub mod store;
 pub mod style;
 pub mod time;
 pub mod timestamp;
+pub mod tui;
 
 #[cfg(test)]
 mod golden_timestamps;

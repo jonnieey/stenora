@@ -229,6 +229,8 @@ pub struct Engine<P: Player, S: JobStore = NoopJobStore, C: Clock = SystemClock>
     muted: bool,
     loop_start: Option<Millis>,
     loop_end: Option<Millis>,
+    /// The most recently dispatched action, whatever its source.
+    last_action: Option<Action>,
     zoom_active: bool,
     silence_jump: bool,
     silences: Vec<Silence>,
@@ -311,6 +313,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             muted: false,
             loop_start: None,
             loop_end: None,
+            last_action: None,
             zoom_active: false,
             silence_jump: false,
             silences: Vec::new(),
@@ -411,6 +414,12 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             format!("linked document: {document}")
         };
         Ok(vec![Event::Notice { message }])
+    }
+
+    /// The most recently dispatched action, whatever its source: keyboard,
+    /// foot pedal, Writer request or synthetic Writer pedal.
+    pub fn last_action(&self) -> Option<&Action> {
+        self.last_action.as_ref()
     }
 
     /// The current observable state.
@@ -651,6 +660,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
     }
 
     fn dispatch(&mut self, action: Action) -> Result<Vec<Event>, EngineError> {
+        self.last_action = Some(action.clone());
         match action {
             Action::Play => self.play(),
             Action::Pause => self.pause(),
@@ -2103,6 +2113,25 @@ mod tests {
         assert_eq!(engine.status().state, PlaybackState::Playing);
         assert_eq!(engine.status().rate, 1.0);
         assert_eq!(engine.status().volume, 100);
+    }
+
+    #[test]
+    fn the_last_dispatched_action_is_visible_to_the_session_driver() {
+        let mut engine = engine();
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        assert_eq!(engine.last_action(), None);
+
+        engine
+            .handle(Command::Action(Action::PlayPause))
+            .expect("pause");
+        assert_eq!(engine.last_action(), Some(&Action::PlayPause));
+
+        engine
+            .handle(Command::Action(Action::ToggleMute))
+            .expect("mute");
+        assert_eq!(engine.last_action(), Some(&Action::ToggleMute));
     }
 
     #[test]

@@ -81,8 +81,18 @@ fn serve_help_names_the_file_and_mpv_override() {
 }
 
 #[test]
+fn tui_help_names_the_optional_file_and_mpv_override() {
+    let home = Home::new();
+    let output = home.run(&["tui", "--help"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("FILE"), "{text}");
+    assert!(text.contains("--mpv"), "{text}");
+}
+
+#[test]
 fn a_missing_media_file_is_one_clear_error_and_non_zero_exit() {
-    for verb in ["play", "serve"] {
+    for verb in ["play", "serve", "tui"] {
         let home = Home::new();
         let missing = home.dir.path().join("does-not-exist.flac");
         let output = home.run(&[verb, missing.to_str().expect("utf-8 path")]);
@@ -97,7 +107,7 @@ fn a_missing_media_file_is_one_clear_error_and_non_zero_exit() {
 #[test]
 fn a_missing_mpv_binary_is_one_clear_error_and_non_zero_exit() {
     let file = media("tone-6s.flac");
-    for verb in ["play", "serve"] {
+    for verb in ["play", "serve", "tui"] {
         let home = Home::new();
         let output = home.run(&[
             verb,

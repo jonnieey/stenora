@@ -28,6 +28,7 @@ use crate::store::{SqliteJobStore, SqliteStyleStore};
 use crate::style::{resolve_style, EmptyStyleStore, StampKind, StyleResolution, StyleStore};
 use crate::time::{Millis, Secs};
 use crate::timestamp::format_timestamp;
+use crate::tui::{self, TuiError, TuiOptions};
 
 /// Stenora — cross-platform transcription driver.
 #[derive(Debug, Parser)]
@@ -47,6 +48,8 @@ pub enum Command {
     Play(SessionArgs),
     /// Open a local media file and emit newline-delimited JSON events.
     Serve(SessionArgs),
+    /// Open the terminal interface, with an optional file to start playing.
+    Tui(TuiArgs),
     /// Inspect the job database.
     Db(DbArgs),
     /// Add, list, remove or clear files in the job queue.
@@ -94,6 +97,19 @@ pub struct SessionArgs {
     /// Media file to open and play.
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
+
+    /// mpv binary to run (default: `mpv`).
+    #[arg(long, value_name = "PATH")]
+    pub mpv: Option<PathBuf>,
+}
+
+/// Arguments for the terminal interface.
+#[derive(Debug, Args)]
+pub struct TuiArgs {
+    /// Media file to open and play. Without one the screen shows its
+    /// no-file state.
+    #[arg(value_name = "FILE")]
+    pub file: Option<PathBuf>,
 
     /// mpv binary to run (default: `mpv`).
     #[arg(long, value_name = "PATH")]
@@ -556,6 +572,42 @@ pub fn run_serve(args: SessionArgs) -> Result<(), CliError> {
     run_session(args.file, args.mpv, Mode::Serve)
 }
 
+/// Run `tui`, optionally opening a file. Without a file the screen starts in
+/// its no-file state.
+pub fn run_tui(args: TuiArgs) -> Result<(), CliError> {
+    let file = args
+        .file
+        .map(|file| existing_media_file(&file))
+        .transpose()?;
+    let paths = ConfigPaths::platform()?;
+    let loaded = Config::load(&paths)?;
+    for issue in loaded.report.warnings() {
+        eprintln!("warning: {issue}");
+    }
+    let config = loaded.require_valid()?;
+    let runtime = build_runtime(&config, args.mpv)?;
+    let SessionRuntime {
+        mut engine,
+        mut protocol,
+        defaults,
+    } = runtime;
+    let options = TuiOptions {
+        theme: (&config.tui.colours).into(),
+        layout: config.tui.layout,
+        jump: defaults.jump,
+        long_jump: Secs::new(config.behaviour.playback.long_jump_seconds),
+    };
+    tui::run(&mut engine, protocol.as_mut(), file, options).map_err(CliError::Tui)
+}
+
+/// The engine, protocol listener and command defaults shared by every
+/// session surface.
+struct SessionRuntime {
+    engine: Engine<MpvPlayer, SqliteJobStore, SystemClock>,
+    protocol: Option<Protocol>,
+    defaults: ActionDefaults,
+}
+
 fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), CliError> {
     let file = existing_media_file(&file)?;
     let paths = ConfigPaths::platform()?;
@@ -564,7 +616,20 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
         eprintln!("warning: {issue}");
     }
     let config = loaded.require_valid()?;
+    let runtime = build_runtime(&config, mpv)?;
+    let SessionRuntime {
+        mut engine,
+        mut protocol,
+        defaults,
+    } = runtime;
 
+    match session::run(&mut engine, mode, file, defaults, protocol.as_mut()) {
+        Ok(()) | Err(SessionError::OutputClosed) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn build_runtime(config: &Config, mpv: Option<PathBuf>) -> Result<SessionRuntime, CliError> {
     let binary = mpv.unwrap_or_else(|| PathBuf::from("mpv"));
     let runtime_dir = ConfigPaths::runtime_dir()?;
     let player = MpvPlayer::launch(&binary, &runtime_dir)?;
@@ -592,7 +657,7 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
     );
     engine.set_process_runner(crate::silence::SystemProcessRunner);
 
-    let mut protocol = start_protocol(&config);
+    let protocol = start_protocol(config);
 
     let pedal = crate::pedal::start(&config.behaviour.pedal, &config.keybinds.pedal, &defaults);
     for notice in &pedal.notices {
@@ -605,10 +670,11 @@ fn run_session(file: PathBuf, mpv: Option<PathBuf>, mode: Mode) -> Result<(), Cl
         engine.attach_pedal(source, pedal.controller);
     }
 
-    match session::run(&mut engine, mode, file, defaults, protocol.as_mut()) {
-        Ok(()) | Err(SessionError::OutputClosed) => Ok(()),
-        Err(error) => Err(error.into()),
-    }
+    Ok(SessionRuntime {
+        engine,
+        protocol,
+        defaults,
+    })
 }
 
 /// Start the LibreOffice listener, or warn and continue without it.
@@ -821,6 +887,7 @@ pub enum CliError {
     MediaNotFound(PathBuf),
     Player(PlayerError),
     Session(SessionError),
+    Tui(TuiError),
 }
 
 impl fmt::Display for CliError {
@@ -847,6 +914,7 @@ impl fmt::Display for CliError {
             ),
             Self::Player(error) => write!(f, "{error}"),
             Self::Session(error) => write!(f, "{error}"),
+            Self::Tui(error) => write!(f, "{error}"),
         }
     }
 }

@@ -12,10 +12,10 @@ pedal, the job/recent database, the job queue and batch play-through, and the
 complete 8.6.0 LibreOffice protocol are implemented, including document
 linking, loading by linked name,
 speaker/phrase insertion, pedal enumeration, invoice/client reads and the
-shortcut state. The TUI and the interactive
-panels arrive with later tickets. The Python implementation's behaviour is
-pinned by committed artefacts so those later tickets can be verified against
-them rather than against memory.
+shortcut state, and the keyboard-first transport screen (`stenora tui`). The
+interactive panels and the full keymap arrive with later tickets. The Python
+implementation's behaviour is pinned by committed artefacts so those later
+tickets can be verified against them rather than against memory.
 
 ## Layout
 
@@ -149,6 +149,28 @@ does not stop the stream.
 
 mpv is a runtime dependency. If the binary is missing, `play`/`serve` print one
 clear error and exit non-zero. `--mpv PATH` overrides the binary.
+
+## Terminal interface
+
+`stenora tui` replaces the old window for everyday work. It shows the file,
+position, total length, progress bar and playback state, with a status area for
+the last action and the last LibreOffice request, and a short recent-message
+list:
+
+```sh
+stenora tui interview.flac
+stenora tui            # start with no file loaded
+```
+
+The screen refreshes from engine observations only, so a paused file leaves the
+display still while the pedal, Writer and keyboard remain responsive. Terminal
+resizing reflows the layout, and quitting (`q`, `Esc` or `Ctrl+C`) restores the
+alternate screen, cursor and raw mode even if the session fails.
+
+Interim transport keys are `space` (play/pause), `s` (stop), `h`/`l` (jump one
+configured step), `H`/`L` (long jump) and `q` (quit). The configurable vim and
+classic presets, prefixes, counts, which-key bar, panels and command palette
+arrive with the keymap and panel tickets.
 
 ## Silences
 

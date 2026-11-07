@@ -852,6 +852,8 @@ pub struct Protocol {
     speakers: SpeakerTable,
     settings: ProtocolSettings,
     runtime: RuntimeState,
+    /// The command line of the most recent request, for the TUI status area.
+    last_request: Option<String>,
 }
 
 impl Protocol {
@@ -873,7 +875,14 @@ impl Protocol {
                 ..RuntimeState::default()
             },
             settings,
+            last_request: None,
         }
+    }
+
+    /// The command line of the most recent Writer request, for the TUI status
+    /// area.
+    pub fn last_request(&self) -> Option<&str> {
+        self.last_request.as_deref()
     }
 
     /// Adopt the newly opened file's stored style override, as the reference
@@ -908,6 +917,7 @@ impl Protocol {
         let mut events = Vec::new();
 
         while let Some(inbound) = self.server.try_recv() {
+            self.last_request = inbound.request.trim().lines().next().map(str::to_string);
             let snapshot = self.snapshot(engine);
             let outcome = {
                 let mut context = RequestContext {
