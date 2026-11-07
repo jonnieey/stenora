@@ -227,7 +227,7 @@ impl PedalBindings {
 
     /// The action bound to a key with no modifiers held.
     pub fn base_action(&self, key: &str) -> Option<Action> {
-        self.entries.get(&(0, key.to_string())).copied()
+        self.entries.get(&(0, key.to_string())).cloned()
     }
 
     /// Resolve an event's key and modifiers.
@@ -238,10 +238,10 @@ impl PedalBindings {
     pub fn action(&self, key: &str, modifiers: Modifiers) -> Option<Action> {
         let mask = modifiers.mask();
         if let Some(action) = self.entries.get(&(mask, key.to_string())) {
-            return Some(*action);
+            return Some(action.clone());
         }
         if mask == 0 || modifiers.count() > 1 {
-            return self.entries.get(&(0, key.to_string())).copied();
+            return self.entries.get(&(0, key.to_string())).cloned();
         }
         None
     }
@@ -479,6 +479,15 @@ fn pedal_label(action: Option<Action>) -> &'static str {
         Some(Action::JumpToSilence { .. }) => "Jump to Silence",
         Some(Action::SetSilenceJump { .. }) | Some(Action::ToggleSilenceJump) => "Silence Jump",
         Some(Action::ReduceSilences { .. }) => "Reduce Silences",
+        Some(Action::QueueAdd { .. }) => "Add to Job Queue",
+        Some(Action::QueueList) => "Job Queue",
+        Some(Action::QueueRemove { .. }) => "Remove from Job Queue",
+        Some(Action::QueueClear) => "Clear Job Queue",
+        Some(Action::QueueNext) => "Next Job",
+        Some(Action::QueuePrevious) => "Previous Job",
+        Some(Action::QueuePlay) => "Play Job Queue",
+        Some(Action::QueueRandom) => "Random Job Queue",
+        Some(Action::DeleteJob { .. }) => "Delete Job",
     }
 }
 

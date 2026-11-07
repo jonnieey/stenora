@@ -845,8 +845,8 @@ speakers, pedals, invoices, clients and the shortcut reads).
   emits a session event; it never sends bytes. `get_length` continues to use
   the configured hour/minute display.
 - **`mark` sets the job finished.** It moves `Fs3.Status` to `2` unless the row
-  is already invoiced, matching the reference's refusal. Removing the job from
-  the queue arrives with the queue ticket; the wire remains silent.
+  is already invoiced, matching the reference's refusal. The same action removes
+  the job from the queue; the wire remains silent.
 - **Corpus coverage.** The replay test in `src/proto/tests.rs` now executes all
   80 corpus cases, compares every reply byte, checks the recorded
   `method_calls` against dispatched actions, and additionally asserts the

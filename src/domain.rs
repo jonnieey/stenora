@@ -57,6 +57,15 @@ pub enum JobStatus {
     Other(i64),
 }
 
+impl Serialize for JobStatus {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.label())
+    }
+}
+
 impl JobStatus {
     pub fn from_code(code: i64) -> Self {
         match code {
@@ -247,6 +256,40 @@ impl Silence {
     }
 }
 
+/// The reference limits the job queue to 98 entries because its file menu
+/// assigns one wxWidgets id per entry.
+pub const MAX_QUEUE_ENTRIES: usize = 98;
+
+/// One row of the legacy `Queue` table, joined with its job status.
+///
+/// The reference joins `Queue` to `Fs3` and marks an entry that has no job row
+/// as unplayed. `status` is `None` for such an entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QueueEntry {
+    #[serde(serialize_with = "serialize_path")]
+    pub filename: PathBuf,
+    pub status: Option<JobStatus>,
+}
+
+fn serialize_path<S>(path: &Path, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(&path.to_string_lossy())
+}
+
+/// What happened when a file was offered to the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueAddOutcome {
+    /// The file was inserted.
+    Added,
+    /// The file was already queued; the reference's dialog never produces
+    /// this, but a repeated command should not create a duplicate row.
+    Duplicate,
+    /// The queue already holds [`MAX_QUEUE_ENTRIES`] rows.
+    Full,
+}
+
 /// One row of the legacy `Recent` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentEntry {
@@ -291,6 +334,23 @@ pub trait JobStore {
     /// Replace every registered silence for a file. Re-running detection must
     /// not accumulate duplicates.
     fn replace_silences(&mut self, path: &Path, silences: &[Silence]) -> Result<(), StoreError>;
+
+    /// The job queue in insertion order, with each entry's current status.
+    fn queue(&self) -> Result<Vec<QueueEntry>, StoreError>;
+
+    /// Add a file to the end of the queue. The queue is capped at
+    /// [`MAX_QUEUE_ENTRIES`], as in the reference.
+    fn add_to_queue(&mut self, path: &Path) -> Result<QueueAddOutcome, StoreError>;
+
+    /// Remove every queue row for a file and return how many were removed.
+    fn remove_from_queue(&mut self, path: &Path) -> Result<usize, StoreError>;
+
+    /// Remove every queue row and return how many were removed.
+    fn clear_queue(&mut self) -> Result<usize, StoreError>;
+
+    /// Delete a job row. The legacy cascade triggers then remove its queue,
+    /// recent, note, silence, encrypted and bookmark rows.
+    fn delete_job(&mut self, path: &Path) -> Result<bool, StoreError>;
 }
 
 /// A store that remembers nothing, used by engine tests that only care about
@@ -325,6 +385,26 @@ impl JobStore for NoopJobStore {
 
     fn replace_silences(&mut self, _path: &Path, _silences: &[Silence]) -> Result<(), StoreError> {
         Ok(())
+    }
+
+    fn queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn add_to_queue(&mut self, _path: &Path) -> Result<QueueAddOutcome, StoreError> {
+        Ok(QueueAddOutcome::Added)
+    }
+
+    fn remove_from_queue(&mut self, _path: &Path) -> Result<usize, StoreError> {
+        Ok(0)
+    }
+
+    fn clear_queue(&mut self) -> Result<usize, StoreError> {
+        Ok(0)
+    }
+
+    fn delete_job(&mut self, _path: &Path) -> Result<bool, StoreError> {
+        Ok(false)
     }
 }
 

@@ -6,6 +6,7 @@
 //! it performs no I/O and never touches the player.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use crate::duration::{parse_offset, parse_position};
 use crate::time::{Millis, Secs};
@@ -26,7 +27,7 @@ pub const DEFAULT_RATE_STEP: f64 = 0.25;
 /// `Jump` uses a signed offset so backward and forward jumps cannot drift into
 /// two separately implemented actions. `Set*` and `Adjust*` are separate
 /// because an absolute value and a delta have different failure modes.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Start or resume playback.
     Play,
@@ -81,11 +82,30 @@ pub enum Action {
     /// Write a reduced copy of the current file, with gaps capped at
     /// `max_seconds` (or the configured default when `None`).
     ReduceSilences { max_seconds: Option<Secs> },
+    /// Add files to the job queue. An empty list adds the current file.
+    QueueAdd { paths: Vec<PathBuf> },
+    /// List the queued files with their job status.
+    QueueList,
+    /// Remove a file from the queue; `None` removes the current file.
+    QueueRemove { path: Option<PathBuf> },
+    /// Remove every entry from the queue.
+    QueueClear,
+    /// Move to the next queued file.
+    QueueNext,
+    /// Move to the previous queued file.
+    QueuePrevious,
+    /// Play the queue in order, starting after the current entry.
+    QueuePlay,
+    /// Play the queue in random order.
+    QueueRandom,
+    /// Delete a job record (and, through the legacy cascade, its queue entry).
+    /// `None` deletes the current job.
+    DeleteJob { path: Option<PathBuf> },
 }
 
 impl Action {
     /// The stable name used in logs and status lines.
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Self::Play => "play",
             Self::Pause => "pause",
@@ -113,6 +133,15 @@ impl Action {
             Self::SetSilenceJump { .. } => "silence-jump",
             Self::ToggleSilenceJump => "silence-jump-toggle",
             Self::ReduceSilences { .. } => "silence-reduce",
+            Self::QueueAdd { .. } => "queue-add",
+            Self::QueueList => "queue-list",
+            Self::QueueRemove { .. } => "queue-remove",
+            Self::QueueClear => "queue-clear",
+            Self::QueueNext => "queue-next",
+            Self::QueuePrevious => "queue-prev",
+            Self::QueuePlay => "queue-play",
+            Self::QueueRandom => "queue-random",
+            Self::DeleteJob { .. } => "delete-job",
         }
     }
 }
@@ -237,9 +266,64 @@ pub fn parse_action(line: &str, defaults: &ActionDefaults) -> Result<Action, Act
         }
         "silence-jump" => parse_silence_jump(&args),
         "silence-reduce" | "reduce-silences" => parse_reduce(&verb, &args),
+        "queue" => parse_queue_command(&args),
+        "queue-add" | "queue-add-current" => Ok(Action::QueueAdd {
+            paths: args.iter().map(PathBuf::from).collect(),
+        }),
+        "queue-list" | "queues" => no_args(&verb, &args, Action::QueueList),
+        "queue-remove" => parse_queue_remove(&args),
+        "queue-clear" => no_args(&verb, &args, Action::QueueClear),
+        "queue-next" | "next-job" => no_args(&verb, &args, Action::QueueNext),
+        "queue-prev" | "queue-previous" | "prev-job" => {
+            no_args(&verb, &args, Action::QueuePrevious)
+        }
+        "queue-play" | "play-queue" => no_args(&verb, &args, Action::QueuePlay),
+        "queue-random" | "random-queue" => no_args(&verb, &args, Action::QueueRandom),
+        "delete-job" | "job-delete" => parse_delete_job(&args),
         other => Err(ActionParseError::new(format!(
             "unknown command {other:?}; type `help` for the command list"
         ))),
+    }
+}
+
+fn parse_queue_command(args: &[&str]) -> Result<Action, ActionParseError> {
+    let Some((verb, rest)) = args.split_first() else {
+        return Ok(Action::QueueList);
+    };
+    match verb.to_ascii_lowercase().as_str() {
+        "list" => no_args("queue list", rest, Action::QueueList),
+        "add" => Ok(Action::QueueAdd {
+            paths: rest.iter().map(PathBuf::from).collect(),
+        }),
+        "remove" | "rm" => parse_queue_remove(rest),
+        "clear" => no_args("queue clear", rest, Action::QueueClear),
+        "next" => no_args("queue next", rest, Action::QueueNext),
+        "prev" | "previous" => no_args("queue prev", rest, Action::QueuePrevious),
+        "play" => no_args("queue play", rest, Action::QueuePlay),
+        "random" => no_args("queue random", rest, Action::QueueRandom),
+        other => Err(ActionParseError::new(format!(
+            "unknown queue command {other:?}; try add, list, remove, clear, next, prev, play or random"
+        ))),
+    }
+}
+
+fn parse_queue_remove(args: &[&str]) -> Result<Action, ActionParseError> {
+    match args {
+        [] => Ok(Action::QueueRemove { path: None }),
+        [path] => Ok(Action::QueueRemove {
+            path: Some(PathBuf::from(path)),
+        }),
+        _ => Err(ActionParseError::new("queue remove takes at most one file")),
+    }
+}
+
+fn parse_delete_job(args: &[&str]) -> Result<Action, ActionParseError> {
+    match args {
+        [] => Ok(Action::DeleteJob { path: None }),
+        [path] => Ok(Action::DeleteJob {
+            path: Some(PathBuf::from(path)),
+        }),
+        _ => Err(ActionParseError::new("delete-job takes at most one file")),
     }
 }
 
@@ -562,6 +646,39 @@ mod tests {
     }
 
     #[test]
+    fn parses_queue_and_delete_commands() {
+        assert_eq!(action("queue-add"), Action::QueueAdd { paths: Vec::new() });
+        assert_eq!(
+            action("queue add a.flac b.flac"),
+            Action::QueueAdd {
+                paths: vec![PathBuf::from("a.flac"), PathBuf::from("b.flac")]
+            }
+        );
+        assert_eq!(action("queue"), Action::QueueList);
+        assert_eq!(action("queue list"), Action::QueueList);
+        assert_eq!(action("queue-remove"), Action::QueueRemove { path: None });
+        assert_eq!(
+            action("queue remove a.flac"),
+            Action::QueueRemove {
+                path: Some(PathBuf::from("a.flac"))
+            }
+        );
+        assert_eq!(action("queue-clear"), Action::QueueClear);
+        assert_eq!(action("queue-next"), Action::QueueNext);
+        assert_eq!(action("next-job"), Action::QueueNext);
+        assert_eq!(action("queue-prev"), Action::QueuePrevious);
+        assert_eq!(action("queue-play"), Action::QueuePlay);
+        assert_eq!(action("queue-random"), Action::QueueRandom);
+        assert_eq!(action("delete-job"), Action::DeleteJob { path: None });
+        assert_eq!(
+            action("delete-job a.flac"),
+            Action::DeleteJob {
+                path: Some(PathBuf::from("a.flac"))
+            }
+        );
+    }
+
+    #[test]
     fn rejects_unknown_and_malformed_commands() {
         for input in [
             "",
@@ -585,6 +702,9 @@ mod tests {
             "silence-goto two",
             "silence-reduce 0",
             "silence-reduce fast",
+            "queue wobble",
+            "queue remove a b",
+            "delete-job a b",
         ] {
             assert!(
                 parse_action(input, &defaults()).is_err(),

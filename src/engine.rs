@@ -14,8 +14,8 @@ use serde::Serialize;
 use crate::action::{Action, MAX_RATE, MIN_RATE};
 use crate::clock::{Clock, SystemClock};
 use crate::domain::{
-    format_resume, round_two, Job, JobStatus, JobStore, NoopJobStore, RecentEntry, ResumeDisplay,
-    Silence, StoreError,
+    format_resume, round_two, Job, JobStatus, JobStore, NoopJobStore, QueueAddOutcome, QueueEntry,
+    RecentEntry, ResumeDisplay, Silence, StoreError,
 };
 use crate::pedal::{
     Modifiers, PedalAction, PedalController, PedalEvent, PedalInput, PedalSource, PedalTransition,
@@ -63,6 +63,40 @@ pub struct Status {
     pub silence_jump: bool,
 }
 
+/// The order the queue is played in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueOrder {
+    /// Insertion order, rowid ascending.
+    Sequential,
+    /// A random entry on every step.
+    Random,
+}
+
+impl fmt::Display for QueueOrder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Sequential => "sequential",
+            Self::Random => "random",
+        })
+    }
+}
+
+/// The queue as the session driver renders it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct QueueState {
+    /// Every queued file in insertion order, with its current job status.
+    pub entries: Vec<QueueEntry>,
+    /// The current file's 1-based position, or `0` when it is not queued.
+    pub position: usize,
+    /// Entries after the current one, or the whole queue when none is current.
+    pub remaining: usize,
+    /// Sequential or random, so the two modes are visibly distinct.
+    pub order: QueueOrder,
+    /// Whether end-of-file advances to the next queued file.
+    pub play_through: bool,
+}
+
 /// File-specific settings the protocol surface reads from the job record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSettings {
@@ -107,6 +141,11 @@ pub enum Event {
     Silences { silences: Vec<Silence> },
     /// Automatic silence skipping was enabled or disabled.
     SilenceJump { enabled: bool },
+    /// The queue contents, current position, order and play-through state.
+    Queue {
+        #[serde(flatten)]
+        state: QueueState,
+    },
     /// Playback automatically moved past a registered silence.
     SilenceSkip { from_ms: f64, to_ms: f64 },
     /// The file ended; `reason` is the player's reason string.
@@ -193,6 +232,15 @@ pub struct Engine<P: Player, S: JobStore = NoopJobStore, C: Clock = SystemClock>
     zoom_active: bool,
     silence_jump: bool,
     silences: Vec<Silence>,
+    queue: Vec<QueueEntry>,
+    /// Zero-based index of the current file in `queue`, when it is queued.
+    queue_index: Option<usize>,
+    /// End-of-file should advance to the next queued file.
+    queue_play_through: bool,
+    /// Advance in random order rather than insertion order.
+    queue_random: bool,
+    /// State for the deterministic random walk used by `queue-random`.
+    random_state: u64,
     runner: Box<dyn ProcessRunner>,
     pedal: Option<AttachedPedal>,
     pedal_controller: Option<PedalController>,
@@ -266,6 +314,11 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             zoom_active: false,
             silence_jump: false,
             silences: Vec::new(),
+            queue: Vec::new(),
+            queue_index: None,
+            queue_play_through: false,
+            queue_random: false,
+            random_state: 0,
             runner: Box::new(NoopProcessRunner),
             pedal: None,
             pedal_controller: None,
@@ -398,6 +451,8 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             path: path.display().to_string(),
         }];
         events.extend(self.start_loaded_file(&path)?);
+        self.refresh_queue()?;
+        self.locate_current_in_queue();
         events.extend(self.document_offer());
         Ok(events)
     }
@@ -628,6 +683,15 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Action::SetSilenceJump { enabled } => self.set_silence_jump(enabled),
             Action::ToggleSilenceJump => self.set_silence_jump(!self.silence_jump),
             Action::ReduceSilences { max_seconds } => self.reduce_silences(max_seconds),
+            Action::QueueAdd { paths } => self.queue_add(paths),
+            Action::QueueList => self.queue_list(),
+            Action::QueueRemove { path } => self.queue_remove(path),
+            Action::QueueClear => self.queue_clear(),
+            Action::QueueNext => self.queue_step(true),
+            Action::QueuePrevious => self.queue_step(false),
+            Action::QueuePlay => self.queue_play(false),
+            Action::QueueRandom => self.queue_play(true),
+            Action::DeleteJob { path } => self.delete_job(path),
         }
     }
 
@@ -819,7 +883,8 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 message: "mark finished refused: no media is loaded".to_string(),
             }]);
         };
-        let path = session.record.audio_file.display().to_string();
+        let audio_file = session.record.audio_file.clone();
+        let path = audio_file.display().to_string();
         if session.record.status == JobStatus::Invoiced {
             return Ok(vec![Event::Notice {
                 message: format!("mark finished refused: {path} is already invoiced"),
@@ -833,9 +898,18 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             session.record.status = JobStatus::Finished;
         }
         self.persist_job()?;
-        Ok(vec![Event::Notice {
+        // The reference's Mark as Finished also removes the job from the
+        // queue, so a finished job is not offered by a later play-through.
+        let removed = self.store.remove_from_queue(&audio_file)?;
+        let mut events = vec![Event::Notice {
             message: format!("marked finished: {path}"),
-        }])
+        }];
+        if removed > 0 {
+            self.refresh_queue()?;
+            self.queue_index = None;
+            events.push(self.queue_event());
+        }
+        Ok(events)
     }
 
     /// Detect silences with ffmpeg and replace the registered set for this
@@ -967,6 +1041,310 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 path.display()
             ),
         }])
+    }
+
+    /// Add files to the queue. The reference's dialog adds existing media
+    /// files; with no argument the current file is added, which makes the
+    /// command usable from a pedal binding.
+    fn queue_add(&mut self, paths: Vec<PathBuf>) -> Result<Vec<Event>, EngineError> {
+        let paths = if paths.is_empty() {
+            self.media.iter().cloned().collect()
+        } else {
+            paths
+        };
+        if paths.is_empty() {
+            return Ok(vec![Event::Notice {
+                message: "queue-add needs a file, and no media is loaded".to_string(),
+            }]);
+        }
+
+        let mut added = 0usize;
+        let mut duplicates = 0usize;
+        let mut full = 0usize;
+        for path in paths {
+            let path = canonical_or_original(&path);
+            match self.store.add_to_queue(&path)? {
+                QueueAddOutcome::Added => added += 1,
+                QueueAddOutcome::Duplicate => duplicates += 1,
+                QueueAddOutcome::Full => full += 1,
+            }
+        }
+        self.refresh_queue()?;
+        self.locate_current_in_queue();
+
+        let mut message = if added == 0 {
+            "the job queue was not changed".to_string()
+        } else {
+            format!(
+                "added {added} {} to the job queue ({} queued)",
+                plural(added, "file", "files"),
+                self.queue.len()
+            )
+        };
+        if duplicates > 0 {
+            message.push_str(&format!("; {duplicates} already queued"));
+        }
+        if full > 0 {
+            message.push_str(&format!(
+                "; the queue is limited to {} entries",
+                crate::domain::MAX_QUEUE_ENTRIES
+            ));
+        }
+
+        Ok(vec![Event::Notice { message }, self.queue_event()])
+    }
+
+    fn queue_list(&mut self) -> Result<Vec<Event>, EngineError> {
+        self.refresh_queue()?;
+        Ok(vec![self.queue_event()])
+    }
+
+    /// Remove one file from the queue, or the current file when no path is
+    /// given. The returned event carries the updated list immediately.
+    fn queue_remove(&mut self, path: Option<PathBuf>) -> Result<Vec<Event>, EngineError> {
+        let path = match path.or_else(|| self.media.clone()) {
+            Some(path) => path,
+            None => {
+                return Ok(vec![Event::Notice {
+                    message: "queue-remove needs a file, and no media is loaded".to_string(),
+                }])
+            }
+        };
+        let removed = self.store.remove_from_queue(&path)?;
+        self.refresh_queue()?;
+        let removes_current = self
+            .media
+            .as_deref()
+            .is_some_and(|media| same_media(media, &path));
+        if removes_current {
+            self.queue_index = None;
+        } else if self.queue_index.is_some() {
+            self.locate_current_in_queue();
+        }
+        if self.queue.is_empty() {
+            self.queue_play_through = false;
+            self.queue_random = false;
+        }
+
+        let message = if removed > 0 {
+            format!("removed from the job queue: {}", path.display())
+        } else {
+            format!("not in the job queue: {}", path.display())
+        };
+        Ok(vec![Event::Notice { message }, self.queue_event()])
+    }
+
+    fn queue_clear(&mut self) -> Result<Vec<Event>, EngineError> {
+        let removed = self.store.clear_queue()?;
+        self.queue_play_through = false;
+        self.queue_random = false;
+        self.refresh_queue()?;
+
+        Ok(vec![
+            Event::Notice {
+                message: format!(
+                    "job queue cleared ({removed} {})",
+                    plural(removed, "entry", "entries")
+                ),
+            },
+            self.queue_event(),
+        ])
+    }
+
+    /// Start a play-through. `random` selects the reference's random mode,
+    /// which is reported as [`QueueOrder::Random`] so it is distinguishable
+    /// from an ordinary sequential run.
+    fn queue_play(&mut self, random: bool) -> Result<Vec<Event>, EngineError> {
+        self.queue_play_through = true;
+        self.queue_random = random;
+        self.refresh_queue()?;
+
+        if self.queue.is_empty() {
+            self.queue_play_through = false;
+            self.queue_random = false;
+            return Ok(vec![
+                Event::Notice {
+                    message: "the job queue is empty; add files with `queue-add FILE`".to_string(),
+                },
+                self.queue_event(),
+            ]);
+        }
+
+        self.queue_step(true)
+    }
+
+    /// Move one entry forward or backward. In random mode only a forward step
+    /// is random; `previous` always follows insertion order, as in the
+    /// reference.
+    fn queue_step(&mut self, forward: bool) -> Result<Vec<Event>, EngineError> {
+        self.refresh_queue()?;
+        if self.queue.is_empty() {
+            self.queue_play_through = false;
+            self.queue_random = false;
+            self.queue_index = None;
+            return Ok(vec![
+                Event::Notice {
+                    message: "the job queue is empty; add files with `queue-add FILE`".to_string(),
+                },
+                self.queue_event(),
+            ]);
+        }
+
+        let target = if forward && self.queue_random {
+            Some(self.random_index(self.queue.len()))
+        } else if forward {
+            match self.queue_index {
+                Some(index) if index + 1 < self.queue.len() => Some(index + 1),
+                Some(_) => None,
+                None => Some(0),
+            }
+        } else {
+            match self.queue_index {
+                Some(index) if index > 0 => Some(index - 1),
+                _ => None,
+            }
+        };
+
+        let Some(target) = target else {
+            // The reference resets its rolling rowid and clears play-through
+            // at the end of the queue; the session stays usable and the next
+            // forward step starts again from the first entry.
+            self.queue_index = None;
+            if forward {
+                self.queue_play_through = false;
+                self.queue_random = false;
+            }
+            let message = if forward {
+                format!(
+                    "end of the job queue ({} {}); play-through stopped",
+                    self.queue.len(),
+                    plural(self.queue.len(), "entry", "entries")
+                )
+            } else {
+                "start of the job queue".to_string()
+            };
+            return Ok(vec![Event::Notice { message }, self.queue_event()]);
+        };
+
+        let path = self.queue[target].filename.clone();
+        let mut events = self.open(path)?;
+        events.push(self.queue_event());
+        Ok(events)
+    }
+
+    /// Delete a job and its queue entry. Deleting the current job abandons the
+    /// playback window's unflushed statistics so `Close` cannot recreate the
+    /// row that was just removed.
+    fn delete_job(&mut self, path: Option<PathBuf>) -> Result<Vec<Event>, EngineError> {
+        let path = match path.or_else(|| self.media.clone()) {
+            Some(path) => path,
+            None => {
+                return Ok(vec![Event::Notice {
+                    message: "delete-job needs a file, and no media is loaded".to_string(),
+                }])
+            }
+        };
+        let current = self
+            .media
+            .as_deref()
+            .is_some_and(|media| same_media(media, &path));
+
+        let deleted = self.store.delete_job(&path)?;
+        if current {
+            self.job = None;
+        }
+        self.refresh_queue()?;
+        if current {
+            self.queue_index = None;
+        } else if self.queue_index.is_some() {
+            self.locate_current_in_queue();
+        }
+
+        let mut events = vec![Event::Notice {
+            message: if deleted {
+                format!("deleted job record: {}", path.display())
+            } else {
+                format!("no job record for {}", path.display())
+            },
+        }];
+        if !self.queue.is_empty() {
+            events.push(self.queue_event());
+        }
+        Ok(events)
+    }
+
+    fn refresh_queue(&mut self) -> Result<(), EngineError> {
+        self.queue = self.store.queue()?;
+        if self
+            .queue_index
+            .is_some_and(|index| index >= self.queue.len())
+        {
+            self.queue_index = None;
+        }
+        Ok(())
+    }
+
+    /// Point the cursor at the loaded file when it is queued. This is done
+    /// after an explicit open, not on every refresh: reaching the end resets
+    /// the cursor to "before the first entry" even though the last file is
+    /// still loaded, so the next forward step can start over.
+    fn locate_current_in_queue(&mut self) {
+        self.queue_index = self.media.as_deref().and_then(|media| {
+            self.queue
+                .iter()
+                .position(|entry| same_media(&entry.filename, media))
+        });
+    }
+
+    fn queue_event(&self) -> Event {
+        Event::Queue {
+            state: self.queue_state(),
+        }
+    }
+
+    fn queue_state(&self) -> QueueState {
+        let position = self.queue_index.map(|index| index + 1).unwrap_or(0);
+        let remaining = match self.queue_index {
+            Some(index) => self.queue.len().saturating_sub(index + 1),
+            None => self.queue.len(),
+        };
+        QueueState {
+            entries: self.queue.clone(),
+            position,
+            remaining,
+            order: if self.queue_random {
+                QueueOrder::Random
+            } else {
+                QueueOrder::Sequential
+            },
+            play_through: self.queue_play_through,
+        }
+    }
+
+    fn random_index(&mut self, len: usize) -> usize {
+        debug_assert!(len > 0);
+        let candidate = (self.next_random() % len as u64) as usize;
+        if len > 1 && Some(candidate) == self.queue_index {
+            // Avoid an immediate repeat so a random play-through always moves
+            // to another job while more than one is queued.
+            let offset = 1 + (self.next_random() % (len as u64 - 1)) as usize;
+            return (candidate + offset) % len;
+        }
+        candidate
+    }
+
+    fn next_random(&mut self) -> u64 {
+        if self.random_state == 0 {
+            self.random_state = (self.clock.now_millis() ^ 0x9E37_79B9_7F4A_7C15)
+                .wrapping_mul(0xBF58_476D_1CE4_E5B9)
+                | 1;
+        }
+        let mut value = self.random_state;
+        value ^= value >> 12;
+        value ^= value << 25;
+        value ^= value >> 27;
+        self.random_state = value;
+        value.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
     fn ensure_loaded(&self) -> Result<(), EngineError> {
@@ -1226,6 +1604,12 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 });
                 events.push(Event::State { state: self.state });
                 events.extend(self.clear_silence_jump());
+                // Play-through lands here from the player's end-of-file
+                // event, after the old job has been finalised, so the next
+                // job's statistics start from a clean window.
+                if self.queue_play_through {
+                    events.extend(self.queue_step(true)?);
+                }
                 Ok(events)
             }
             EndReason::Error => {
@@ -1314,6 +1698,34 @@ fn next_silence_target(silences: &[Silence], position: Millis) -> Option<Millis>
 
 fn nearly_equal(left: Millis, right: Millis) -> bool {
     (left.as_f64() - right.as_f64()).abs() < 0.5
+}
+
+/// Compare a queued filename with the loaded media path. Legacy rows may use
+/// either a plain path or a `file://` URI.
+fn same_media(left: &Path, right: &Path) -> bool {
+    normalize_media(left) == normalize_media(right)
+}
+
+fn normalize_media(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_prefix("file://").unwrap_or(&text).to_string()
+}
+
+/// Canonicalise an existing file so a queued relative path matches the
+/// canonical path playback records in `Fs3`.
+fn canonical_or_original(path: &Path) -> PathBuf {
+    match path.canonicalize() {
+        Ok(canonical) if canonical.is_file() => canonical,
+        _ => path.to_path_buf(),
+    }
+}
+
+fn plural(count: usize, singular: &'static str, plural: &'static str) -> &'static str {
+    if count == 1 {
+        singular
+    } else {
+        plural
+    }
 }
 
 fn whole_seconds(duration: Millis) -> i64 {
@@ -1411,6 +1823,7 @@ mod tests {
         jobs: HashMap<PathBuf, Job>,
         recent: Vec<RecentEntry>,
         silences: HashMap<PathBuf, Vec<Silence>>,
+        queue: Vec<PathBuf>,
     }
 
     /// A job store shared with the test, so assertions can inspect what the
@@ -1446,6 +1859,10 @@ mod tests {
                 .get(Path::new(path))
                 .cloned()
                 .unwrap_or_default()
+        }
+
+        fn queued(&self) -> Vec<PathBuf> {
+            self.0.borrow().queue.clone()
         }
     }
 
@@ -1502,6 +1919,52 @@ mod tests {
                 .silences
                 .insert(path.to_path_buf(), silences.to_vec());
             Ok(())
+        }
+
+        fn queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
+            let state = self.0.borrow();
+            Ok(state
+                .queue
+                .iter()
+                .map(|path| QueueEntry {
+                    filename: path.clone(),
+                    status: state.jobs.get(path).map(|job| job.status),
+                })
+                .collect())
+        }
+
+        fn add_to_queue(&mut self, path: &Path) -> Result<QueueAddOutcome, StoreError> {
+            let mut state = self.0.borrow_mut();
+            if state.queue.iter().any(|queued| queued == path) {
+                return Ok(QueueAddOutcome::Duplicate);
+            }
+            if state.queue.len() >= crate::domain::MAX_QUEUE_ENTRIES {
+                return Ok(QueueAddOutcome::Full);
+            }
+            state.queue.push(path.to_path_buf());
+            Ok(QueueAddOutcome::Added)
+        }
+
+        fn remove_from_queue(&mut self, path: &Path) -> Result<usize, StoreError> {
+            let mut state = self.0.borrow_mut();
+            let before = state.queue.len();
+            state.queue.retain(|queued| queued != path);
+            Ok(before - state.queue.len())
+        }
+
+        fn clear_queue(&mut self) -> Result<usize, StoreError> {
+            let mut state = self.0.borrow_mut();
+            let removed = state.queue.len();
+            state.queue.clear();
+            Ok(removed)
+        }
+
+        fn delete_job(&mut self, path: &Path) -> Result<bool, StoreError> {
+            let mut state = self.0.borrow_mut();
+            state.queue.retain(|queued| queued != path);
+            state.recent.retain(|entry| entry.filename != path);
+            state.silences.remove(path);
+            Ok(state.jobs.remove(path).is_some())
         }
     }
 
@@ -1604,6 +2067,23 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn queue_states(events: &[Event]) -> Vec<&QueueState> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Queue { state } => Some(state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn last_queue(events: &[Event]) -> &QueueState {
+        queue_states(events)
+            .last()
+            .copied()
+            .unwrap_or_else(|| panic!("no queue event in {events:?}"))
     }
 
     #[test]
@@ -2971,5 +3451,300 @@ mod tests {
         assert_eq!(requests[0].program, "sox");
         assert!(requests[0].args.iter().any(|arg| arg == "0.4"));
         assert!(requests[0].args.contains(&reduced.display().to_string()));
+    }
+
+    fn queued_engine(
+        store: &SharedJobStore,
+        paths: &[&str],
+    ) -> Engine<FakePlayer, SharedJobStore, FakeClock> {
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::QueueAdd {
+                paths: paths.iter().map(PathBuf::from).collect(),
+            }))
+            .expect("queue add");
+        engine
+    }
+
+    #[test]
+    fn files_can_be_added_and_listed_with_their_status() {
+        let store = SharedJobStore::default();
+        let mut engine = queued_engine(&store, &["/media/tone.flac", "/media/unplayed.flac"]);
+
+        let listed = engine
+            .handle(Command::Action(Action::QueueList))
+            .expect("list");
+        let state = last_queue(&listed);
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(state.entries[0].filename, PathBuf::from("/media/tone.flac"));
+        assert_eq!(state.entries[0].status, Some(JobStatus::InProgress));
+        assert_eq!(
+            state.entries[1].filename,
+            PathBuf::from("/media/unplayed.flac")
+        );
+        assert_eq!(state.entries[1].status, None);
+        assert_eq!(state.position, 1, "the open file is the first entry");
+        assert_eq!(state.remaining, 1);
+        assert_eq!(state.order, QueueOrder::Sequential);
+        assert!(!state.play_through);
+    }
+
+    #[test]
+    fn next_and_previous_report_position_and_remaining() {
+        let store = SharedJobStore::default();
+        let mut engine = queued_engine(&store, &["/media/a.flac", "/media/b.flac"]);
+        // The current file is not queued, so the first step starts at entry 1.
+        engine
+            .handle(Command::Action(Action::QueueRemove { path: None }))
+            .expect("remove tone");
+
+        let first = engine
+            .handle(Command::Action(Action::QueueNext))
+            .expect("next");
+        assert!(first.contains(&Event::File {
+            path: "/media/a.flac".to_string()
+        }));
+        let state = last_queue(&first);
+        assert_eq!(state.position, 1);
+        assert_eq!(state.remaining, 1);
+
+        let second = engine
+            .handle(Command::Action(Action::QueueNext))
+            .expect("next");
+        assert!(second.contains(&Event::File {
+            path: "/media/b.flac".to_string()
+        }));
+        let state = last_queue(&second);
+        assert_eq!(state.position, 2);
+        assert_eq!(state.remaining, 0);
+
+        let back = engine
+            .handle(Command::Action(Action::QueuePrevious))
+            .expect("previous");
+        assert!(back.contains(&Event::File {
+            path: "/media/a.flac".to_string()
+        }));
+        assert_eq!(last_queue(&back).position, 1);
+
+        let at_start = engine
+            .handle(Command::Action(Action::QueuePrevious))
+            .expect("previous at start");
+        assert!(
+            matches!(&at_start[..], [Event::Notice { message }, ..] if message.contains("start of the job queue")),
+            "{at_start:?}"
+        );
+        assert_eq!(last_queue(&at_start).position, 0);
+    }
+
+    #[test]
+    fn reaching_the_end_is_reported_and_the_session_stays_usable() {
+        let store = SharedJobStore::default();
+        let mut engine = queued_engine(&store, &["/media/a.flac"]);
+        engine
+            .handle(Command::Action(Action::QueueRemove { path: None }))
+            .expect("remove tone");
+        engine
+            .handle(Command::Action(Action::QueueNext))
+            .expect("to a");
+
+        let past_end = engine
+            .handle(Command::Action(Action::QueueNext))
+            .expect("past end");
+        assert!(
+            matches!(&past_end[..], [Event::Notice { message }, ..] if message.contains("end of the job queue")),
+            "{past_end:?}"
+        );
+        let state = last_queue(&past_end);
+        assert_eq!(state.position, 0);
+        assert!(!state.play_through);
+        assert_eq!(state.order, QueueOrder::Sequential);
+
+        // A second forward step starts from the beginning instead of trapping
+        // the session at the end.
+        let restart = engine
+            .handle(Command::Action(Action::QueueNext))
+            .expect("restart");
+        assert!(restart.contains(&Event::File {
+            path: "/media/a.flac".to_string()
+        }));
+        assert_eq!(last_queue(&restart).position, 1);
+
+        // Ordinary transport still works after the queue boundary.
+        let paused = engine
+            .handle(Command::Action(Action::Pause))
+            .expect("pause");
+        assert!(states(&paused).contains(&PlaybackState::Paused));
+    }
+
+    #[test]
+    fn play_through_advances_at_end_of_file_and_stops_cleanly() {
+        let store = SharedJobStore::default();
+        let mut engine = queued_engine(&store, &["/media/a.flac", "/media/b.flac"]);
+        engine
+            .handle(Command::Action(Action::QueueRemove { path: None }))
+            .expect("remove tone");
+
+        let started = engine
+            .handle(Command::Action(Action::QueuePlay))
+            .expect("play queue");
+        assert!(started.contains(&Event::File {
+            path: "/media/a.flac".to_string()
+        }));
+        let state = last_queue(&started);
+        assert!(state.play_through);
+        assert_eq!(state.order, QueueOrder::Sequential);
+
+        engine.player_mut_for_test().push(PlayerEvent::EndFile {
+            reason: EndReason::Eof,
+            message: None,
+        });
+        let advanced = engine.handle(Command::Poll).expect("end of a");
+        assert!(advanced.contains(&Event::File {
+            path: "/media/b.flac".to_string()
+        }));
+        assert_eq!(engine.status().path.as_deref(), Some("/media/b.flac"));
+        assert_eq!(engine.status().state, PlaybackState::Playing);
+        let state = last_queue(&advanced);
+        assert_eq!(state.position, 2);
+        assert_eq!(state.remaining, 0);
+
+        engine.player_mut_for_test().push(PlayerEvent::EndFile {
+            reason: EndReason::Eof,
+            message: None,
+        });
+        let finished = engine.handle(Command::Poll).expect("end of b");
+        assert!(
+            finished.iter().any(
+                |event| matches!(event, Event::Notice { message } if message.contains("end of the job queue"))
+            ),
+            "{finished:?}"
+        );
+        assert_eq!(engine.status().state, PlaybackState::Ended);
+        assert_eq!(last_queue(&finished).position, 0);
+        assert!(!last_queue(&finished).play_through);
+    }
+
+    #[test]
+    fn random_play_through_is_reported_and_never_repeats_immediately() {
+        let store = SharedJobStore::default();
+        let mut engine =
+            queued_engine(&store, &["/media/a.flac", "/media/b.flac", "/media/c.flac"]);
+        engine
+            .handle(Command::Action(Action::QueueRemove { path: None }))
+            .expect("remove tone");
+
+        let started = engine
+            .handle(Command::Action(Action::QueueRandom))
+            .expect("random queue");
+        let state = last_queue(&started);
+        assert_eq!(state.order, QueueOrder::Random);
+        assert!(state.play_through);
+        let mut previous = engine.status().path.clone().expect("file");
+
+        for _ in 0..5 {
+            engine.player_mut_for_test().push(PlayerEvent::EndFile {
+                reason: EndReason::Eof,
+                message: None,
+            });
+            let events = engine.handle(Command::Poll).expect("end");
+            let state = last_queue(&events);
+            assert_eq!(state.order, QueueOrder::Random);
+            assert_eq!(engine.status().state, PlaybackState::Playing);
+            let next = engine.status().path.clone().expect("file");
+            assert_ne!(next, previous, "random play-through must move");
+            previous = next;
+        }
+
+        let sequential = engine
+            .handle(Command::Action(Action::QueuePlay))
+            .expect("sequential queue");
+        assert_eq!(last_queue(&sequential).order, QueueOrder::Sequential);
+    }
+
+    #[test]
+    fn removing_and_clearing_update_the_list_immediately() {
+        let store = SharedJobStore::default();
+        let mut engine = queued_engine(
+            &store,
+            &["/media/tone.flac", "/media/a.flac", "/media/b.flac"],
+        );
+
+        let removed = engine
+            .handle(Command::Action(Action::QueueRemove {
+                path: Some(PathBuf::from("/media/a.flac")),
+            }))
+            .expect("remove a");
+        let state = last_queue(&removed);
+        assert_eq!(
+            state
+                .entries
+                .iter()
+                .map(|entry| entry.filename.display().to_string())
+                .collect::<Vec<_>>(),
+            vec!["/media/tone.flac", "/media/b.flac"]
+        );
+
+        let cleared = engine
+            .handle(Command::Action(Action::QueueClear))
+            .expect("clear");
+        assert!(last_queue(&cleared).entries.is_empty());
+        assert!(store.queued().is_empty());
+    }
+
+    #[test]
+    fn marking_finished_removes_the_job_from_the_queue() {
+        let store = SharedJobStore::default();
+        let mut engine = queued_engine(&store, &["/media/tone.flac"]);
+
+        let events = engine
+            .handle(Command::Action(Action::MarkFinished))
+            .expect("mark finished");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Queue { .. })),
+            "{events:?}"
+        );
+        assert!(last_queue(&events).entries.is_empty());
+        assert!(store.queued().is_empty());
+    }
+
+    #[test]
+    fn deleting_a_job_removes_its_queue_entry() {
+        let store = SharedJobStore::default();
+        let mut engine = queued_engine(&store, &["/media/tone.flac"]);
+
+        let events = engine
+            .handle(Command::Action(Action::DeleteJob { path: None }))
+            .expect("delete job");
+        assert!(
+            matches!(&events[..], [Event::Notice { message }] if message.contains("deleted job record")),
+            "{events:?}"
+        );
+        assert!(store.queued().is_empty());
+        assert!(store.0.borrow().jobs.is_empty());
+    }
+
+    #[test]
+    fn queue_contents_survive_a_new_engine() {
+        let store = SharedJobStore::default();
+        {
+            let mut engine = queued_engine(&store, &["/media/a.flac", "/media/b.flac"]);
+            engine.handle(Command::Close).expect("close");
+        }
+
+        let clock = FakeClock::new(0);
+        let mut reopened = tracked(&store, &clock, 50);
+        let listed = reopened
+            .handle(Command::Action(Action::QueueList))
+            .expect("list");
+        let state = last_queue(&listed);
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(state.entries[0].filename, PathBuf::from("/media/a.flac"));
+        assert_eq!(state.entries[1].filename, PathBuf::from("/media/b.flac"));
     }
 }

@@ -12,7 +12,10 @@ use std::time::Duration;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::domain::{Job, JobStatus, JobStore, RecentEntry, Silence, StoreError};
+use crate::domain::{
+    Job, JobStatus, JobStore, QueueAddOutcome, QueueEntry, RecentEntry, Silence, StoreError,
+    MAX_QUEUE_ENTRIES,
+};
 use crate::proto::writer::{ClientRecord, FinishedJob, InvoiceInfo, WriterData};
 use crate::style::{ClientStyle, StyleStore, StyleType};
 use crate::timestamp::StampStyle;
@@ -433,6 +436,100 @@ impl JobStore for SqliteJobStore {
                 .map_err(Self::error)?;
         }
         transaction.commit().map_err(Self::error)
+    }
+
+    fn queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
+        // Queue rows written by the reference may use either spelling for the
+        // same file. Match the `Fs3` row across both, as the rest of the store
+        // does, so a queued file that has been played still shows its status.
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT q.Filename, \
+                        (SELECT f.Status FROM Fs3 f \
+                          WHERE f.AudioFile = q.Filename \
+                             OR f.AudioFile = CASE \
+                                  WHEN q.Filename LIKE 'file://%' \
+                                  THEN substr(q.Filename, 8) \
+                                  ELSE 'file://' || q.Filename \
+                                END \
+                          LIMIT 1) \
+                 FROM Queue q ORDER BY q.rowid ASC",
+            )
+            .map_err(Self::error)?;
+        let rows = statement
+            .query_map([], |row| {
+                let status = row.get::<_, Option<i64>>(1)?;
+                Ok(QueueEntry {
+                    filename: PathBuf::from(value_string(row, 0)),
+                    status: status.map(JobStatus::from_code),
+                })
+            })
+            .map_err(Self::error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Self::error)?;
+        Ok(rows)
+    }
+
+    fn add_to_queue(&mut self, path: &Path) -> Result<QueueAddOutcome, StoreError> {
+        let stored_key = self.stored_job_key(path)?;
+        let (key, uri) = key_variants(Path::new(&stored_key));
+
+        let queued: i64 = self
+            .conn
+            .query_row(
+                "SELECT count(*) FROM Queue WHERE Filename = ?1 OR Filename = ?2",
+                rusqlite::params![key, uri],
+                |row| row.get(0),
+            )
+            .map_err(Self::error)?;
+        if queued > 0 {
+            return Ok(QueueAddOutcome::Duplicate);
+        }
+
+        let total: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM Queue", [], |row| row.get(0))
+            .map_err(Self::error)?;
+        if usize::try_from(total).unwrap_or(usize::MAX) >= MAX_QUEUE_ENTRIES {
+            return Ok(QueueAddOutcome::Full);
+        }
+
+        self.conn
+            .execute(
+                "INSERT INTO Queue (Filename) VALUES (?1)",
+                rusqlite::params![stored_key],
+            )
+            .map_err(Self::error)?;
+        Ok(QueueAddOutcome::Added)
+    }
+
+    fn remove_from_queue(&mut self, path: &Path) -> Result<usize, StoreError> {
+        let (key, uri) = key_variants(path);
+        self.conn
+            .execute(
+                "DELETE FROM Queue WHERE Filename = ?1 OR Filename = ?2",
+                rusqlite::params![key, uri],
+            )
+            .map_err(Self::error)
+    }
+
+    fn clear_queue(&mut self) -> Result<usize, StoreError> {
+        self.conn
+            .execute("DELETE FROM Queue", [])
+            .map_err(Self::error)
+    }
+
+    fn delete_job(&mut self, path: &Path) -> Result<bool, StoreError> {
+        let (key, uri) = key_variants(path);
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM Fs3 WHERE AudioFile = ?1 OR AudioFile = ?2",
+                rusqlite::params![key, uri],
+            )
+            .map_err(Self::error)?;
+        Ok(deleted > 0)
     }
 }
 
@@ -1245,6 +1342,148 @@ mod tests {
                 .expect("lookup"),
             None
         );
+    }
+
+    #[test]
+    fn queue_lists_status_deduplicates_and_is_capped() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let mut played = Job::new(PathBuf::from("/media/played.flac"));
+        played.status = JobStatus::InProgress;
+        store.save_job(&played).expect("job");
+
+        assert_eq!(
+            store
+                .add_to_queue(Path::new("/media/played.flac"))
+                .expect("add"),
+            QueueAddOutcome::Added
+        );
+        assert_eq!(
+            store
+                .add_to_queue(Path::new("/media/played.flac"))
+                .expect("duplicate"),
+            QueueAddOutcome::Duplicate
+        );
+        assert_eq!(
+            store
+                .add_to_queue(Path::new("/media/unplayed.flac"))
+                .expect("add unplayed"),
+            QueueAddOutcome::Added
+        );
+
+        let queue = store.queue().expect("queue");
+        assert_eq!(
+            queue,
+            vec![
+                QueueEntry {
+                    filename: PathBuf::from("/media/played.flac"),
+                    status: Some(JobStatus::InProgress),
+                },
+                QueueEntry {
+                    filename: PathBuf::from("/media/unplayed.flac"),
+                    status: None,
+                },
+            ]
+        );
+
+        assert_eq!(
+            store
+                .remove_from_queue(Path::new("/media/played.flac"))
+                .expect("remove"),
+            1
+        );
+        assert_eq!(
+            store.queue().expect("queue"),
+            vec![QueueEntry {
+                filename: PathBuf::from("/media/unplayed.flac"),
+                status: None,
+            }]
+        );
+        assert_eq!(store.clear_queue().expect("clear"), 1);
+        assert!(store.queue().expect("queue").is_empty());
+
+        for index in 0..MAX_QUEUE_ENTRIES {
+            let path = PathBuf::from(format!("/media/{index}.flac"));
+            assert_eq!(
+                store.add_to_queue(&path).expect("fill"),
+                QueueAddOutcome::Added
+            );
+        }
+        assert_eq!(
+            store
+                .add_to_queue(Path::new("/media/overflow.flac"))
+                .expect("full"),
+            QueueAddOutcome::Full
+        );
+    }
+
+    #[test]
+    fn queue_follows_a_file_uri_key_and_either_spelling_removes_it() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO Fs3 (AudioFile, Run_time, Status) \
+                 VALUES ('file:///media/tone.flac', 10, 1); \
+                 INSERT INTO Queue (Filename) VALUES ('file:///media/tone.flac');",
+            )
+            .expect("legacy rows");
+
+        let queued = store.queue().expect("queue");
+        assert_eq!(
+            queued,
+            vec![QueueEntry {
+                filename: PathBuf::from("file:///media/tone.flac"),
+                status: Some(JobStatus::InProgress),
+            }]
+        );
+
+        store
+            .add_to_queue(Path::new("/media/second.flac"))
+            .expect("add");
+        let stored_key: String = store
+            .conn
+            .query_row(
+                "SELECT Filename FROM Queue WHERE Filename LIKE '%second%'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("key");
+        assert_eq!(stored_key, "/media/second.flac");
+
+        assert_eq!(
+            store
+                .remove_from_queue(Path::new("/media/tone.flac"))
+                .expect("remove plain"),
+            1
+        );
+        assert_eq!(store.queue().expect("queue").len(), 1);
+    }
+
+    #[test]
+    fn deleting_a_job_cascades_to_its_queue_recent_and_silence_rows() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let audio = Path::new("/media/tone.flac");
+
+        let mut job = Job::new(audio.to_path_buf());
+        job.run_time = 10;
+        store.save_job(&job).expect("job");
+        store
+            .record_recent(&RecentEntry::new(audio, "00:00"), 10)
+            .expect("recent");
+        store
+            .replace_silences(audio, &[Silence::new(1_000.0, 2_000.0, 1_000.0)])
+            .expect("silence");
+        store.add_to_queue(audio).expect("queue");
+
+        assert!(store.delete_job(audio).expect("delete"));
+        assert!(!store.delete_job(audio).expect("delete again"));
+        assert!(store.queue().expect("queue").is_empty());
+        assert!(store.recent(10).expect("recent").is_empty());
+        assert!(store.silences(audio).expect("silence").is_empty());
+        assert!(store.job(audio).expect("job").is_none());
     }
 
     #[test]

@@ -13,7 +13,9 @@ use serde::Serialize;
 use crate::action::ActionDefaults;
 use crate::clock::SystemClock;
 use crate::config::{Config, ConfigError, ConfigFile, ConfigPaths, TimeDisplay};
-use crate::domain::{format_hms, format_hms_precise, Job, JobStore, ResumeDisplay, StoreError};
+use crate::domain::{
+    format_hms, format_hms_precise, Job, JobStore, QueueAddOutcome, ResumeDisplay, StoreError,
+};
 use crate::duration::{parse_offset, parse_position};
 use crate::engine::{Engine, EngineSettings};
 use crate::pedal::PedalBindings;
@@ -47,6 +49,43 @@ pub enum Command {
     Serve(SessionArgs),
     /// Inspect the job database.
     Db(DbArgs),
+    /// Add, list, remove or clear files in the job queue.
+    Queue(QueueArgs),
+}
+
+/// Arguments for the stateless queue commands.
+#[derive(Debug, Args)]
+pub struct QueueArgs {
+    /// SQLite database to use. Defaults to the configured `database.path`.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub database: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: QueueCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum QueueCommand {
+    /// Add one or more files to the end of the job queue.
+    Add {
+        /// Files to queue.
+        #[arg(value_name = "FILE", required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// List the queue with each file's job status.
+    List {
+        /// Print machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove one or more files from the queue.
+    Remove {
+        /// Files to remove.
+        #[arg(value_name = "FILE", required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Remove every entry from the queue.
+    Clear,
 }
 
 /// Arguments shared by `play` and `serve`.
@@ -87,6 +126,12 @@ pub enum DbCommand {
         /// Print machine-readable JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Delete a job record and, through the legacy cascade, its queue entry.
+    Delete {
+        /// The audio file's path (a `file://` URI is accepted too).
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
     },
 }
 
@@ -247,9 +292,13 @@ pub fn run_db(args: DbArgs) -> Result<(), CliError> {
         .database
         .unwrap_or_else(|| config.behaviour.database.path.clone());
     // Inspection must not rewrite an old database, and must work on a
-    // read-only file. Only a missing database is created (with the fresh
-    // legacy schema) so `db list` works on a new install.
-    let store = if database.exists() {
+    // read-only file. Deleting is a mutation, so it opens read-write and
+    // migrates the file just as a playback session would. Only a missing
+    // database is created (with the fresh legacy schema).
+    let writes = matches!(&args.command, DbCommand::Delete { .. });
+    let mut store = if writes {
+        SqliteJobStore::open(&database)?
+    } else if database.exists() {
         SqliteJobStore::open_read_only(&database)?
     } else {
         SqliteJobStore::open(&database)?
@@ -315,9 +364,101 @@ pub fn run_db(args: DbArgs) -> Result<(), CliError> {
                 }
             }
         }
+        DbCommand::Delete { file } => {
+            let deleted = store.delete_job(&file)?;
+            if deleted {
+                println!("deleted job record for {}", file.display());
+            } else {
+                println!("no job record for {}", file.display());
+            }
+        }
     }
 
     Ok(())
+}
+
+/// Run the stateless `queue` commands against the configured database.
+///
+/// The queue is the legacy `Queue` table, so a stateless command and a running
+/// session see the same rows through WAL.
+pub fn run_queue(args: QueueArgs) -> Result<(), CliError> {
+    let paths = ConfigPaths::platform()?;
+    let loaded = Config::load(&paths)?;
+    for issue in loaded.report.warnings() {
+        eprintln!("warning: {issue}");
+    }
+    let config = loaded.require_valid()?;
+    let database = args
+        .database
+        .unwrap_or_else(|| config.behaviour.database.path.clone());
+    let mut store = SqliteJobStore::open(&database)?;
+
+    match args.command {
+        QueueCommand::Add { files } => {
+            for file in files {
+                let file = canonical_media_path(&file);
+                match store.add_to_queue(&file)? {
+                    QueueAddOutcome::Added => {
+                        println!("added to the job queue: {}", file.display())
+                    }
+                    QueueAddOutcome::Duplicate => {
+                        println!("already in the job queue: {}", file.display())
+                    }
+                    QueueAddOutcome::Full => println!(
+                        "job queue is full ({} entries): {}",
+                        crate::domain::MAX_QUEUE_ENTRIES,
+                        file.display()
+                    ),
+                }
+            }
+        }
+        QueueCommand::List { json } => {
+            let entries = store.queue()?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&entries).map_err(CliError::Json)?
+                );
+            } else if entries.is_empty() {
+                println!("job queue is empty");
+            } else {
+                println!("{:<12} FILE", "STATUS");
+                for entry in &entries {
+                    let status = entry
+                        .status
+                        .map(|status| status.label())
+                        .unwrap_or_else(|| "unplayed".to_string());
+                    println!("{:<12} {}", status, entry.filename.display());
+                }
+            }
+        }
+        QueueCommand::Remove { files } => {
+            for file in files {
+                let removed = store.remove_from_queue(&file)?;
+                if removed > 0 {
+                    println!("removed from the job queue: {}", file.display());
+                } else {
+                    println!("not in the job queue: {}", file.display());
+                }
+            }
+        }
+        QueueCommand::Clear => {
+            let removed = store.clear_queue()?;
+            println!(
+                "job queue cleared ({removed} {})",
+                if removed == 1 { "entry" } else { "entries" }
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn canonical_media_path(path: &Path) -> PathBuf {
+    match path.canonicalize() {
+        Ok(canonical) if canonical.is_file() => canonical,
+        _ => path.to_path_buf(),
+    }
 }
 
 fn print_job(job: &Job) {

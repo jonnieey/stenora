@@ -14,6 +14,7 @@ fn main() -> ExitCode {
         Command::Play(args) => stenora::cli::run_play(args),
         Command::Serve(args) => stenora::cli::run_serve(args),
         Command::Db(args) => stenora::cli::run_db(args),
+        Command::Queue(args) => stenora::cli::run_queue(args),
     };
 
     match result {

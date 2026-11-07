@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::action::{parse_action, ActionDefaults};
 use crate::clock::Clock;
 use crate::domain::JobStore;
-use crate::engine::{Command, Engine, EngineError, Event, PlaybackState, Status};
+use crate::engine::{Command, Engine, EngineError, Event, PlaybackState, QueueState, Status};
 use crate::player::Player;
 use crate::proto::Protocol;
 use crate::time::Millis;
@@ -77,7 +77,7 @@ fn run_inner<P: Player, S: JobStore, C: Clock>(
         if let Some(error) = summary.error {
             return Err(SessionError::Playback(error));
         }
-        if summary.ended {
+        if finished(&summary, engine) {
             return Ok(());
         }
     }
@@ -95,7 +95,7 @@ fn run_inner<P: Player, S: JobStore, C: Clock>(
                 if let Some(error) = polled.error {
                     return Err(SessionError::Playback(error));
                 }
-                if summary.ended {
+                if finished(&summary, engine) {
                     return Ok(());
                 }
             }
@@ -108,7 +108,9 @@ fn run_inner<P: Player, S: JobStore, C: Clock>(
             if let Some(error) = polled.error {
                 return Err(SessionError::Playback(error));
             }
-            if summary.ended || (!input_open && engine.status().state == PlaybackState::Stopped) {
+            if finished(&summary, engine)
+                || (!input_open && engine.status().state == PlaybackState::Stopped)
+            {
                 return Ok(());
             }
         }
@@ -251,6 +253,16 @@ struct RenderSummary {
     error: Option<String>,
 }
 
+/// Whether `serve` should end. End-of-file on the last queued job leaves the
+/// engine `Ended`; a play-through advances it back to `Playing`, so the batch
+/// continues instead of the stream closing.
+fn finished<P: Player, S: JobStore, C: Clock>(
+    summary: &RenderSummary,
+    engine: &Engine<P, S, C>,
+) -> bool {
+    summary.ended && engine.status().state != PlaybackState::Playing
+}
+
 /// Render a batch of events and report terminal conditions.
 fn render_events(mode: Mode, events: Vec<Event>) -> Result<RenderSummary, SessionError> {
     let mut summary = RenderSummary::default();
@@ -327,12 +339,53 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
             Millis::new(*from_ms).format_clock(),
             Millis::new(*to_ms).format_clock()
         ),
+        Event::Queue { state } => render_queue(state),
         Event::Ended { reason } => format!("ended: {reason}"),
         Event::Error { message } => format!("error: {message}"),
         Event::Notice { message } => format!("notice: {message}"),
         Event::Status { status } => status_line(status),
     };
     write_line(&line)
+}
+
+fn render_queue(state: &QueueState) -> String {
+    if state.entries.is_empty() {
+        return "job queue is empty".to_string();
+    }
+
+    let total = state.entries.len();
+    let mut header = if state.position > 0 {
+        format!("job queue: {} of {total}", state.position)
+    } else {
+        format!(
+            "job queue: {total} {}",
+            if total == 1 { "entry" } else { "entries" }
+        )
+    };
+    header.push_str(&format!(" ({} remaining, {}", state.remaining, state.order));
+    if state.play_through {
+        header.push_str(", play-through");
+    }
+    header.push(')');
+
+    let mut lines = header;
+    for (index, entry) in state.entries.iter().enumerate() {
+        let marker = if state.position == index + 1 {
+            "*"
+        } else {
+            " "
+        };
+        let status = entry
+            .status
+            .map(|status| status.label())
+            .unwrap_or_else(|| "unplayed".to_string());
+        lines.push_str(&format!(
+            "\n{marker} {:>2}. [{status}] {}",
+            index + 1,
+            entry.filename.display()
+        ));
+    }
+    lines
 }
 
 fn status_line(status: &Status) -> String {
@@ -433,6 +486,13 @@ fn help_text() -> String {
         "  silence-goto N             jump to registered silence N",
         "  silence-jump [on|off|toggle]  skip registered silences while playing",
         "  silence-reduce [SECONDS]  write a reduced copy; the original is kept",
+        "  queue-add [FILE ...]      add files (default: the current file) to the job queue",
+        "  queue | queue-list        list the job queue with statuses",
+        "  queue-remove [FILE]       remove a file (default: the current file)",
+        "  queue-clear               remove every queued file",
+        "  queue-next | queue-prev   move to the next/previous queued file",
+        "  queue-play | queue-random play through in order or at random",
+        "  delete-job [FILE]         delete a job record and its queue entry",
         "  status",
         "  quit",
     ]
@@ -507,5 +567,22 @@ mod tests {
             handle_line(&mut engine, Mode::Interactive, "quit", &defaults),
             Ok(LineOutcome::Quit)
         ));
+    }
+
+    #[test]
+    fn a_play_through_ended_event_does_not_close_the_stream() {
+        let mut engine = engine();
+        let ended = RenderSummary {
+            ended: true,
+            error: None,
+        };
+        // Play-through has already loaded the next file by the time the
+        // caller renders `ended`.
+        assert!(!finished(&ended, &engine));
+
+        engine
+            .handle(Command::Action(crate::action::Action::Stop))
+            .expect("stop");
+        assert!(finished(&ended, &engine));
     }
 }

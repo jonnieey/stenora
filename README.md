@@ -8,8 +8,9 @@ timestamp conventions the existing documents rely on.
 This repository is in its **early implementation** phase: the timestamp
 formatter, configuration, style resolution, `ts --at`, local playback with
 mpv (`play` and `serve`), silence detection and navigation, the Linux foot
-pedal, the job/recent database and the complete 8.6.0 LibreOffice protocol are
-implemented, including document linking, loading by linked name,
+pedal, the job/recent database, the job queue and batch play-through, and the
+complete 8.6.0 LibreOffice protocol are implemented, including document
+linking, loading by linked name,
 speaker/phrase insertion, pedal enumeration, invoice/client reads and the
 shortcut state. The TUI and the interactive
 panels arrive with later tickets. The Python implementation's behaviour is
@@ -115,6 +116,13 @@ silence-prev | silence-next
 silence-goto N
 silence-jump [on|off|toggle]
 silence-reduce [SECONDS]
+queue-add [FILE ...]
+queue | queue-list
+queue-remove [FILE]
+queue-clear
+queue-next | queue-prev
+queue-play | queue-random
+delete-job [FILE]
 status
 quit
 ```
@@ -237,6 +245,7 @@ stenora db list                       # status, run/work time, pauses and jumps
 stenora db show interview.flac         # one job in detail
 stenora db list --json                # machine-readable
 stenora db show interview.flac --json
+stenora db delete interview.flac      # removes the job and cascaded rows
 stenora db list --database /path/to/old.db
 ```
 
@@ -252,6 +261,43 @@ read-only and never rewrite it, so a legacy file can be inspected safely.
 WAL mode and a busy timeout let those commands read the database while a
 session is writing it. `Time_stamp` is carried through unchanged and never
 drives behaviour: it is dead in the reference.
+
+## Job queue
+
+The legacy `Queue` table drives batch work. Add files, inspect the queue with
+each file's job status, and move through it from the keyboard or the foot
+pedal:
+
+```sh
+stenora queue add interview-001.flac interview-002.flac
+stenora queue list
+stenora queue list --json
+stenora queue remove interview-001.flac
+stenora queue clear
+```
+
+`queue add` stores the file in the same `file://`/plain-path spelling its `Fs3`
+row uses, so an entry that has been played shows `in-progress`, `finished` or
+`invoiced`; an entry with no job row shows `unplayed`. Adding the same file
+twice is a no-op, and the queue is capped at the reference's 98 entries. The
+queue lives in SQLite, so it survives restarts and is visible to a stateless
+command while a session is open.
+
+Inside `play`/`serve`, the same operations are commands and pedal actions.
+`queue-next` and `queue-prev` move through insertion order and report the
+1-based position and how many entries remain; `queue-play` starts an in-order
+play-through from the next entry, and `queue-random` does the same in random
+order. The queue event states the order, so a script can tell random from
+sequential. At end of file a play-through loads the next queued job, carrying
+the previous job's statistics and resume position into the database first. At
+the end of the queue the session reports it, clears play-through and stays
+usable; the next forward step starts from the beginning.
+
+`queue-remove` takes effect immediately. `mark` (or `mark-finished`) removes
+the current job from the queue, as in the reference. `delete-job` removes the
+job record, and the legacy cascade also removes its queue entry, recent rows,
+silences and bookmarks. `stenora db delete FILE` performs the same cascade
+from a stateless command, and an absent row is reported without an error.
 
 ## Building and testing
 

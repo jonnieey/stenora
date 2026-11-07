@@ -1417,6 +1417,32 @@ impl crate::domain::JobStore for OneJobStore {
     ) -> Result<(), crate::domain::StoreError> {
         Ok(())
     }
+
+    fn queue(&self) -> Result<Vec<crate::domain::QueueEntry>, crate::domain::StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn add_to_queue(
+        &mut self,
+        _path: &std::path::Path,
+    ) -> Result<crate::domain::QueueAddOutcome, crate::domain::StoreError> {
+        Ok(crate::domain::QueueAddOutcome::Added)
+    }
+
+    fn remove_from_queue(
+        &mut self,
+        _path: &std::path::Path,
+    ) -> Result<usize, crate::domain::StoreError> {
+        Ok(0)
+    }
+
+    fn clear_queue(&mut self) -> Result<usize, crate::domain::StoreError> {
+        Ok(0)
+    }
+
+    fn delete_job(&mut self, _path: &std::path::Path) -> Result<bool, crate::domain::StoreError> {
+        Ok(false)
+    }
 }
 
 #[test]
