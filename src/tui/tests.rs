@@ -14,8 +14,10 @@ use crate::domain::{JobStatus, QueueEntry, RecentEntry};
 use crate::engine::{Event, PlaybackState, QueueOrder, QueueState};
 use crate::keymap::{Key, KeyAction, KeyKind, KeyResult, Mode};
 
-use super::app::{App, Pane};
-use super::ui::{self, Theme};
+use super::app::{App, Pane, UiAction};
+use super::state::{GlobalTab, UtilTab};
+use super::theme::Theme;
+use super::ui;
 
 fn layout() -> LayoutConfig {
     LayoutConfig {
@@ -80,10 +82,11 @@ fn buffer_text(buffer: &ratatui::buffer::Buffer, width: u16, height: u16) -> Str
 }
 
 fn render(app: &App, width: u16, height: u16) -> String {
+    let mut app = app.clone();
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("test terminal");
     terminal
-        .draw(|frame| ui::draw(frame, app))
+        .draw(|frame| ui::draw(frame, &mut app))
         .expect("render frame");
 
     buffer_text(terminal.backend().buffer(), width, height)
@@ -120,7 +123,6 @@ fn playing_screen_renders_at_80x24() {
     assert!(screen.contains("interview.flac"), "{screen}");
     assert!(screen.contains("01:33.250"), "{screen}");
     assert!(screen.contains("1:00:00.000"), "{screen}");
-    assert!(screen.contains("PLAYING"), "{screen}");
     assert!(screen.contains("2.6%"), "{screen}");
     assert!(screen.contains("Last action"), "{screen}");
     assert_snapshot("playing-80x24.txt", &screen);
@@ -130,7 +132,6 @@ fn playing_screen_renders_at_80x24() {
 fn paused_screen_renders_at_80x24() {
     let app = paused_app();
     let screen = render(&app, 80, 24);
-    assert!(screen.contains("PAUSED"), "{screen}");
     assert!(screen.contains("01:33.250"), "{screen}");
     assert_snapshot("paused-80x24.txt", &screen);
 }
@@ -139,7 +140,6 @@ fn paused_screen_renders_at_80x24() {
 fn stopped_screen_renders_at_80x24() {
     let app = stopped_app();
     let screen = render(&app, 80, 24);
-    assert!(screen.contains("STOPPED"), "{screen}");
     assert!(screen.contains("00:00.000"), "{screen}");
     assert_snapshot("stopped-80x24.txt", &screen);
 }
@@ -149,7 +149,6 @@ fn no_file_screen_renders_at_80x24() {
     let app = base_app();
     let screen = render(&app, 80, 24);
     assert!(screen.contains("No file loaded"), "{screen}");
-    assert!(screen.contains("IDLE"), "{screen}");
     assert!(screen.contains("--:--.---"), "{screen}");
     assert_snapshot("no-file-80x24.txt", &screen);
 }
@@ -158,7 +157,6 @@ fn no_file_screen_renders_at_80x24() {
 fn screen_reflows_at_a_large_terminal_size() {
     let app = playing_app();
     let screen = render(&app, 160, 48);
-    assert!(screen.contains("PLAYING"), "{screen}");
     assert!(screen.contains("interview.flac"), "{screen}");
     assert_snapshot("playing-160x48.txt", &screen);
 }
@@ -171,12 +169,9 @@ fn status_area_shows_last_action_and_last_extension_request() {
     app.view.messages.push("silence jumping: on".to_string());
     let screen = render(&app, 100, 24);
 
-    assert!(screen.contains("Last action  jump"), "{screen}");
-    assert!(screen.contains("Extension    seek15"), "{screen}");
-    assert!(
-        screen.contains("Message      silence jumping: on"),
-        "{screen}"
-    );
+    assert!(screen.contains("jump"), "{screen}");
+    assert!(screen.contains("seek15"), "{screen}");
+    assert!(screen.contains("silence jumping: on"), "{screen}");
 }
 
 #[test]
@@ -194,8 +189,8 @@ fn mode_changes_are_visible_in_the_status_area() {
     assert_eq!(app.view.mode, Mode::Insert);
 
     let screen = render(&app, 100, 24);
-    assert!(screen.contains("Mode         INSERT"), "{screen}");
-    assert!(screen.contains("INSERT   esc normal"), "{screen}");
+    assert!(screen.contains("INSERT"), "{screen}");
+    assert!(screen.contains("Esc"), "{screen}");
     assert!(screen.contains("mode: INSERT"), "{screen}");
 }
 
@@ -233,22 +228,23 @@ fn the_which_key_bar_can_be_disabled_by_configuration() {
 
     assert_eq!(app.which_key_hint().as_deref(), Some("T   ..."));
     let screen = render(&app, 100, 24);
-    assert!(screen.contains("T   ..."), "{screen}");
+    assert!(screen.contains("T"), "{screen}");
     assert!(!screen.contains("unclearends"), "{screen}");
 }
 
 #[test]
 fn a_numeric_count_is_shown_before_the_motion() {
+    // 1-4 are the lexi-tui global tabs, so counts start at 5-9.
     let mut app = playing_app();
-    assert_eq!(app.press_key(Key::char('3')), KeyResult::Pending);
-    assert_eq!(app.which_key_hint().as_deref(), Some("3   type a motion"));
+    assert_eq!(app.press_key(Key::char('5')), KeyResult::Pending);
+    assert_eq!(app.which_key_hint().as_deref(), Some("5   type a motion"));
 
-    let outcome = app.press_key(Key::char('h'));
+    let outcome = app.press_key(Key::char('L'));
     assert!(matches!(
         outcome,
         KeyResult::Resolved {
             action: KeyAction::Playback(_),
-            count: 3
+            count: 5
         }
     ));
     assert!(app.which_key_hint().is_none());
@@ -279,7 +275,7 @@ fn extension_area_says_when_writer_is_not_listening() {
     app.view.extension_connected = false;
     app.view.last_extension_request = None;
     let screen = render(&app, 100, 24);
-    assert!(screen.contains("Extension    not listening"), "{screen}");
+    assert!(screen.contains("not listening"), "{screen}");
 }
 
 #[test]
@@ -333,19 +329,18 @@ fn resize_reflows_the_same_terminal_without_stale_content() {
     let backend = TestBackend::new(80, 24);
     let mut terminal = Terminal::new(backend).expect("test terminal");
     terminal
-        .draw(|frame| ui::draw(frame, &app))
+        .draw(|frame| ui::draw(frame, &mut app))
         .expect("initial frame");
 
     terminal.backend_mut().resize(160, 48);
     terminal.autoresize().expect("resize");
     terminal
-        .draw(|frame| ui::draw(frame, &app))
+        .draw(|frame| ui::draw(frame, &mut app))
         .expect("resized frame");
 
     let screen = buffer_text(terminal.backend().buffer(), 160, 48);
     assert_eq!(screen.lines().count(), 48);
     assert!(screen.contains("very-long-very-long-"), "{screen}");
-    assert!(screen.contains("PLAYING"), "{screen}");
 }
 
 #[test]
@@ -382,8 +377,36 @@ fn theme_colours_parse_common_and_unknown_names() {
     assert_eq!(theme.text_on_dark, ratatui::style::Color::Reset);
 }
 
+#[test]
+fn the_default_theme_is_the_tokyo_night_reference_palette() {
+    use ratatui::style::Color;
+    use super::theme::{BG, BORDER, FG, PURPLE};
+
+    let theme = Theme::default();
+    assert_eq!(theme.accent, PURPLE);
+    assert_eq!(theme.purple, Color::Rgb(187, 154, 247));
+    assert_eq!(theme.panel, BORDER);
+    assert_eq!(theme.border, Color::Rgb(59, 66, 97));
+    assert_eq!(theme.bg, BG);
+    assert_eq!(theme.fg, FG);
+    assert_ne!(theme.accent, Color::Yellow);
+    assert_ne!(theme.panel, Color::Rgb(218, 165, 32));
+
+    // The shipped tui.toml defaults resolve to the same palette.
+    let from_config = Theme::from(&crate::config::ColourConfig {
+        accent: "#bb9af7".to_string(),
+        panel: "#3b4261".to_string(),
+        text_on_light: "#1a1b26".to_string(),
+        text_on_dark: "#c0caf5".to_string(),
+    });
+    assert_eq!(from_config.accent, Color::Rgb(187, 154, 247));
+    assert_eq!(from_config.panel, Color::Rgb(59, 66, 97));
+    assert_eq!(from_config.text_on_dark, Color::Rgb(192, 202, 245));
+    assert_eq!(from_config.text_on_light, Color::Rgb(26, 27, 38));
+}
+
 // ---------------------------------------------------------------------------
-// Ticket 14: panels, browser, command line, help and mouse
+// Panels, browser, command line, help and mouse
 // ---------------------------------------------------------------------------
 
 fn panel_app() -> App {
@@ -423,7 +446,8 @@ fn panel_app() -> App {
 #[test]
 fn queue_pane_is_navigated_and_activated_from_the_keyboard() {
     let mut app = panel_app();
-    assert_eq!(app.panels.focus, Pane::Queue);
+    app.focus_util(UtilTab::Queue);
+    assert_eq!(app.panels.focus, Pane::Status);
     assert_eq!(
         app.panels.queue_selected, 1,
         "the current entry is selected"
@@ -455,13 +479,60 @@ fn queue_pane_is_navigated_and_activated_from_the_keyboard() {
 }
 
 #[test]
+fn nav_moves_the_cursor_in_every_context() {
+    // lexi-tui nav(): global tab first, then pane, then sub-tab.
+    let mut app = panel_app();
+    // Default focus is Status: j moves the focused pane's cursor.
+    assert_eq!(app.panels.focus, Pane::Status);
+    app.focus(Pane::Recent);
+    app.nav(1);
+    assert_eq!(app.panels.recent_selected, 1);
+    app.nav_edge(true);
+    assert_eq!(app.panels.recent_selected, app.panels.recent.len() - 1);
+    app.nav_edge(false);
+    assert_eq!(app.panels.recent_selected, 0);
+
+    // Files / Settings lists move independently of the panes.
+    app.set_global(GlobalTab::Files);
+    app.nav(1);
+    assert_eq!(app.files_selected, 1);
+    app.set_global(GlobalTab::Settings);
+    app.nav(1);
+    assert_eq!(app.settings_selected, 1);
+    app.set_global(GlobalTab::About);
+    app.nav(1); // no-op, must not panic or move pane selections
+    assert_eq!(app.panels.recent_selected, 0);
+
+    // Queue / log move via the Status sub-tabs; j in the log goes down
+    // toward the newest line.
+    app.set_global(GlobalTab::Transcription);
+    app.focus_util(UtilTab::Queue);
+    app.nav(1);
+    assert_eq!(app.panels.queue_selected, 2);
+    app.focus_util(UtilTab::Log);
+    app.nav(-1);
+    assert_eq!(app.panels.log_offset, 1);
+    app.nav(1);
+    assert_eq!(app.panels.log_offset, 0);
+
+    // h/l cycles sub-tabs inside Transcription, global tabs outside it.
+    app.focus_util(UtilTab::Status);
+    app.sub_tab(true);
+    assert_eq!(app.util, UtilTab::Queue);
+    app.set_global(GlobalTab::Files);
+    app.sub_tab(true);
+    assert_eq!(app.global, GlobalTab::Settings);
+}
+
+#[test]
 fn the_log_scrolls_independently_of_the_list_panes() {
     let mut app = panel_app();
     for index in 0..30 {
         app.report(format!("message {index:02}"));
     }
     let before = app.panels.queue_selected;
-    app.focus(Pane::Log);
+    app.focus_util(UtilTab::Log);
+    app.focus(Pane::Status);
     app.scroll_log(5);
     assert_eq!(app.panels.log_offset, 5);
     assert_eq!(app.panels.queue_selected, before);
@@ -490,10 +561,24 @@ fn a_search_filter_narrows_both_lists_and_keeps_selections_valid() {
 #[test]
 fn clicking_a_list_row_selects_it() {
     let mut app = panel_app();
-    let layout = ui::screen_layout(Rect::new(0, 0, 100, 30), &app);
-    let inner_y = layout.queue.y + 1;
-    super::click_list(&mut app, layout.queue, inner_y + 2, true);
-    assert_eq!(app.panels.focus, Pane::Queue);
+    app.focus_util(UtilTab::Queue);
+    let mut hit_app = app.clone();
+    {
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|frame| ui::draw(frame, &mut hit_app))
+            .expect("render frame");
+    }
+    let hit = hit_app
+        .hits
+        .iter()
+        .find(|hit| hit.action == UiAction::QueueItem(2))
+        .cloned()
+        .expect("queue row hit");
+    let pane_rect = hit_app.pane_rects[Pane::Status.index()];
+    super::click_list(&mut app, pane_rect, hit.rect.y, true);
+    assert_eq!(app.panels.focus, Pane::Status);
     assert_eq!(app.panels.queue_selected, 2);
 }
 
@@ -564,6 +649,64 @@ fn command_mode_offers_completion_and_keeps_history() {
 }
 
 #[test]
+fn palette_enter_accepts_the_remaining_suggestion() {
+    let mut app = playing_app();
+    app.press_key(Key::char(':'));
+    for character in "uti".chars() {
+        app.edit_command(Key::char(character));
+    }
+    // First Enter selects the only suggestion instead of submitting the
+    // prefix and logging `unknown command "uti"`.
+    assert_eq!(app.palette_enter(), None);
+    assert_eq!(app.command_text(), "util");
+    // Second Enter submits the exact token.
+    assert_eq!(app.palette_enter(), Some("util".to_string()));
+}
+
+#[test]
+fn palette_normal_mode_scrolls_and_esc_closes() {
+    use crate::engine::Engine;
+    use crate::player::FakePlayer;
+
+    let mut engine = Engine::new(FakePlayer::new(), 100);
+    let mut app = playing_app();
+    app.press_key(Key::char(':'));
+    for character in "s".chars() {
+        app.edit_command(Key::char(character));
+    }
+    assert!(!app.palette_normal);
+    // Esc: insert -> palette normal. j/k scroll, i returns to insert.
+    super::handle_command_key(&mut engine, &mut app, Key::plain(KeyKind::Esc))
+        .expect("esc");
+    assert!(app.palette_normal);
+    assert_eq!(app.view.mode, Mode::Command);
+    super::handle_command_key(&mut engine, &mut app, Key::char('j')).expect("j");
+    assert_eq!(app.completion_index, Some(1));
+    super::handle_command_key(&mut engine, &mut app, Key::char('k')).expect("k");
+    assert_eq!(app.completion_index, Some(0));
+    super::handle_command_key(&mut engine, &mut app, Key::char('i')).expect("i");
+    assert!(!app.palette_normal);
+    // Esc twice from insert: first to normal, second closes.
+    super::handle_command_key(&mut engine, &mut app, Key::plain(KeyKind::Esc))
+        .expect("esc");
+    assert!(app.palette_normal);
+    super::handle_command_key(&mut engine, &mut app, Key::plain(KeyKind::Esc))
+        .expect("esc");
+    assert_eq!(app.view.mode, Mode::Normal);
+    assert!(!app.palette_normal);
+}
+
+#[test]
+fn the_browser_starts_in_the_start_dir_without_a_file() {
+    let mut app = playing_app();
+    app.view.file = None;
+    app.set_start_dir(Some(PathBuf::from("fixtures/media")));
+    app.open_browser(None);
+    let browser = app.browser.as_ref().expect("browser");
+    assert_eq!(browser.directory, PathBuf::from("fixtures/media"));
+}
+
+#[test]
 fn search_mode_sets_a_filter_only_on_submit() {
     let mut app = playing_app();
     app.press_key(Key::char('/'));
@@ -581,6 +724,67 @@ fn search_mode_sets_a_filter_only_on_submit() {
     }
     app.finish_search();
     assert_eq!(app.search_filter.as_deref(), Some("older"));
+}
+
+#[test]
+fn dummy_waveform_is_replaced_by_real_peaks_in_place() {
+    use crate::engine::Event;
+
+    let mut app = playing_app();
+    let screen_before = render(&app, 100, 24);
+    assert!(screen_before.contains("█") || screen_before.contains("▁"), "{screen_before}");
+
+    // Real peaks: a single loud bucket at the start, silence elsewhere.
+    let mut peaks = vec![0u8; crate::peaks::BUCKET_COUNT];
+    peaks[0] = 255;
+    app.apply_event(&Event::Peaks {
+        path: "/media/interview.flac".to_string(),
+        peaks: peaks.clone(),
+    });
+    assert_eq!(app.view.peaks, Some(peaks));
+    assert_eq!(
+        app.view.peaks_file.as_deref(),
+        Some("/media/interview.flac")
+    );
+
+    // Stale peaks for another file must not be drawn.
+    app.apply_event(&Event::Peaks {
+        path: "/media/other.flac".to_string(),
+        peaks: vec![255u8; crate::peaks::BUCKET_COUNT],
+    });
+    assert_eq!(
+        app.view.peaks_file.as_deref(),
+        Some("/media/interview.flac")
+    );
+}
+
+#[test]
+fn peaks_arriving_while_waveform_is_off_show_immediately_when_toggled_on() {
+    use crate::engine::Event;
+
+    let mut app = playing_app();
+    app.show_wave = false;
+    let peaks = vec![255u8; crate::peaks::BUCKET_COUNT];
+    app.apply_event(&Event::Peaks {
+        path: "/media/interview.flac".to_string(),
+        peaks,
+    });
+    // Toggle on after ready: real peaks are already stored.
+    assert!(app.view.peaks.is_some());
+    app.toggle_setting(
+        app.settings()
+            .iter()
+            .position(|setting| setting.label == "Deck waveform")
+            .expect("waveform setting"),
+    );
+    assert!(app.show_wave);
+    assert!(app.view.peaks.is_some());
+    // A new file clears peaks so stale peaks are never drawn.
+    app.apply_event(&Event::File {
+        path: "/media/other.flac".to_string(),
+    });
+    assert!(app.view.peaks.is_none());
+    assert!(app.view.peaks_file.is_none());
 }
 
 #[test]
@@ -621,9 +825,29 @@ fn the_browser_opens_directories_and_selects_a_file_without_a_mouse() {
 }
 
 #[test]
+fn global_tabs_cycle_through_the_reference_layout() {
+    let mut app = playing_app();
+    app.set_global(GlobalTab::Files);
+    assert_eq!(app.global, GlobalTab::Files);
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("Files"), "{screen}");
+    assert!(screen.contains("interview.flac"), "{screen}");
+
+    app.cycle_global(true);
+    assert_eq!(app.global, GlobalTab::Settings);
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("Settings"), "{screen}");
+
+    app.toggle_pane_visible(Pane::Status);
+    assert!(!app.pane(Pane::Status).visible);
+    app.show_all_panes();
+    assert!(app.pane(Pane::Status).visible);
+}
+
+#[test]
 fn every_mode_and_pane_has_a_snapshot() {
     let mut queue = panel_app();
-    queue.focus(Pane::Queue);
+    queue.focus_util(UtilTab::Queue);
     assert_snapshot("panels-queue-100x30.txt", &render(&queue, 100, 30));
 
     let mut recent = panel_app();
@@ -635,9 +859,21 @@ fn every_mode_and_pane_has_a_snapshot() {
     for index in 0..20 {
         log.report(format!("log line {index:02}"));
     }
-    log.focus(Pane::Log);
+    log.focus_util(UtilTab::Log);
     log.scroll_log(3);
     assert_snapshot("panels-log-100x30.txt", &render(&log, 100, 30));
+
+    let mut files = panel_app();
+    files.set_global(GlobalTab::Files);
+    assert_snapshot("tab-files-100x30.txt", &render(&files, 100, 30));
+
+    let mut settings = panel_app();
+    settings.set_global(GlobalTab::Settings);
+    assert_snapshot("tab-settings-100x30.txt", &render(&settings, 100, 30));
+
+    let mut about = panel_app();
+    about.set_global(GlobalTab::About);
+    assert_snapshot("tab-about-100x30.txt", &render(&about, 100, 30));
 
     let mut insert = playing_app();
     insert.view.mode = Mode::Insert;

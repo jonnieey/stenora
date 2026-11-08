@@ -1,16 +1,17 @@
 //! The keyboard-first terminal interface.
 //!
-//! Transport, queue, recent and log panes share one screen; the file browser,
-//! help and command line are overlays. Every pointer action has a keyboard
-//! equivalent, and mouse capture can be turned off at runtime so the terminal
-//! keeps its own text selection.
+//! The deck is always visible; the tabs, panes and overlays render on top.
+//! Every pointer action has a keyboard equivalent, and mouse capture can be
+//! turned off at runtime so the terminal keeps its own text selection.
 
 mod app;
 mod browser;
 mod command;
 mod input;
+mod state;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod ui;
 
 use std::io::{self, Stdout};
@@ -20,8 +21,8 @@ use std::time::Duration;
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event as TerminalEvent, KeyEvent, KeyEventKind,
-    MouseButton, MouseEvent, MouseEventKind,
+    self, DisableMouseCapture, EnableMouseCapture, Event as TerminalEvent, KeyEvent,
+    KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -45,7 +46,8 @@ use crate::time::Millis;
 pub use app::{App, Pane, PanelsView, TransportView};
 pub use browser::FileBrowser;
 pub use command::UiCommand;
-pub use ui::{ScreenLayout, Theme};
+pub use state::{GlobalTab, PaneId, UtilTab};
+pub use theme::Theme;
 
 /// How often the screen asks the engine for new playback observations.
 const TICK: Duration = Duration::from_millis(50);
@@ -63,6 +65,9 @@ pub struct TuiOptions {
     /// Non-fatal problems to show in the status area and log pane once the
     /// screen starts (for example rejected key bindings).
     pub notices: Vec<String>,
+    /// Browser start directory (the Writer document's folder when launched
+    /// via LibreOffice's `FsStart` macro).
+    pub start_dir: Option<PathBuf>,
 }
 
 /// Run the terminal interface until the user quits.
@@ -82,6 +87,7 @@ pub fn run<P: Player, S: JobStore, C: Clock>(
         options.keymap.clone(),
     );
     app.set_defaults(options.defaults);
+    app.set_start_dir(options.start_dir.clone());
     for notice in &options.notices {
         app.report(notice.clone());
     }
@@ -116,7 +122,11 @@ fn event_loop<P: Player, S: JobStore, C: Clock>(
     protocol: &mut Option<&mut Protocol>,
     app: &mut App,
 ) -> Result<(), TuiError> {
+    let mut peak_worker = crate::peaks::PeakWorker::new();
     loop {
+        ensure_peaks_job(&mut peak_worker, app);
+        drain_peak_results(&mut peak_worker, engine, app)?;
+
         if let Some(protocol) = protocol.as_deref_mut() {
             let events = protocol.poll(engine);
             app.apply_events(&events);
@@ -155,6 +165,58 @@ fn event_loop<P: Player, S: JobStore, C: Clock>(
         }
         apply_pending_mouse(terminal, app)?;
         redraw_if_dirty(terminal, app)?;
+    }
+    Ok(())
+}
+
+/// Start a peaks job for the current file when none is running and no cached
+/// peaks are already shown. Runs regardless of the waveform toggle so peaks
+/// are ready when the user turns it on.
+fn ensure_peaks_job(worker: &mut crate::peaks::PeakWorker, app: &App) {
+    let Some(file) = app.view.file.as_deref() else {
+        return;
+    };
+    if app.view.peaks_file.as_deref() == Some(file) {
+        return;
+    }
+    if worker.failed(file) {
+        return;
+    }
+    if worker.current_path() == Some(file) {
+        return;
+    }
+    worker.start(PathBuf::from(file), app.view.duration_ms);
+}
+
+/// Persist finished jobs and log one notice for a failure. Failures are never
+/// cached and never stall or crash the session; stale results are cached by
+/// the engine but not displayed.
+fn drain_peak_results<P: Player, S: JobStore, C: Clock>(
+    worker: &mut crate::peaks::PeakWorker,
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+) -> Result<(), TuiError> {
+    for result in worker.poll() {
+        match result {
+            crate::peaks::PeakResult::Ready {
+                path,
+                fingerprint,
+                peaks,
+            } => {
+                let events = engine.handle(Command::StorePeaks {
+                    path: PathBuf::from(&path),
+                    fingerprint,
+                    peaks,
+                })?;
+                app.apply_events(&events);
+            }
+            crate::peaks::PeakResult::Failed { path, message } => {
+                worker.mark_failed(&path);
+                if app.view.file.as_deref() == Some(path.as_str()) {
+                    app.report(format!("waveform peaks unavailable: {message}"));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -277,29 +339,36 @@ fn dispatch_screen_action<P: Player, S: JobStore, C: Clock>(
                 app.focus_previous();
             }
         }
-        ScreenAction::Up => app.move_selection(-(count as isize)),
-        ScreenAction::Down => app.move_selection(count as isize),
-        ScreenAction::Top => app.selection_top(),
-        ScreenAction::Bottom => app.selection_bottom(),
+        ScreenAction::Up => app.nav(-(count as isize)),
+        ScreenAction::Down => app.nav(count as isize),
+        ScreenAction::Top => app.nav_edge(false),
+        ScreenAction::Bottom => app.nav_edge(true),
         ScreenAction::Activate => activate_pane(engine, app)?,
         ScreenAction::Remove => remove_selected(engine, app)?,
         ScreenAction::Browse => app.open_browser(None),
         ScreenAction::Help => app.toggle_help(),
         ScreenAction::ScrollUp => app.scroll_log(count as isize),
         ScreenAction::ScrollDown => app.scroll_log(-(count as isize)),
-        ScreenAction::PageUp => match app.panels.focus {
-            Pane::Log => app.scroll_log_page(true),
-            _ => app.move_selection(-(PAGE_ROWS as isize)),
-        },
-        ScreenAction::PageDown => match app.panels.focus {
-            Pane::Log => app.scroll_log_page(false),
-            _ => app.move_selection(PAGE_ROWS as isize),
-        },
+        // Ctrl+D / Ctrl+U half-page, like lexi-tui's nav(±10).
+        ScreenAction::PageUp => app.nav(-(count as isize) * 10),
+        ScreenAction::PageDown => app.nav(count as isize * 10),
         ScreenAction::Refresh => {
             refresh_lists(engine, app, true)?;
             app.report("panels refreshed".to_string());
         }
         ScreenAction::ToggleMouse => app.request_mouse(None),
+        // ── reference layout ──────────────────────────────────────────
+        ScreenAction::Global(tab) => app.set_global(tab),
+        ScreenAction::TabNext => app.cycle_global(true),
+        ScreenAction::TabPrevious => app.cycle_global(false),
+        ScreenAction::UtilNext => app.sub_tab(true),
+        ScreenAction::UtilPrevious => app.sub_tab(false),
+        ScreenAction::TogglePane(pane) => app.toggle_pane_visible(pane),
+        ScreenAction::CollapsePane => app.toggle_pane_collapse(app.panels.focus),
+        ScreenAction::ShowAllPanes => app.show_all_panes(),
+        ScreenAction::Minimal => app.toggle_minimal(),
+        ScreenAction::Palette => app.open_palette(),
+        ScreenAction::CycleEq => cycle_eq(engine, app)?,
     }
     Ok(())
 }
@@ -355,14 +424,35 @@ fn activate_pane<P: Player, S: JobStore, C: Clock>(
     engine: &mut Engine<P, S, C>,
     app: &mut App,
 ) -> Result<(), TuiError> {
-    match app.panels.focus {
-        Pane::Queue => {
-            if let Some(path) = app.selected_queue_path() {
-                open_file(engine, app, path)?;
+    match app.global {
+        GlobalTab::Files => {
+            if let Some(row) = app.selected_file() {
+                open_file(engine, app, row.path)?;
             } else {
-                app.report("the queue has no selected entry".to_string());
+                app.report("the file list is empty".to_string());
             }
+            return Ok(());
         }
+        GlobalTab::Settings => {
+            app.toggle_setting(app.settings_selected);
+            return Ok(());
+        }
+        GlobalTab::About => return Ok(()),
+        GlobalTab::Transcription => {}
+    }
+
+    match app.panels.focus {
+        Pane::Status => match app.util {
+            UtilTab::Queue => {
+                if let Some(path) = app.selected_queue_path() {
+                    open_file(engine, app, path)?;
+                } else {
+                    app.report("the queue has no selected entry".to_string());
+                }
+            }
+            UtilTab::Log => app.report("the log has no row to open".to_string()),
+            UtilTab::Status => {}
+        },
         Pane::Recent => {
             if let Some(entry) = app.selected_recent().cloned() {
                 let resume = parse_position(&entry.position).ok();
@@ -374,7 +464,6 @@ fn activate_pane<P: Player, S: JobStore, C: Clock>(
                 app.report("the recent list has no selected entry".to_string());
             }
         }
-        Pane::Log => app.report("the log has no row to open".to_string()),
     }
     Ok(())
 }
@@ -383,17 +472,30 @@ fn remove_selected<P: Player, S: JobStore, C: Clock>(
     engine: &mut Engine<P, S, C>,
     app: &mut App,
 ) -> Result<(), TuiError> {
+    match app.global {
+        GlobalTab::Files => {
+            if let Some(row) = app.selected_file() {
+                dispatch_action(engine, app, Action::QueueRemove { path: Some(row.path) })?;
+            } else {
+                app.report("there is no file selected".to_string());
+            }
+            return Ok(());
+        }
+        GlobalTab::Transcription => {}
+        _ => {}
+    }
+
     match app.panels.focus {
-        Pane::Queue => {
+        Pane::Status if app.util == UtilTab::Queue => {
             if let Some(path) = app.selected_queue_path() {
                 dispatch_action(engine, app, Action::QueueRemove { path: Some(path) })?;
             } else {
                 app.report("the queue has no selected entry".to_string());
             }
         }
+        Pane::Status => app.report("nothing to remove here".to_string()),
         Pane::Recent => app
             .report("recent entries are removed with :delete-job FILE or `db delete`".to_string()),
-        Pane::Log => app.report("the log cannot remove rows".to_string()),
     }
     Ok(())
 }
@@ -407,14 +509,70 @@ fn handle_command_key<P: Player, S: JobStore, C: Clock>(
     app: &mut App,
     key: Key,
 ) -> Result<(), TuiError> {
-    match app.edit_command(key) {
-        input::InputEdit::Edited | input::InputEdit::Complete => {}
-        input::InputEdit::Cancel => app.leave_input_mode(),
-        input::InputEdit::Submit => {
-            let line = app.command_text().to_string();
+    let plain = !key.ctrl && !key.alt;
+    let submit = |engine: &mut Engine<P, S, C>, app: &mut App| -> Result<(), TuiError> {
+        // Enter first accepts the highlighted suggestion when the typed
+        // token is only a prefix of it (`uti<enter>` -> `util`); a second
+        // Enter (or an exact token) submits the completed line.
+        if let Some(line) = app.palette_enter() {
             app.finish_command(&line);
             execute_command(engine, app, &line)?;
         }
+        Ok(())
+    };
+
+    // Palette normal mode (Esc from insert): `j`/`k` scroll the
+    // suggestions, `i` returns to insert (typing), `esc` closes, Enter
+    // accepts / runs the highlighted suggestion.
+    if app.palette_normal {
+        match key.kind {
+            KeyKind::Esc => app.leave_input_mode(),
+            KeyKind::Char('i') if plain => {
+                app.palette_normal = false;
+                app.dirty = true;
+            }
+            KeyKind::Char('j') if plain => app.palette_move(1),
+            KeyKind::Char('k') if plain => app.palette_move(-1),
+            KeyKind::Down => app.palette_move(1),
+            KeyKind::Up => app.palette_move(-1),
+            KeyKind::Enter => submit(engine, app)?,
+            KeyKind::Tab => {
+                app.edit_command(key);
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+
+    if key.kind == KeyKind::Esc {
+        app.palette_normal = true;
+        app.dirty = true;
+        return Ok(());
+    }
+
+    // Up/down (and lexi-tui's Ctrl+J/K, Ctrl+N/P) walk the completion list
+    // while it is showing; Tab completes in the editor. Plain j/k type into
+    // the query in insert mode, exactly as in lexi-tui's key_palette.
+    let down = key.kind == KeyKind::Down
+        || (key.ctrl && matches!(key.kind, KeyKind::Char('j' | 'n')));
+    let up = key.kind == KeyKind::Up
+        || (key.ctrl && matches!(key.kind, KeyKind::Char('k' | 'p')));
+    if down && !app.command_suggestions.is_empty() {
+        app.palette_move(1);
+        return Ok(());
+    }
+    if up && !app.command_suggestions.is_empty() {
+        app.palette_move(-1);
+        return Ok(());
+    }
+    match app.edit_command(key) {
+        input::InputEdit::Edited | input::InputEdit::Complete => {}
+        input::InputEdit::Cancel => {
+            // Esc is handled above (insert -> normal, normal -> close).
+            app.palette_normal = true;
+            app.dirty = true;
+        }
+        input::InputEdit::Submit => submit(engine, app)?,
     }
     Ok(())
 }
@@ -442,6 +600,22 @@ fn execute_command<P: Player, S: JobStore, C: Clock>(
         UiCommand::Browse(path) => app.open_browser(path),
         UiCommand::Recent => app.apply_events(&engine.handle(Command::Recent)?),
         UiCommand::Focus(pane) => app.focus(pane),
+        UiCommand::Global(tab) => app.set_global(tab),
+        UiCommand::GlobalNext => app.cycle_global(true),
+        UiCommand::GlobalPrevious => app.cycle_global(false),
+        UiCommand::Util(util) => app.focus_util(util),
+        UiCommand::PaneVisible(pane, visible) => match visible {
+            Some(true) => app.show_pane(pane),
+            Some(false) => {
+                if app.pane(pane).visible {
+                    app.toggle_pane_visible(pane);
+                }
+            }
+            None => app.toggle_pane_visible(pane),
+        },
+        UiCommand::PaneCollapse(pane) => app.toggle_pane_collapse(pane),
+        UiCommand::ShowAllPanes => app.show_all_panes(),
+        UiCommand::Minimal => app.toggle_minimal(),
         UiCommand::Mouse(enabled) => app.request_mouse(enabled),
         UiCommand::Help => {
             if app.help.is_none() {
@@ -542,95 +716,262 @@ fn handle_mouse<P: Player, S: JobStore, C: Clock>(
     app: &mut App,
     mouse: MouseEvent,
 ) -> Result<(), TuiError> {
-    let Ok(size) = crossterm::terminal::size() else {
-        return Ok(());
-    };
-    let area = Rect::new(0, 0, size.0, size.1);
-    let layout = ui::screen_layout(area, app);
     let (x, y) = (mouse.column, mouse.row);
+
+    if let Some(rect) = app.browser_rect {
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && contains(rect, x, y) {
+            click_browser(app, rect, y);
+            return Ok(());
+        }
+    }
+    if let Some(rect) = app.help_rect {
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && contains(rect, x, y) {
+            app.scroll_help(PAGE_ROWS as isize);
+            return Ok(());
+        }
+    }
+    if app.view.mode == Mode::Command {
+        if let Some(rect) = app.palette_rect {
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && contains(rect, x, y) {
+                click_palette(app, rect, y);
+                return Ok(());
+            }
+        }
+    }
 
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(rect) = layout.browser {
-                if contains(rect, x, y) {
-                    click_browser(app, rect, y);
-                    return Ok(());
-                }
-            }
-            if let Some(rect) = layout.help {
-                if contains(rect, x, y) {
-                    app.scroll_help(PAGE_ROWS as isize);
-                    return Ok(());
-                }
-            }
-            if contains(layout.gauge, x, y) {
-                seek_from_gauge(engine, app, layout.gauge, x)?;
-            } else if contains(layout.queue, x, y) {
-                click_list(app, layout.queue, y, true);
-            } else if contains(layout.recent, x, y) {
-                click_list(app, layout.recent, y, false);
-            } else if contains(layout.log, x, y) {
-                app.focus_quietly(Pane::Log);
+            if let Some(hit) = hit_at(app, x, y).cloned() {
+                handle_hit(engine, app, hit, x)?;
             }
         }
-        MouseEventKind::ScrollUp => {
-            if layout.browser.is_some_and(|rect| contains(rect, x, y)) {
-                app.browser_move(-3);
-            } else if layout.help.is_some_and(|rect| contains(rect, x, y)) {
-                app.scroll_help(-3);
-            } else if contains(layout.log, x, y) {
-                app.focus_quietly(Pane::Log);
-                app.scroll_log(3);
-            } else if contains(layout.queue, x, y) {
-                app.focus_quietly(Pane::Queue);
-                app.move_selection(-3);
-            } else if contains(layout.recent, x, y) {
-                app.focus_quietly(Pane::Recent);
-                app.move_selection(-3);
-            }
-        }
-        MouseEventKind::ScrollDown => {
-            if layout.browser.is_some_and(|rect| contains(rect, x, y)) {
-                app.browser_move(3);
-            } else if layout.help.is_some_and(|rect| contains(rect, x, y)) {
-                app.scroll_help(3);
-            } else if contains(layout.log, x, y) {
-                app.focus_quietly(Pane::Log);
-                app.scroll_log(-3);
-            } else if contains(layout.queue, x, y) {
-                app.focus_quietly(Pane::Queue);
-                app.move_selection(3);
-            } else if contains(layout.recent, x, y) {
-                app.focus_quietly(Pane::Recent);
-                app.move_selection(3);
-            }
-        }
+        MouseEventKind::ScrollUp => scroll_at(app, x, y, -3),
+        MouseEventKind::ScrollDown => scroll_at(app, x, y, 3),
         _ => {}
     }
     Ok(())
 }
 
-fn seek_from_gauge<P: Player, S: JobStore, C: Clock>(
+fn contains(rect: Rect, x: u16, y: u16) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && x >= rect.x
+        && x < rect.x.saturating_add(rect.width)
+        && y >= rect.y
+        && y < rect.y.saturating_add(rect.height)
+}
+
+fn hit_at(app: &App, x: u16, y: u16) -> Option<&app::UiHit> {
+    app.hits
+        .iter()
+        .rev()
+        .find(|hit| contains(hit.rect, x, y))
+}
+
+fn handle_hit<P: Player, S: JobStore, C: Clock>(
     engine: &mut Engine<P, S, C>,
     app: &mut App,
-    gauge: Rect,
-    x: u16,
+    hit: app::UiHit,
+    column: u16,
+) -> Result<(), TuiError> {
+    use app::UiAction;
+    match hit.action {
+        UiAction::Global(tab) => app.set_global(tab),
+        UiAction::TabNext => app.cycle_global(true),
+        UiAction::TabPrevious => app.cycle_global(false),
+        UiAction::EditMode => app.cycle_mode(),
+        UiAction::ToggleMinimal => app.toggle_minimal(),
+        UiAction::Play => dispatch_action(engine, app, Action::Play)?,
+        UiAction::Pause => dispatch_action(engine, app, Action::Pause)?,
+        UiAction::Stop => dispatch_action(engine, app, Action::Stop)?,
+        UiAction::PlayPause => dispatch_action(engine, app, Action::PlayPause)?,
+        UiAction::PrevFile => dispatch_action(engine, app, Action::QueuePrevious)?,
+        UiAction::NextFile => dispatch_action(engine, app, Action::QueueNext)?,
+        UiAction::SpeedCycle => cycle_rate(engine, app)?,
+        UiAction::SeekBar => seek_from_rect(engine, app, hit.rect, column)?,
+        UiAction::VolumeBar => set_volume_from_rect(app, hit.rect, column),
+        UiAction::ToggleLoop => dispatch_action(engine, app, if app.view.loop_start_ms.is_some() {
+            Action::ClearLoop
+        } else {
+            Action::InstantLoop {
+                seconds: crate::time::Secs::new(10.0),
+            }
+        })?,
+        UiAction::CycleEq => cycle_eq(engine, app)?,
+        UiAction::ToggleVisible(pane) => app.toggle_pane_visible(pane),
+        UiAction::ToggleCollapse(pane) => app.toggle_pane_collapse(pane),
+        UiAction::ShowAllPanes => app.show_all_panes(),
+        UiAction::FocusPane(pane) => app.focus_quietly(pane),
+        UiAction::Util(util) => app.focus_util(util),
+        UiAction::ToggleHelp => app.toggle_help(),
+        UiAction::OpenPalette => app.open_palette(),
+        UiAction::StampLine => dispatch_key_action(
+            engine,
+            app,
+            KeyAction::Timestamp(crate::style::StampKind::Standard),
+            1,
+        )?,
+        UiAction::NextPane => app.focus_next(),
+        UiAction::QueueItem(index) => {
+            app.focus_quietly(Pane::Status);
+            app.focus_util(UtilTab::Queue);
+            app.panels.queue_selected = index;
+            app.dirty = true;
+        }
+        UiAction::RecentItem(index) => {
+            app.focus_quietly(Pane::Recent);
+            app.panels.recent_selected = index;
+            app.dirty = true;
+        }
+        UiAction::LogItem(_) => {
+            app.focus_quietly(Pane::Status);
+            app.focus_util(UtilTab::Log);
+            app.dirty = true;
+        }
+        UiAction::FileItem(index) => {
+            app.files_selected = index;
+            app.dirty = true;
+        }
+        UiAction::SettingItem(index) => app.toggle_setting(index),
+        UiAction::PaletteItem(index) => app.apply_palette(index),
+        UiAction::BrowserItem(index) => {
+            if let Some(browser) = app.browser.as_mut() {
+                browser.selected = index.min(browser.entries.len().saturating_sub(1));
+                app.dirty = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cycle_rate<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+) -> Result<(), TuiError> {
+    let rates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+    let next = rates
+        .iter()
+        .copied()
+        .cycle()
+        .find(|rate| *rate > app.view.rate)
+        .unwrap_or(0.5);
+    dispatch_action(
+        engine,
+        app,
+        Action::AdjustRate {
+            delta: next - app.view.rate,
+        },
+    )
+}
+
+/// Cycle the deck's EQ through the shipped presets.
+fn cycle_eq<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+) -> Result<(), TuiError> {
+    let presets = app::EQ_PRESETS;
+    let current = app.view.eq_preset.clone();
+    let next = presets
+        .iter()
+        .copied()
+        .cycle()
+        .skip_while(|name| *name != current)
+        .nth(1)
+        .unwrap_or("Default");
+    dispatch_action(
+        engine,
+        app,
+        Action::SelectEqPreset {
+            name: next.to_string(),
+        },
+    )
+}
+
+fn seek_from_rect<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+    rect: Rect,
+    column: u16,
 ) -> Result<(), TuiError> {
     let Some(duration) = app.view.duration_ms else {
         app.report("cannot seek: the file length is not known yet".to_string());
         return Ok(());
     };
-    let position = gauge_position(gauge, x, duration);
+    let position = rect_position(rect, column, duration);
     dispatch_action(engine, app, Action::Seek { position })
 }
 
-/// Map a click column on the gauge to a playback position.
+fn set_volume_from_rect(app: &mut App, rect: Rect, column: u16) {
+    let ratio = rect_ratio(rect, column);
+    let volume = (ratio * 100.0).round() as i64;
+    app.report(format!("volume {volume}%"));
+}
+
+/// Map a click column on a deck rect to a playback position. Kept for
+/// snapshot tests; the deck seek path uses `rect_position`.
+#[allow(dead_code)]
 fn gauge_position(gauge: Rect, x: u16, duration_ms: f64) -> Millis {
-    let width = gauge.width.saturating_sub(1).max(1);
-    let ratio = f64::from(x.saturating_sub(gauge.x)) / f64::from(width);
+    rect_position(gauge, x, duration_ms)
+}
+
+fn rect_position(rect: Rect, x: u16, duration_ms: f64) -> Millis {
+    let width = rect.width.saturating_sub(1).max(1);
+    let ratio = f64::from(x.saturating_sub(rect.x)) / f64::from(width);
     Millis::new(duration_ms * ratio.clamp(0.0, 1.0))
 }
 
+fn rect_ratio(rect: Rect, x: u16) -> f64 {
+    let width = rect.width.saturating_sub(1).max(1);
+    (f64::from(x.saturating_sub(rect.x)) / f64::from(width)).clamp(0.0, 1.0)
+}
+
+fn scroll_at(app: &mut App, x: u16, y: u16, delta: isize) {
+    for pane in Pane::ALL {
+        if contains(app.pane_rects[pane.index()], x, y) {
+            app.focus_quietly(pane);
+            break;
+        }
+    }
+    if app.browser_rect.is_some_and(|rect| contains(rect, x, y)) {
+        app.browser_move(delta);
+    } else if app.help_rect.is_some_and(|rect| contains(rect, x, y)) {
+        app.scroll_help(delta);
+    } else {
+        // Wheel is nav(±3), exactly like j/k.
+        app.nav(delta);
+    }
+}
+
+fn click_palette(app: &mut App, rect: Rect, y: u16) {
+    let inner = inner_rect(rect);
+    if y < inner.y + 2 {
+        return;
+    }
+    let row = usize::from(y - inner.y - 2);
+    if row < app.command_suggestions.len() {
+        app.apply_palette(row);
+    }
+}
+
+fn click_browser(app: &mut App, rect: Rect, y: u16) {
+    let inner = inner_rect(rect);
+    let Some(browser) = app.browser.as_mut() else {
+        return;
+    };
+    if y < inner.y || y >= inner.bottom() || inner.height == 0 {
+        return;
+    }
+    let row = usize::from(y - inner.y);
+    let height = usize::from(inner.height);
+    let start = browser.window_start(height);
+    if !browser.entries.is_empty() {
+        browser.selected = (start + row).min(browser.entries.len() - 1);
+        app.dirty = true;
+    }
+}
+
+/// Legacy list-click helper used by the snapshot tests.
+#[allow(dead_code)]
 fn click_list(app: &mut App, rect: Rect, y: u16, queue: bool) {
     let inner = inner_rect(rect);
     if y < inner.y || y >= inner.bottom() || inner.height == 0 {
@@ -639,7 +980,8 @@ fn click_list(app: &mut App, rect: Rect, y: u16, queue: bool) {
     let row = usize::from(y - inner.y);
     let height = usize::from(inner.height);
     if queue {
-        app.focus_quietly(Pane::Queue);
+        app.focus_quietly(Pane::Status);
+        app.focus_util(UtilTab::Queue);
         let len = app.queue_indices().len();
         if len == 0 {
             return;
@@ -660,23 +1002,6 @@ fn click_list(app: &mut App, rect: Rect, y: u16, queue: bool) {
     app.dirty = true;
 }
 
-fn click_browser(app: &mut App, rect: Rect, y: u16) {
-    let inner = inner_rect(rect);
-    let Some(browser) = app.browser.as_mut() else {
-        return;
-    };
-    if y < inner.y || y >= inner.bottom() || inner.height == 0 {
-        return;
-    }
-    let row = usize::from(y - inner.y);
-    let height = usize::from(inner.height);
-    let start = browser.window_start(height);
-    if !browser.entries.is_empty() {
-        browser.selected = (start + row).min(browser.entries.len() - 1);
-        app.dirty = true;
-    }
-}
-
 fn inner_rect(rect: Rect) -> Rect {
     Rect::new(
         rect.x.saturating_add(1),
@@ -684,15 +1009,6 @@ fn inner_rect(rect: Rect) -> Rect {
         rect.width.saturating_sub(2),
         rect.height.saturating_sub(2),
     )
-}
-
-fn contains(rect: Rect, x: u16, y: u16) -> bool {
-    rect.width > 0
-        && rect.height > 0
-        && x >= rect.x
-        && x < rect.x.saturating_add(rect.width)
-        && y >= rect.y
-        && y < rect.y.saturating_add(rect.height)
 }
 
 // ---------------------------------------------------------------------------

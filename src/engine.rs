@@ -168,6 +168,8 @@ pub enum Event {
     EqPresets { presets: Vec<String> },
     /// The recent-file list, newest first.
     Recent { entries: Vec<RecentEntry> },
+    /// Decoded waveform peaks for a file (cache hit or fresh computation).
+    Peaks { path: String, peaks: Vec<u8> },
     /// Playback automatically moved past a registered silence.
     SilenceSkip { from_ms: f64, to_ms: f64 },
     /// The file ended; `reason` is the player's reason string.
@@ -205,6 +207,12 @@ pub enum Command {
     /// Dispatch the configured binding for a zero-based pedal slot, as the
     /// Writer `pedal1`…`pedal4` macros do.
     SyntheticPedal(usize),
+    /// Persist background-computed waveform peaks for a file.
+    StorePeaks {
+        path: PathBuf,
+        fingerprint: crate::domain::FileFingerprint,
+        peaks: Vec<u8>,
+    },
     /// Finish the session, writing accumulated job statistics and the resume
     /// position. Safe to call more than once.
     Close,
@@ -418,6 +426,11 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Command::SetStyleOverride(style_id) => self.set_style_override(style_id),
             Command::SetDocument(document) => self.set_document(document),
             Command::SyntheticPedal(index) => self.synthetic_pedal(index),
+            Command::StorePeaks {
+                path,
+                fingerprint,
+                peaks,
+            } => self.store_peaks(path, fingerprint, peaks),
             Command::Close => self.close(),
         }
     }
@@ -507,6 +520,17 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         // a half-attached session, and before the player starts so automatic
         // skipping is armed from the first position update.
         let silences = self.store.silences(&path)?;
+        // Cached peaks are shown instantly on reopen, invalidated when the
+        // audio file's size/mtime fingerprint no longer matches.
+        let cached_peaks = crate::peaks::fingerprint(&path)
+            .and_then(|current| {
+                self.store
+                    .peaks(&path)
+                    .ok()
+                    .flatten()
+                    .filter(|cached| cached.fingerprint == current)
+            })
+            .map(|cached| cached.peaks);
         // Load before attaching the job: a rejected file must not leave a
         // phantom record behind.
         self.player.load(&path)?;
@@ -516,11 +540,38 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         let mut events = vec![Event::File {
             path: path.display().to_string(),
         }];
+        if let Some(peaks) = cached_peaks {
+            events.push(Event::Peaks {
+                path: path.display().to_string(),
+                peaks,
+            });
+        }
         events.extend(self.start_loaded_file(&path)?);
         self.refresh_queue()?;
         self.locate_current_in_queue();
         events.extend(self.document_offer());
         Ok(events)
+    }
+
+    /// Persist background-computed peaks. The result is always cached, but only
+    /// shown when it belongs to the current file: a stale result for a
+    /// previously opened file is never drawn for the current one.
+    fn store_peaks(
+        &mut self,
+        path: PathBuf,
+        fingerprint: crate::domain::FileFingerprint,
+        peaks: Vec<u8>,
+    ) -> Result<Vec<Event>, EngineError> {
+        self.store.replace_peaks(&path, fingerprint, &peaks)?;
+        let current = self.media.as_ref().is_some_and(|media| media == &path);
+        if current {
+            Ok(vec![Event::Peaks {
+                path: path.display().to_string(),
+                peaks,
+            }])
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     /// Tell the session whether the job has a usable linked document.
@@ -2290,6 +2341,79 @@ mod tests {
 
     fn engine() -> Engine<FakePlayer> {
         Engine::new(FakePlayer::new(), 100)
+    }
+
+    #[test]
+    fn cached_peaks_are_emitted_on_open_and_invalidated_by_a_file_change() {
+        use crate::store::SqliteJobStore;
+
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let audio = directory.path().join("tone.flac");
+        std::fs::write(&audio, b"audio-bytes").expect("audio");
+        let db = directory.path().join("stenora.db");
+        let mut store = SqliteJobStore::open(&db).expect("store");
+        let fingerprint = crate::peaks::fingerprint(&audio).expect("fingerprint");
+        store
+            .replace_peaks(&audio, fingerprint, &[7u8; crate::peaks::BUCKET_COUNT])
+            .expect("cache");
+
+        let clock = FakeClock::new(0);
+        let mut engine = Engine::with_jobs(
+            FakePlayer::new(),
+            100,
+            store,
+            clock,
+            EngineSettings::default(),
+        );
+        let events = engine.handle(Command::Open(audio.clone())).expect("open");
+        assert!(
+            events.iter().any(|event| matches!(event, Event::Peaks { peaks, .. } if peaks == &vec![7u8; crate::peaks::BUCKET_COUNT])),
+            "{events:?}"
+        );
+
+        // Change the file: the fingerprint no longer matches.
+        std::fs::write(&audio, b"changed-longer-audio").expect("rewrite");
+        let mut engine2 = Engine::with_jobs(
+            FakePlayer::new(),
+            100,
+            SqliteJobStore::open(&db).expect("reopen"),
+            FakeClock::new(0),
+            EngineSettings::default(),
+        );
+        let events = engine2.handle(Command::Open(audio)).expect("reopen open");
+        assert!(
+            !events.iter().any(|event| matches!(event, Event::Peaks { .. })),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn worker_results_are_cached_even_when_stale_but_not_displayed() {
+        let mut engine = opened();
+        let stale = PathBuf::from("/media/other.flac");
+        let events = engine
+            .handle(Command::StorePeaks {
+                path: stale,
+                fingerprint: crate::domain::FileFingerprint { size: 1, mtime: 1 },
+                peaks: vec![1, 2, 3],
+            })
+            .expect("store stale");
+        assert!(events.is_empty(), "{events:?}");
+
+        let events = engine
+            .handle(Command::StorePeaks {
+                path: PathBuf::from("/media/tone.flac"),
+                fingerprint: crate::domain::FileFingerprint { size: 1, mtime: 1 },
+                peaks: vec![1, 2, 3],
+            })
+            .expect("store current");
+        assert_eq!(
+            events,
+            vec![Event::Peaks {
+                path: "/media/tone.flac".to_string(),
+                peaks: vec![1, 2, 3],
+            }]
+        );
     }
 
     fn opened() -> Engine<FakePlayer> {

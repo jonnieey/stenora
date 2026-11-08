@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use ratatui::layout::Rect;
+
 use crate::action::ActionDefaults;
 use crate::config::LayoutConfig;
 use crate::domain::{QueueEntry, RecentEntry};
@@ -17,43 +19,103 @@ use crate::time::Millis;
 use super::browser::{BrowserActivation, FileBrowser};
 use super::command::{self, Suggestion};
 use super::input::{InputEdit, TextInput};
-use super::ui::Theme;
+use super::state::{GlobalTab, PaneId, PaneState, UtilTab};
+use super::theme::Theme;
 
 /// How many recent messages the view retains.
 const MESSAGE_LIMIT: usize = 200;
 
-/// The three focusable panes, in cycle order.
+/// The focusable panes. `PaneId` owns the navigation methods; `Pane` remains
+/// the name the rest of the interface uses.
+pub use super::state::PaneId as Pane;
+
+/// The equaliser presets the deck cycles through.
+pub const EQ_PRESETS: &[&str] = &[
+    "Default",
+    "Flat",
+    "Voice_Frequency",
+    "Male_Voice",
+    "Female_Voice",
+    "Male_and_Female_Voices",
+    "Telephone",
+    "Headphones",
+    "Live",
+    "Bass",
+    "Treble",
+];
+
+/// One clickable region drawn by the renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pane {
-    Queue,
-    Recent,
-    Log,
+pub struct UiHit {
+    pub rect: Rect,
+    pub action: UiAction,
 }
 
-impl Pane {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Queue => "queue",
-            Self::Recent => "recent",
-            Self::Log => "log",
-        }
-    }
+/// A pointer action that does not belong to the playback vocabulary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiAction {
+    Global(GlobalTab),
+    TabNext,
+    TabPrevious,
+    EditMode,
+    ToggleMinimal,
+    Play,
+    Pause,
+    Stop,
+    PlayPause,
+    PrevFile,
+    NextFile,
+    SpeedCycle,
+    SeekBar,
+    VolumeBar,
+    ToggleLoop,
+    CycleEq,
+    ToggleVisible(PaneId),
+    ToggleCollapse(PaneId),
+    ShowAllPanes,
+    FocusPane(PaneId),
+    Util(UtilTab),
+    ToggleHelp,
+    OpenPalette,
+    StampLine,
+    NextPane,
+    QueueItem(usize),
+    RecentItem(usize),
+    LogItem(usize),
+    FileItem(usize),
+    SettingItem(usize),
+    PaletteItem(usize),
+    BrowserItem(usize),
+}
 
-    pub fn next(self) -> Self {
-        match self {
-            Self::Queue => Self::Recent,
-            Self::Recent => Self::Log,
-            Self::Log => Self::Queue,
-        }
-    }
+/// One runtime setting in the Settings tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingId {
+    StatusPane,
+    RecentPane,
+    LogTab,
+    WhichKey,
+    Mouse,
+    Waveform,
+    Minimal,
+}
 
-    pub fn previous(self) -> Self {
-        match self {
-            Self::Queue => Self::Log,
-            Self::Recent => Self::Queue,
-            Self::Log => Self::Recent,
-        }
-    }
+/// A Settings-tab row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingItem {
+    pub id: SettingId,
+    pub label: &'static str,
+    pub on: bool,
+}
+
+/// A Files-tab row, assembled from the current job, queue and recent lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRow {
+    pub path: PathBuf,
+    pub name: String,
+    pub position: String,
+    pub status: String,
+    pub current: bool,
 }
 
 /// Everything the transport screen displays.
@@ -81,6 +143,9 @@ pub struct TransportView {
     pub eq_notch: bool,
     /// The action most recently dispatched, whatever its source.
     pub last_action: Option<String>,
+    /// Decoded waveform peaks and the file they belong to.
+    pub peaks: Option<Vec<u8>>,
+    pub peaks_file: Option<String>,
     /// The last command received from the LibreOffice extension.
     pub last_extension_request: Option<String>,
     /// Whether the Writer listener is running.
@@ -110,6 +175,8 @@ impl TransportView {
             eq_high_pass: false,
             eq_low_pass: false,
             eq_notch: false,
+            peaks: None,
+            peaks_file: None,
             last_action: None,
             last_extension_request: None,
             extension_connected: false,
@@ -214,7 +281,7 @@ impl PanelsView {
             queue_selected: 0,
             recent: Vec::new(),
             recent_selected: 0,
-            focus: Pane::Queue,
+            focus: Pane::Status,
             log_offset: 0,
         }
     }
@@ -233,6 +300,7 @@ pub struct HelpOverlay {
 }
 
 /// The application state the event loop owns.
+#[derive(Debug, Clone)]
 pub struct App {
     pub view: TransportView,
     pub panels: PanelsView,
@@ -249,10 +317,31 @@ pub struct App {
     pub search_filter: Option<String>,
     pub command_suggestions: Vec<Suggestion>,
     pub completion_index: Option<usize>,
+    /// Command-palette sub-mode: `false` = insert (typing), `true` = normal
+    /// (`j`/`k` scroll the suggestions, `i` returns to insert, `esc` closes).
+    pub palette_normal: bool,
+    /// Directory the browser starts in when no file is open. Set from
+    /// `--start-dir` / `STENORA_START_DIR` (the LibreOffice `FsStart` macro
+    /// passes the Writer document's folder), falling back to the process
+    /// working directory and then `$HOME`.
+    pub start_dir: Option<PathBuf>,
     pub mouse_enabled: bool,
     /// A requested capture change the event loop must apply to the terminal.
     pub pending_mouse: Option<bool>,
     pub defaults: ActionDefaults,
+    // ── reference interface state ──────────────────────────────────────
+    pub global: GlobalTab,
+    pub util: UtilTab,
+    pub panes: [PaneState; 2],
+    pub minimal: bool,
+    pub show_wave: bool,
+    pub hits: Vec<UiHit>,
+    pub pane_rects: [Rect; 2],
+    pub files_selected: usize,
+    pub settings_selected: usize,
+    pub browser_rect: Option<Rect>,
+    pub help_rect: Option<Rect>,
+    pub palette_rect: Option<Rect>,
 }
 
 impl App {
@@ -286,9 +375,30 @@ impl App {
             search_filter: None,
             command_suggestions: Vec::new(),
             completion_index: None,
+            palette_normal: false,
+            start_dir: None,
             mouse_enabled,
             pending_mouse: None,
             defaults: ActionDefaults::default(),
+            global: GlobalTab::Transcription,
+            util: UtilTab::Status,
+            panes: [
+                if layout.show_status {
+                    PaneState::visible()
+                } else {
+                    PaneState::hidden()
+                },
+                PaneState::visible(),
+            ],
+            minimal: false,
+            show_wave: true,
+            hits: Vec::new(),
+            pane_rects: [Rect::default(); 2],
+            files_selected: 0,
+            settings_selected: 0,
+            browser_rect: None,
+            help_rect: None,
+            palette_rect: None,
         }
     }
 
@@ -381,7 +491,17 @@ impl App {
         match event {
             Event::File { path } => {
                 self.view.file = Some(path.clone());
+                // Peaks from the previous file are never drawn for this one.
+                self.view.peaks = None;
+                self.view.peaks_file = None;
                 self.push_message(format!("file: {path}"));
+            }
+            Event::Peaks { path, peaks } => {
+                // Stale peaks for another file are ignored, not drawn.
+                if self.view.file.as_deref() == Some(path.as_str()) {
+                    self.view.peaks = Some(peaks.clone());
+                    self.view.peaks_file = Some(path.clone());
+                }
             }
             Event::State { state } => {
                 self.view.state = *state;
@@ -563,77 +683,160 @@ impl App {
         self.selected_recent().map(|entry| entry.filename.clone())
     }
 
+    /// The state of one workspace pane.
+    pub fn pane(&self, pane: Pane) -> PaneState {
+        self.panes[pane.index()]
+    }
+
+    pub fn pane_mut(&mut self, pane: Pane) -> &mut PaneState {
+        &mut self.panes[pane.index()]
+    }
+
+    /// Show a pane, making it focusable again.
+    pub fn show_pane(&mut self, pane: Pane) {
+        self.pane_mut(pane).visible = true;
+        self.dirty = true;
+    }
+
+    /// Cycle the focus through the panes that are currently visible.
+    fn visible_focus(&self, forward: bool) -> Pane {
+        let visible: Vec<Pane> = Pane::FOCUS_ORDER
+            .iter()
+            .copied()
+            .filter(|pane| self.pane(*pane).visible)
+            .collect();
+        if visible.is_empty() {
+            return Pane::Status;
+        }
+        let current = visible
+            .iter()
+            .position(|pane| *pane == self.panels.focus)
+            .unwrap_or(0);
+        let next = if forward {
+            (current + 1) % visible.len()
+        } else {
+            (current + visible.len() - 1) % visible.len()
+        };
+        visible[next]
+    }
+
     /// Focus the next pane.
     pub fn focus_next(&mut self) {
-        self.panels.focus = self.panels.focus.next();
+        self.panels.focus = self.visible_focus(true);
+        self.dirty = true;
         self.push_message(format!("focus: {}", self.panels.focus.label()));
     }
 
     /// Focus the previous pane.
     pub fn focus_previous(&mut self) {
-        self.panels.focus = self.panels.focus.previous();
+        self.panels.focus = self.visible_focus(false);
+        self.dirty = true;
         self.push_message(format!("focus: {}", self.panels.focus.label()));
     }
 
-    /// Focus one pane explicitly.
+    /// Focus one pane explicitly. A hidden pane is shown first.
     pub fn focus(&mut self, pane: Pane) {
+        self.show_pane(pane);
         self.panels.focus = pane;
+        self.dirty = true;
         self.push_message(format!("focus: {}", pane.label()));
     }
 
     /// Focus a pane without adding a log entry, for pointer gestures where
     /// the gesture itself is the message.
     pub fn focus_quietly(&mut self, pane: Pane) {
+        if !self.pane(pane).visible {
+            self.pane_mut(pane).visible = true;
+        }
         if self.panels.focus != pane {
             self.panels.focus = pane;
         }
         self.dirty = true;
     }
 
-    /// Move the focused list selection or log scroll position.
-    pub fn move_selection(&mut self, delta: isize) {
-        match self.panels.focus {
-            Pane::Queue => {
-                self.panels.queue_selected = step_selection(
-                    self.panels.queue_selected,
-                    self.queue_indices().len(),
-                    delta,
-                )
+    /// Focus the utility pane and select one of its sub-tabs.
+    pub fn focus_util(&mut self, util: UtilTab) {
+        if util == UtilTab::Log && !self.layout.show_log {
+            self.layout.show_log = true;
+        }
+        self.util = util;
+        self.focus(Pane::Status);
+    }
+
+    /// Move the cursor by `delta` rows — lexi-tui's `nav()`.
+    ///
+    /// `j`/`Down` is `nav(+1)`, `k`/`Up` is `nav(-1)`. The destination
+    /// depends on the global tab first, then the focused pane and its
+    /// sub-tab, exactly as in lexi-tui. In the log, `nav(+1)` moves
+    /// toward the newest line (down) and `nav(-1)` toward older lines,
+    /// matching a cursor moving down/up through the messages.
+    pub fn nav(&mut self, delta: isize) {
+        match self.global {
+            GlobalTab::Files => self.move_file_selection(delta),
+            GlobalTab::Settings => self.move_setting_selection(delta),
+            GlobalTab::About => {}
+            GlobalTab::Transcription => {
+                if self.minimal {
+                    return;
+                }
+                match self.panels.focus {
+                    Pane::Recent => {
+                        self.panels.recent_selected = step_selection(
+                            self.panels.recent_selected,
+                            self.recent_indices().len(),
+                            delta,
+                        )
+                    }
+                    Pane::Status => match self.util {
+                        UtilTab::Queue => {
+                            self.panels.queue_selected = step_selection(
+                                self.panels.queue_selected,
+                                self.queue_indices().len(),
+                                delta,
+                            )
+                        }
+                        UtilTab::Log => self.scroll_log(-delta),
+                        UtilTab::Status => {}
+                    },
+                }
             }
-            Pane::Recent => {
-                self.panels.recent_selected = step_selection(
-                    self.panels.recent_selected,
-                    self.recent_indices().len(),
-                    delta,
-                )
-            }
-            Pane::Log => self.scroll_log(delta),
         }
         self.dirty = true;
+    }
+
+    /// Legacy name for the snapshot tests: visible `j/k` movement.
+    pub fn move_selection(&mut self, delta: isize) {
+        self.nav(delta);
+    }
+
+    /// Jump to the first row (`gg`) or the last row (`G`).
+    pub fn nav_edge(&mut self, bottom: bool) {
+        self.nav(if bottom { 100_000 } else { -100_000 });
     }
 
     /// Select the first row, or the top of the log.
     pub fn selection_top(&mut self) {
-        match self.panels.focus {
-            Pane::Queue => self.panels.queue_selected = 0,
-            Pane::Recent => self.panels.recent_selected = 0,
-            Pane::Log => {
-                self.panels.log_offset = self.view.messages.len().saturating_sub(1);
-            }
-        }
-        self.dirty = true;
+        self.nav_edge(false);
     }
 
     /// Select the last row, or the bottom of the log.
     pub fn selection_bottom(&mut self) {
+        self.nav_edge(true);
+    }
+
+    /// `h`/`l`: move between the sub-tabs of the focused pane, or between
+    /// the global tabs when outside the transcription workspace.
+    pub fn sub_tab(&mut self, forward: bool) {
+        if self.global != GlobalTab::Transcription {
+            self.cycle_global(forward);
+            return;
+        }
+        if self.minimal {
+            return;
+        }
         match self.panels.focus {
-            Pane::Queue => {
-                self.panels.queue_selected = self.queue_indices().len().saturating_sub(1)
-            }
-            Pane::Recent => {
-                self.panels.recent_selected = self.recent_indices().len().saturating_sub(1)
-            }
-            Pane::Log => self.panels.log_offset = 0,
+            Pane::Status => self.cycle_util(forward),
+            Pane::Recent => {}
         }
         self.dirty = true;
     }
@@ -650,6 +853,323 @@ impl App {
     pub fn scroll_log_page(&mut self, up: bool) {
         let page = usize::try_from(self.layout.log_height).unwrap_or(8).max(1);
         self.scroll_log(if up { page as isize } else { -(page as isize) });
+    }
+
+    // ------------------------------------------------------------------
+    // Global tabs, panes and the reference layout
+    // ------------------------------------------------------------------
+
+    /// Switch to a global tab.
+    pub fn set_global(&mut self, tab: GlobalTab) {
+        if self.global != tab {
+            self.global = tab;
+            self.push_message(format!("tab: {}", tab.title()));
+            self.dirty = true;
+        }
+    }
+
+    /// Cycle the global tabs.
+    pub fn cycle_global(&mut self, forward: bool) {
+        let tab = if forward {
+            self.global.next()
+        } else {
+            self.global.previous()
+        };
+        self.set_global(tab);
+    }
+
+    /// Cycle the Status pane's sub-tabs.
+    pub fn cycle_util(&mut self, forward: bool) {
+        let next = if forward {
+            self.util.next()
+        } else {
+            self.util.previous()
+        };
+        self.focus_util(next);
+        self.dirty = true;
+    }
+
+    /// Show or hide a workspace pane.
+    pub fn toggle_pane_visible(&mut self, pane: Pane) {
+        {
+            let state = self.pane_mut(pane);
+            state.visible = !state.visible;
+            if !state.visible {
+                state.collapsed = false;
+            }
+        }
+        if !self.pane(self.panels.focus).visible {
+            self.panels.focus = self.visible_focus(true);
+        }
+        self.push_message(format!(
+            "pane {}: {}",
+            pane.label(),
+            if self.pane(pane).visible {
+                "visible"
+            } else {
+                "hidden"
+            }
+        ));
+        self.dirty = true;
+    }
+
+    /// Collapse or expand a pane.
+    pub fn toggle_pane_collapse(&mut self, pane: Pane) {
+        self.show_pane(pane);
+        let collapsed = {
+            let state = self.pane_mut(pane);
+            state.collapsed = !state.collapsed;
+            state.collapsed
+        };
+        self.push_message(format!(
+            "pane {}: {}",
+            pane.label(),
+            if collapsed { "collapsed" } else { "expanded" }
+        ));
+        self.dirty = true;
+    }
+
+    /// Bring every pane back.
+    pub fn show_all_panes(&mut self) {
+        for pane in [Pane::Status, Pane::Recent] {
+            self.pane_mut(pane).visible = true;
+            self.pane_mut(pane).collapsed = false;
+        }
+        self.dirty = true;
+    }
+
+    /// Toggle the minimal playback-only view.
+    pub fn toggle_minimal(&mut self) {
+        self.minimal = !self.minimal;
+        self.push_message(format!(
+            "minimal view: {}",
+            if self.minimal { "on" } else { "off" }
+        ));
+        self.dirty = true;
+    }
+
+    /// Cycle Normal → Insert → Visual → Normal. The reference's mode chip is
+    /// clickable even though text entry still belongs to the Writer extension.
+    pub fn cycle_mode(&mut self) {
+        let mode = match self.keys.mode() {
+            Mode::Normal => Mode::Insert,
+            Mode::Insert => Mode::Visual,
+            Mode::Visual | Mode::Command | Mode::Search => Mode::Normal,
+        };
+        self.keys.set_mode(mode);
+        self.view.mode = mode;
+        self.push_message(format!("mode: {}", mode.label()));
+        self.dirty = true;
+    }
+
+    /// Open the command palette.
+    pub fn open_palette(&mut self) {
+        self.keys.set_mode(Mode::Command);
+        self.view.mode = Mode::Command;
+        self.begin_command();
+        self.dirty = true;
+    }
+
+    /// Replace the command line with one completion candidate.
+    pub fn apply_palette(&mut self, index: usize) {
+        let Some(suggestion) = self.command_suggestions.get(index).cloned() else {
+            return;
+        };
+        command::apply(&mut self.command, &suggestion.value);
+        self.completion_index = Some(index);
+        self.refresh_command_suggestions();
+        self.dirty = true;
+    }
+
+    /// The command-palette rows.
+    pub fn palette_items(&self) -> Vec<Suggestion> {
+        self.command_suggestions.clone()
+    }
+
+    /// The runtime settings shown in the Settings tab.
+    pub fn settings(&self) -> Vec<SettingItem> {
+        vec![
+            SettingItem {
+                id: SettingId::StatusPane,
+                label: "Status pane visible",
+                on: self.pane(Pane::Status).visible,
+            },
+            SettingItem {
+                id: SettingId::RecentPane,
+                label: "Recent pane visible",
+                on: self.pane(Pane::Recent).visible,
+            },
+            SettingItem {
+                id: SettingId::LogTab,
+                label: "Log tab in the status pane",
+                on: self.layout.show_log,
+            },
+            SettingItem {
+                id: SettingId::WhichKey,
+                label: "Which-key hints",
+                on: self.layout.show_which_key,
+            },
+            SettingItem {
+                id: SettingId::Mouse,
+                label: "Mouse capture",
+                on: self.mouse_enabled,
+            },
+            SettingItem {
+                id: SettingId::Waveform,
+                label: "Deck waveform",
+                on: self.show_wave,
+            },
+            SettingItem {
+                id: SettingId::Minimal,
+                label: "Minimal view",
+                on: self.minimal,
+            },
+        ]
+    }
+
+    /// The setting under a row index.
+    pub fn selected_setting(&self) -> Option<SettingItem> {
+        self.settings().get(self.settings_selected).cloned()
+    }
+
+    pub fn move_setting_selection(&mut self, delta: isize) {
+        let len = self.settings().len();
+        self.settings_selected = step_selection(self.settings_selected, len, delta);
+        self.dirty = true;
+    }
+
+    pub fn setting_top(&mut self) {
+        self.settings_selected = 0;
+        self.dirty = true;
+    }
+
+    pub fn setting_bottom(&mut self) {
+        self.settings_selected = self.settings().len().saturating_sub(1);
+        self.dirty = true;
+    }
+
+    /// Flip one runtime setting.
+    pub fn toggle_setting(&mut self, index: usize) {
+        let Some(setting) = self.settings().get(index).cloned() else {
+            return;
+        };
+        self.settings_selected = index;
+        match setting.id {
+            SettingId::StatusPane => self.toggle_pane_visible(Pane::Status),
+            SettingId::RecentPane => self.toggle_pane_visible(Pane::Recent),
+            SettingId::LogTab => {
+                self.layout.show_log = !self.layout.show_log;
+                if !self.layout.show_log && self.util == UtilTab::Log {
+                    self.util = UtilTab::Status;
+                }
+                self.push_message(format!(
+                    "log tab: {}",
+                    if self.layout.show_log { "on" } else { "off" }
+                ));
+            }
+            SettingId::WhichKey => {
+                self.layout.show_which_key = !self.layout.show_which_key;
+                self.push_message(format!(
+                    "which-key hints: {}",
+                    if self.layout.show_which_key { "on" } else { "off" }
+                ));
+            }
+            SettingId::Mouse => self.request_mouse(None),
+            SettingId::Waveform => {
+                self.show_wave = !self.show_wave;
+                self.push_message(format!(
+                    "deck waveform: {}",
+                    if self.show_wave { "on" } else { "off" }
+                ));
+            }
+            SettingId::Minimal => self.toggle_minimal(),
+        }
+        self.dirty = true;
+    }
+
+    /// The Files-tab rows: the current job first, then queue and recent files.
+    pub fn file_rows(&self) -> Vec<FileRow> {
+        let mut rows: Vec<FileRow> = Vec::new();
+        let mut seen: Vec<PathBuf> = Vec::new();
+
+        if let Some(path) = self.view.file.as_ref().map(PathBuf::from) {
+            let current = self.view.state_label().to_ascii_lowercase();
+            rows.push(FileRow {
+                name: file_name(&path),
+                path: path.clone(),
+                position: self.view.position_label(),
+                status: current,
+                current: true,
+            });
+            seen.push(path);
+        }
+
+        for entry in &self.panels.queue {
+            if seen.contains(&entry.filename) {
+                continue;
+            }
+            let status = entry
+                .status
+                .map(|status| status.label())
+                .unwrap_or_else(|| "queued".to_string());
+            rows.push(FileRow {
+                name: file_name(&entry.filename),
+                path: entry.filename.clone(),
+                position: "--:--.---".to_string(),
+                status,
+                current: false,
+            });
+            seen.push(entry.filename.clone());
+        }
+
+        for entry in &self.panels.recent {
+            if seen.contains(&entry.filename) {
+                continue;
+            }
+            rows.push(FileRow {
+                name: file_name(&entry.filename),
+                path: entry.filename.clone(),
+                position: entry.position.clone(),
+                status: "recent".to_string(),
+                current: false,
+            });
+            seen.push(entry.filename.clone());
+        }
+
+        rows.retain(|row| {
+            self.matches_filter(&row.name)
+                || self.matches_filter(&row.position)
+                || self.matches_filter(&row.status)
+        });
+        rows
+    }
+
+    /// The Files-tab selection.
+    pub fn selected_file(&self) -> Option<FileRow> {
+        let rows = self.file_rows();
+        rows.get(self.files_selected).cloned()
+    }
+
+    pub fn move_file_selection(&mut self, delta: isize) {
+        let len = self.file_rows().len();
+        self.files_selected = step_selection(self.files_selected, len, delta);
+        self.dirty = true;
+    }
+
+    pub fn file_top(&mut self) {
+        self.files_selected = 0;
+        self.dirty = true;
+    }
+
+    pub fn file_bottom(&mut self) {
+        self.files_selected = self.file_rows().len().saturating_sub(1);
+        self.dirty = true;
+    }
+
+    /// The queue/log/recent rows, clamped after data changes.
+    pub fn normalize_file_selection(&mut self) {
+        self.files_selected = clamp_selection(self.files_selected, self.file_rows().len());
+        self.settings_selected = clamp_selection(self.settings_selected, self.settings().len());
     }
 
     /// Set the search filter and reset both selections to the first row.
@@ -676,6 +1196,7 @@ impl App {
             clamp_selection(self.panels.queue_selected, self.queue_indices().len());
         self.panels.recent_selected =
             clamp_selection(self.panels.recent_selected, self.recent_indices().len());
+        self.normalize_file_selection();
     }
 
     // ------------------------------------------------------------------
@@ -731,6 +1252,7 @@ impl App {
     pub fn leave_input_mode(&mut self) {
         self.command_suggestions.clear();
         self.completion_index = None;
+        self.palette_normal = false;
         self.keys.set_mode(Mode::Normal);
         self.view.mode = Mode::Normal;
         self.dirty = true;
@@ -739,7 +1261,53 @@ impl App {
     fn begin_command(&mut self) {
         self.command.begin("");
         self.completion_index = None;
+        self.palette_normal = false;
         self.refresh_command_suggestions();
+    }
+
+    /// Move the highlighted command-palette suggestion by `delta` rows.
+    pub fn palette_move(&mut self, delta: isize) {
+        if self.command_suggestions.is_empty() {
+            return;
+        }
+        let len = self.command_suggestions.len();
+        // The renderer highlights row 0 when nothing is selected yet.
+        let base = self.completion_index.unwrap_or(0) as isize;
+        let index = (base + delta).clamp(0, len as isize - 1) as usize;
+        self.completion_index = Some(index);
+        self.dirty = true;
+    }
+
+    /// Enter in the palette: accept the highlighted suggestion when the
+    /// typed token is only a prefix of it, otherwise return the line to
+    /// submit. Returns `Some(line)` to submit, or `None` when the line was
+    /// completed in place and the palette should stay open (so e.g.
+    /// `uti<enter>` becomes `util` instead of `unknown command "uti"`).
+    pub fn palette_enter(&mut self) -> Option<String> {
+        self.refresh_command_suggestions();
+        if self.command_suggestions.is_empty() {
+            return Some(self.command_text().to_string());
+        }
+        let (start, end) = super::input::token_range(self.command_text(), self.command.cursor());
+        let token = self.command_text()[start..end].to_string();
+        let before = self.command_text()[..start].trim_end().to_string();
+        if token.is_empty() && before.is_empty() {
+            return Some(self.command_text().to_string());
+        }
+        // An exact token (or any exact suggestion) submits as typed.
+        if self
+            .command_suggestions
+            .iter()
+            .any(|suggestion| suggestion.value == token)
+        {
+            return Some(self.command_text().to_string());
+        }
+        let index = self
+            .completion_index
+            .unwrap_or(0)
+            .min(self.command_suggestions.len() - 1);
+        self.apply_palette(index);
+        None
     }
 
     fn begin_search(&mut self) {
@@ -778,7 +1346,13 @@ impl App {
     // File browser
     // ------------------------------------------------------------------
 
-    /// Open the browser at a path, the current file's directory, or home.
+    /// Set the browser's fallback start directory (see `start_dir`).
+    pub fn set_start_dir(&mut self, start_dir: Option<PathBuf>) {
+        self.start_dir = start_dir.filter(|dir| dir.is_dir());
+    }
+
+    /// Open the browser at a path, the current file's directory, the
+    /// configured start directory, the working directory, or home.
     pub fn open_browser(&mut self, path: Option<PathBuf>) {
         self.browser = Some(match path {
             Some(path) if path.is_file() => FileBrowser::new(
@@ -787,7 +1361,10 @@ impl App {
                     .unwrap_or_else(|| PathBuf::from(".")),
             ),
             Some(path) => FileBrowser::new(path),
-            None => FileBrowser::for_current_file(self.view.file.as_deref().map(Path::new)),
+            None => FileBrowser::for_current_file_starting_at(
+                self.view.file.as_deref().map(Path::new),
+                self.start_dir.as_deref(),
+            ),
         });
         self.dirty = true;
     }
@@ -929,4 +1506,10 @@ fn step_selection(selected: usize, len: usize, delta: isize) -> usize {
         return 0;
     }
     (selected as isize + delta).clamp(0, len as isize - 1) as usize
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string())
 }

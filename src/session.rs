@@ -355,6 +355,7 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
         Event::EqPresets { presets } => format!("eq presets: {}", presets.join(", ")),
         Event::Queue { state } => render_queue(state),
         Event::Recent { entries } => format!("recent: {} entries", entries.len()),
+        Event::Peaks { path, peaks } => format!("peaks: {path} ({} buckets)", peaks.len()),
         Event::Ended { reason } => format!("ended: {reason}"),
         Event::Error { message } => format!("error: {message}"),
         Event::Notice { message } => format!("notice: {message}"),

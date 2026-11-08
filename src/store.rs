@@ -1,6 +1,6 @@
 //! SQLite-backed style lookup, job records and the recent-file list.
 //!
-//! The schema keeps the Footswitch3 table and column names so an old database
+//! The schema keeps the legacy transcription driver table and column names so an old database
 //! remains readable. A fresh database is created with the steady-state 8.6.0
 //! layout and `PRAGMA user_version = 2`; later tickets add migrations in
 //! version order. WAL mode and a busy timeout let a stateless CLI command read
@@ -13,8 +13,8 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::domain::{
-    Job, JobStatus, JobStore, LoggedSentence, QueueAddOutcome, QueueEntry, RecentEntry, Silence,
-    StoreError, MAX_QUEUE_ENTRIES,
+    CachedPeaks, FileFingerprint, Job, JobStatus, JobStore, LoggedSentence, QueueAddOutcome,
+    QueueEntry, RecentEntry, Silence, StoreError, MAX_QUEUE_ENTRIES,
 };
 use crate::proto::writer::{ClientRecord, FinishedJob, InvoiceInfo, WriterData};
 use crate::style::{ClientStyle, StyleStore, StyleType};
@@ -27,10 +27,11 @@ use crate::timestamp::StampStyle;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The schema version this build understands.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_V1: &str = include_str!("schema.sql");
 const SCHEMA_V2: &str = include_str!("schema_v2.sql");
+const SCHEMA_V3: &str = include_str!("schema_v3.sql");
 
 /// Columns the reference adds with `ALTER TABLE` on older databases. A fresh
 /// database already has them; this keeps a 6.0/8.0-era file readable.
@@ -532,6 +533,45 @@ impl JobStore for SqliteJobStore {
             .map_err(Self::error)?;
         Ok(deleted > 0)
     }
+
+    fn peaks(&self, path: &Path) -> Result<Option<CachedPeaks>, StoreError> {
+        let (key, uri) = key_variants(path);
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT size, mtime, data FROM Peaks WHERE AudioFile = ?1 OR AudioFile = ?2 LIMIT 1",
+            )
+            .map_err(Self::error)?;
+        let row = statement
+            .query_row([key, uri], |row| {
+                let size: i64 = row.get(0)?;
+                let mtime: i64 = row.get(1)?;
+                let data: Vec<u8> = row.get(2)?;
+                Ok((size, mtime, data))
+            })
+            .optional()
+            .map_err(Self::error)?;
+        Ok(row.map(|(size, mtime, data)| CachedPeaks {
+            fingerprint: FileFingerprint { size, mtime },
+            peaks: data,
+        }))
+    }
+
+    fn replace_peaks(
+        &mut self,
+        path: &Path,
+        fingerprint: FileFingerprint,
+        peaks: &[u8],
+    ) -> Result<(), StoreError> {
+        let stored_key = self.stored_job_key(path)?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO Peaks (AudioFile, size, mtime, data) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![stored_key, fingerprint.size, fingerprint.mtime, peaks],
+            )
+            .map_err(Self::error)?;
+        Ok(())
+    }
 }
 
 impl SqliteJobStore {
@@ -810,6 +850,11 @@ fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
             .execute_batch(SCHEMA_V2)
             .map_err(SqliteJobStore::error)?;
     }
+    if version < 3 {
+        transaction
+            .execute_batch(SCHEMA_V3)
+            .map_err(SqliteJobStore::error)?;
+    }
     transaction
         .pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(SqliteJobStore::error)?;
@@ -1021,7 +1066,7 @@ fn ranged(row: &rusqlite::Row<'_>, index: usize, max: i64) -> rusqlite::Result<i
 }
 
 /// The reference strips `#` from both ends of a colour and then treats the
-/// remaining value as hex or a name from `footswitch.colours`. Name-to-hex
+/// remaining value as hex or a name from `the legacy colours file`. Name-to-hex
 /// mapping belongs to the insertion path; the timestamp path only needs the
 /// stripped value.
 fn colour(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<String> {
@@ -1122,8 +1167,8 @@ mod tests {
         for (table, columns) in &legacy {
             assert_eq!(fresh.get(table), Some(columns), "{table} changed");
         }
-        // The monitoring table is the one deliberate addition, in its own
-        // version-2 migration; the legacy fixture stays a pure 8.6.0 layout.
+        // The monitoring (v2) and peaks (v3) tables are deliberate additions;
+        // the legacy fixture stays a pure 8.6.0 layout.
         assert_eq!(
             fresh.get("Words"),
             Some(&vec![
@@ -1132,10 +1177,20 @@ mod tests {
                 "words".to_string()
             ])
         );
-        assert_eq!(fresh.len(), legacy.len() + 1);
+        assert_eq!(
+            fresh.get("Peaks"),
+            Some(&vec![
+                "AudioFile".to_string(),
+                "size".to_string(),
+                "mtime".to_string(),
+                "data".to_string()
+            ])
+        );
+        assert_eq!(fresh.len(), legacy.len() + 2);
 
         let mut expected_triggers = trigger_names(&fixture);
         expected_triggers.push("Fs3WordsT1".to_string());
+        expected_triggers.push("Fs3PeaksT1".to_string());
         expected_triggers.sort();
         assert_eq!(trigger_names(&store.conn), expected_triggers);
     }
@@ -1398,6 +1453,31 @@ mod tests {
         assert_eq!(silences[1].start_ms, 3_723_000.0);
         assert_eq!(silences[1].end_ms, 3_739_000.0);
         assert_eq!(silences[1].jump_target().as_f64(), 3_723_000.0);
+    }
+
+    #[test]
+    fn peaks_round_trip_and_replace_on_repeat() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let audio = Path::new("/media/tone.flac");
+
+        assert!(store.peaks(audio).expect("empty").is_none());
+
+        let fingerprint = FileFingerprint { size: 42, mtime: 7 };
+        store
+            .replace_peaks(audio, fingerprint, &[1, 2, 3])
+            .expect("insert");
+        let cached = store.peaks(audio).expect("read").expect("cached");
+        assert_eq!(cached.fingerprint, fingerprint);
+        assert_eq!(cached.peaks, vec![1, 2, 3]);
+
+        store
+            .replace_peaks(audio, fingerprint, &[9, 8])
+            .expect("replace");
+        assert_eq!(
+            store.peaks(audio).expect("read").expect("cached").peaks,
+            vec![9, 8]
+        );
     }
 
     #[test]

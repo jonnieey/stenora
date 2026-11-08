@@ -1,6 +1,6 @@
 //! Persistent job records and the recent-file list.
 //!
-//! The names and meanings follow the Footswitch3 schema (`Fs3`, `Recent`), so
+//! The names and meanings follow the legacy transcription driver schema (`Fs3`, `Recent`), so
 //! old databases stay readable and the `stenora db` commands can inspect them.
 //! Only the fields Stenora actually maintains are modelled; the legacy
 //! `Time_stamp` column is carried through unchanged because it is dead in the
@@ -325,6 +325,21 @@ pub struct LoggedSentence {
     pub words: String,
 }
 
+/// File size + modification time, used to invalidate cached peaks when the
+/// audio file changes on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct FileFingerprint {
+    pub size: i64,
+    pub mtime: i64,
+}
+
+/// Cached waveform peaks for one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedPeaks {
+    pub fingerprint: FileFingerprint,
+    pub peaks: Vec<u8>,
+}
+
 /// Persistence the engine needs for job records and recent files.
 pub trait JobStore {
     /// The job for `path`, or `None` when it has never been opened.
@@ -366,6 +381,21 @@ pub trait JobStore {
     /// Delete a job row. The legacy cascade triggers then remove its queue,
     /// recent, note, silence, encrypted and bookmark rows.
     fn delete_job(&mut self, path: &Path) -> Result<bool, StoreError>;
+
+    /// Cached peaks for a file, when the stored fingerprint matches.
+    fn peaks(&self, _path: &Path) -> Result<Option<CachedPeaks>, StoreError> {
+        Ok(None)
+    }
+
+    /// Replace the cached peaks for a file. Failures are never cached.
+    fn replace_peaks(
+        &mut self,
+        _path: &Path,
+        _fingerprint: FileFingerprint,
+        _peaks: &[u8],
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 /// A store that remembers nothing, used by engine tests that only care about
@@ -420,6 +450,19 @@ impl JobStore for NoopJobStore {
 
     fn delete_job(&mut self, _path: &Path) -> Result<bool, StoreError> {
         Ok(false)
+    }
+
+    fn peaks(&self, _path: &Path) -> Result<Option<CachedPeaks>, StoreError> {
+        Ok(None)
+    }
+
+    fn replace_peaks(
+        &mut self,
+        _path: &Path,
+        _fingerprint: FileFingerprint,
+        _peaks: &[u8],
+    ) -> Result<(), StoreError> {
+        Ok(())
     }
 }
 
