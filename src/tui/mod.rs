@@ -87,6 +87,7 @@ pub fn run<P: Player, S: JobStore, C: Clock>(
         options.keymap.clone(),
     );
     app.set_defaults(options.defaults);
+    app.notifier = std::sync::Arc::new(crate::notify::SystemNotifier);
     app.set_start_dir(options.start_dir.clone());
     for notice in &options.notices {
         app.report(notice.clone());
@@ -98,9 +99,16 @@ pub fn run<P: Player, S: JobStore, C: Clock>(
     if let Some(protocol) = protocol.as_deref_mut() {
         protocol.on_file_opened(engine);
     }
-    app.apply_events(&engine.handle(Command::Status)?);
-    app.apply_events(&engine.handle(Command::Action(Action::QueueList))?);
-    app.apply_events(&engine.handle(Command::Recent)?);
+    for command in [
+        Command::Status,
+        Command::Action(Action::QueueList),
+        Command::Recent,
+    ] {
+        match engine.handle(command) {
+            Ok(events) => app.apply_events(&events),
+            Err(error) => app.report_error(error.to_string()),
+        }
+    }
 
     install_panic_hook();
     let mut terminal = TerminalGuard::start(app.mouse_enabled)?;
@@ -203,12 +211,14 @@ fn drain_peak_results<P: Player, S: JobStore, C: Clock>(
                 fingerprint,
                 peaks,
             } => {
-                let events = engine.handle(Command::StorePeaks {
+                match engine.handle(Command::StorePeaks {
                     path: PathBuf::from(&path),
                     fingerprint,
                     peaks,
-                })?;
-                app.apply_events(&events);
+                }) {
+                    Ok(events) => app.apply_events(&events),
+                    Err(error) => app.report_error(error.to_string()),
+                }
             }
             crate::peaks::PeakResult::Failed { path, message } => {
                 worker.mark_failed(&path);
@@ -386,8 +396,9 @@ fn dispatch_action<P: Player, S: JobStore, C: Clock>(
             // the list is cheap and keeps the pane current.
             app.apply_events(&engine.handle(Command::Recent)?);
         }
-        Err(error @ EngineError::Player(_)) => return Err(TuiError::Engine(error)),
-        Err(error) => app.report(error.to_string()),
+        // Recoverable: a failing action (including a player failure) must
+        // not close the app; report it and keep the session alive.
+        Err(error) => app.report_error(error.to_string()),
     }
     Ok(())
 }
@@ -402,8 +413,9 @@ fn open_file<P: Player, S: JobStore, C: Clock>(
             app.apply_events(&events);
             refresh_lists(engine, app, true)?;
         }
-        Err(error @ EngineError::Player(_)) => return Err(TuiError::Engine(error)),
-        Err(error) => app.report(error.to_string()),
+        // Recoverable: mpv refusing the file (for example a .txt) must not
+        // close the app; report it and keep the session alive.
+        Err(error) => app.report_error(error.to_string()),
     }
     Ok(())
 }
@@ -414,9 +426,15 @@ fn refresh_lists<P: Player, S: JobStore, C: Clock>(
     queue_too: bool,
 ) -> Result<(), TuiError> {
     if queue_too {
-        app.apply_events(&engine.handle(Command::Action(Action::QueueList))?);
+        match engine.handle(Command::Action(Action::QueueList)) {
+            Ok(events) => app.apply_events(&events),
+            Err(error) => app.report_error(error.to_string()),
+        }
     }
-    app.apply_events(&engine.handle(Command::Recent)?);
+    match engine.handle(Command::Recent) {
+        Ok(events) => app.apply_events(&events),
+        Err(error) => app.report_error(error.to_string()),
+    }
     Ok(())
 }
 

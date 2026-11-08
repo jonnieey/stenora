@@ -11,6 +11,7 @@
 //! and a help overlay.
 
 pub mod action;
+pub mod notify;
 pub mod cli;
 pub mod clock;
 pub mod config;

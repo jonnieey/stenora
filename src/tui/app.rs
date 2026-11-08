@@ -9,8 +9,11 @@ use std::path::{Path, PathBuf};
 
 use ratatui::layout::Rect;
 
+use std::sync::Arc;
+
 use crate::action::ActionDefaults;
 use crate::config::LayoutConfig;
+use crate::notify::{NoopNotifier, Notifier};
 use crate::domain::{QueueEntry, RecentEntry};
 use crate::engine::{Event, PlaybackState, QueueOrder, Status};
 use crate::keymap::{Key, KeyResult, KeySession, Keymap, Mode};
@@ -326,6 +329,9 @@ pub struct App {
     /// working directory and then `$HOME`.
     pub start_dir: Option<PathBuf>,
     pub mouse_enabled: bool,
+    /// Desktop notifications for recoverable errors. Tests use a fake or
+    /// noop backend; the real TUI installs the system notifier.
+    pub notifier: Arc<dyn Notifier>,
     /// A requested capture change the event loop must apply to the terminal.
     pub pending_mouse: Option<bool>,
     pub defaults: ActionDefaults,
@@ -378,6 +384,7 @@ impl App {
             palette_normal: false,
             start_dir: None,
             mouse_enabled,
+            notifier: Arc::new(NoopNotifier),
             pending_mouse: None,
             defaults: ActionDefaults::default(),
             global: GlobalTab::Transcription,
@@ -630,6 +637,18 @@ impl App {
     /// Show a local failure that never produced an engine event.
     pub fn report(&mut self, message: impl Into<String>) {
         self.push_message(message.into());
+    }
+
+    /// Record a recoverable error, show a desktop notification, and log it
+    /// in-app when the notification backend itself is unavailable.
+    pub fn report_error(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        self.push_message(message.clone());
+        if let Err(error) = self.notifier.notify("Stenora", &message) {
+            self.push_message(format!(
+                "desktop notification unavailable: {error}"
+            ));
+        }
     }
 
     // ------------------------------------------------------------------

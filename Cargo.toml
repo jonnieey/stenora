@@ -14,6 +14,7 @@ publish = false
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.28"
 directories = "6"
+notify-rust = "4"
 ratatui = "0.29"
 rusqlite = { version = "0.34", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

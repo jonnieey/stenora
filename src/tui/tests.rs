@@ -788,6 +788,75 @@ fn peaks_arriving_while_waveform_is_off_show_immediately_when_toggled_on() {
 }
 
 #[test]
+fn a_rejected_file_is_reported_and_notified_instead_of_exiting() {
+    use crate::engine::Engine;
+    use crate::notify::tests::FakeNotifier;
+    use crate::player::FakePlayer;
+    use std::sync::Arc;
+
+    let mut app = base_app();
+    let notifier = Arc::new(FakeNotifier::default());
+    app.notifier = Arc::clone(&notifier) as Arc<dyn crate::notify::Notifier>;
+    let mut player = FakePlayer::new();
+    player.fail_next("mpv rejected loadfile");
+    let mut engine = Engine::new(player, 100);
+
+    let outcome = super::open_file(
+        &mut engine,
+        &mut app,
+        PathBuf::from("/media/notes.txt"),
+    );
+    assert!(outcome.is_ok(), "a bad file must not close the app: {outcome:?}");
+    assert!(!app.quit);
+    assert!(app.view.file.is_none());
+    assert!(app
+        .view
+        .messages
+        .iter()
+        .any(|message| message.contains("mpv rejected loadfile")));
+    assert_eq!(
+        notifier.calls.lock().expect("lock").len(),
+        1,
+        "a desktop notification should be attempted"
+    );
+}
+
+#[test]
+fn an_unavailable_notifier_is_logged_and_the_session_continues() {
+    use crate::engine::Engine;
+    use crate::notify::tests::FakeNotifier;
+    use crate::player::FakePlayer;
+    use std::sync::Arc;
+
+    let mut app = base_app();
+    let notifier = Arc::new(FakeNotifier {
+        fail: true,
+        ..FakeNotifier::default()
+    });
+    app.notifier = Arc::clone(&notifier) as Arc<dyn crate::notify::Notifier>;
+    let mut player = FakePlayer::new();
+    player.fail_next("mpv rejected loadfile");
+    let mut engine = Engine::new(player, 100);
+
+    let outcome = super::open_file(
+        &mut engine,
+        &mut app,
+        PathBuf::from("/media/notes.txt"),
+    );
+    assert!(outcome.is_ok());
+    assert!(app
+        .view
+        .messages
+        .iter()
+        .any(|message| message.contains("desktop notification unavailable")));
+    assert!(app
+        .view
+        .messages
+        .iter()
+        .any(|message| message.contains("mpv rejected loadfile")));
+}
+
+#[test]
 fn command_parsing_covers_actions_not_bound_to_keys() {
     let defaults = crate::action::ActionDefaults::default();
     let cases = [

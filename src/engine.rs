@@ -509,12 +509,9 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
     }
 
     fn open(&mut self, path: PathBuf) -> Result<Vec<Event>, EngineError> {
-        // Switching files closes the previous playback window first, so its
-        // statistics and resume position are not lost or attributed to the
-        // new file.
-        self.finalize_job(self.position)?;
-        self.job = None;
-
+        // Prepare and load the new file before finalizing the previous job,
+        // so a rejected file (for example a .txt) leaves the current session
+        // untouched instead of closing it.
         let session = self.prepare_job(&path)?;
         // Silences are read before the load so a database failure cannot leave
         // a half-attached session, and before the player starts so automatic
@@ -534,6 +531,10 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         // Load before attaching the job: a rejected file must not leave a
         // phantom record behind.
         self.player.load(&path)?;
+        // The load succeeded, so closing the previous playback window now
+        // records its statistics and resume position without misattributing
+        // them to the new file.
+        self.finalize_job(self.position)?;
         self.job = Some(session);
         self.silences = silences;
 
@@ -2385,6 +2386,30 @@ mod tests {
             !events.iter().any(|event| matches!(event, Event::Peaks { .. })),
             "{events:?}"
         );
+    }
+
+    #[test]
+    fn a_rejected_file_keeps_the_previous_session() {
+        let mut engine = opened();
+        engine
+            .player_mut_for_test()
+            .fail_next("mpv rejected loadfile");
+        let error = engine
+            .handle(Command::Open(PathBuf::from("/media/notes.txt")))
+            .expect_err("the txt load must fail");
+        assert!(error.to_string().contains("mpv rejected loadfile"), "{error}");
+        assert_eq!(engine.status().path.as_deref(), Some("/media/tone.flac"));
+        assert_eq!(engine.status().state, PlaybackState::Playing);
+        // The surviving session still accepts playback actions.
+        let events = engine
+            .handle(Command::Action(Action::Pause))
+            .expect("pause survives");
+        assert!(matches!(
+            events.as_slice(),
+            [Event::State {
+                state: PlaybackState::Paused
+            }]
+        ));
     }
 
     #[test]
