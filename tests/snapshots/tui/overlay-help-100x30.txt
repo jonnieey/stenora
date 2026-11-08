@@ -1,30 +1,30 @@
-┌ Stenora ─────────────────────────────────────────────────────────────────────────────────────────┐
-│ File  /media/interview.flac                                                                      │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
-┌ Transp┌ Help   j/k scroll   esc close ───────────────────────────────────────────────────┐───────┐
-│01:33.2│MODES                                                                             │       │
-│███    │  NORMAL   transport, panels and prefixes                                         │       │
-│1.25x  │  INSERT   text entry for the document                                            │       │
-│       │  VISUAL   selection mode                                                         │       │
-└───────│  COMMAND  : screen commands and playback actions                                 │───────┘
-┌ Status│  SEARCH   / filter the queue and recent panes                                    │───────┐
-│ Mode  │                                                                                  │       │
-│ Extens│PANELS                                                                            │       │
-│ Messag│  tab / shift+tab   focus the next or previous pane                               │       │
-└───────│  j / k / up / down move the selection or scroll the log                          │───────┘
-┌ Queue │  g / G / home/end  first or last row                                             │───────┐
-│queue i│  enter             open the selected queue or recent file                        │       │
-│       │  d / delete        remove the selected queue entry                               │       │
-│       │  e                 open the keyboard file browser                                │       │
-│       │  R                 reload queue and recent lists                                 │       │
+  1 Tran╭ Keyboard ────────────────────────────────────────────────────────────────────────╮ORMAL ▾
+────────│ TABS                                                                             │────────
+╭───────│   1 / 2 / 3 / 4        Transcription · Files · Settings · About                  │───────╮
+│ ▤ inte│   gt / gT              next / previous tab                                       │       │
+│  ▶   ▮│   click the header     every tab is also a footer and palette action             │  2.6% │
+│▁  ┃   │                                                                                  │   ▁▃▅▆│
+│█▇▆┃▃▃▃│ WORKSPACE                                                                        │▃▄▇████│
+│▇  ┃   │   tab / shift+tab      cycle the visible panes                                   │   ▇▅▃▂│
+╰───────│   F1 / F2              show or hide Status · Recent                              │───────╯
+╭─ ⓘ Sta│   c (or ctrl+b)        collapse or expand the focused pane                       │ ◉  ▾ ─╮
+│ Mode: │   M (or ctrl+m)        minimal playback-only view                                │       │
+│ State:│   h / l, left/right    previous / next sub-tab (or tab outside Transcription)    │       │
+│ Extens│                                                                                  │       │
+│ Messag│ PANES                                                                            │       │
+│       │   j / k, up / down     move the cursor in tabs, panes and lists                  │       │
+│ Panes:│   gg / G               first / last row                                          │       │
+│       │   ctrl+d / ctrl+u      half-page down / up                                       │       │
+│       │   n / N                next / previous row                                       │       │
+│       │   enter                open a queue/recent/file row, toggle a setting            │       │
+│       │   d / delete           remove the selected queue entry                           │       │
+│       │   :browse              open the keyboard file browser                            │       │
+│       │   R                    reload the queue and recent lists                         │       │
+│       │   ctrl+t               mouse capture on/off                                      │       │
 │       │                                                                                  │       │
-└───────│FILE BROWSER                                                                      │───────┘
-┌ Log (3│  j/k or up/down    move    enter or l  open a directory or choose a file         │───────┐
-│file: /│  h or left         parent  .          toggle dotfiles                            │       │
-│state: │  a                 add the selected file to the queue                            │       │
-│linked │  esc or q          close                                                         │       │
-│       │                                                                                  │       │
-│       └──────────────────────────────────────────────────────────────────────────────────┘       │
-│                                                                                                  │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
- NORMAL   space play/pause   h/l jump   tab pane   j/k move   enter open   : command   e files   ? h
+│       │ MODES                                                                            │       │
+│       │   NORMAL   transport, panes and prefixes                                         │       │
+│       │   INSERT   text entry for the Writer document                                    │       │
+│  ?  fo│   VISUAL   selection mode                                                        │       │
+╰───────│   COMMAND  : command palette                                                     │───────╯
+  NORMAL╰──────────────────────────────────────────────────────────────────────────────────╯● Ready

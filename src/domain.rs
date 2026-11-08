@@ -254,6 +254,12 @@ impl Silence {
     pub fn end_text(&self) -> String {
         format_resume(self.end(), ResumeDisplay::Hours)
     }
+
+    /// The raw duration in seconds to three decimals, as in the TODO
+    /// table (`8.222` for an 8.222 s gap).
+    pub fn duration_text(&self) -> String {
+        format!("{:.3}", self.duration_ms / 1000.0)
+    }
 }
 
 /// The reference limits the job queue to 98 entries because its file menu
@@ -628,6 +634,7 @@ mod tests {
 
         let at_the_start = Silence::new(1_000.0, 2_000.0, 5_000.0);
         assert_eq!(at_the_start.jump_target(), Millis::ZERO);
+        assert_eq!(at_the_start.duration_text(), "5.000");
     }
 
     #[test]

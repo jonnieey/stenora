@@ -13,6 +13,7 @@ use crate::duration::parse_position;
 use super::app::Pane;
 use super::browser::expand_path;
 use super::input::{token_range, TextInput};
+use super::state::{GlobalTab, PaneId, UtilTab};
 
 /// A screen command or one or more playback actions.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +28,21 @@ pub enum UiCommand {
     Recent,
     /// Focus a panel.
     Focus(Pane),
+    /// Switch the global tab.
+    Global(GlobalTab),
+    /// Cycle the global tabs.
+    GlobalNext,
+    GlobalPrevious,
+    /// Select a Status sub-tab.
+    Util(UtilTab),
+    /// Show or hide a pane.
+    PaneVisible(PaneId, Option<bool>),
+    /// Collapse a pane.
+    PaneCollapse(PaneId),
+    /// Show every pane again.
+    ShowAllPanes,
+    /// Toggle the minimal view.
+    Minimal,
     /// Enable, disable or toggle mouse capture.
     Mouse(Option<bool>),
     /// Show the help overlay.
@@ -48,7 +64,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("open", "open a media file"),
     ("browse", "keyboard file browser"),
     ("recent", "reload recent files"),
-    ("focus", "focus queue, recent or log"),
+    ("tab", "switch transcription, files, settings or about"),
+    ("tab-next", "next global tab"),
+    ("tab-previous", "previous global tab"),
+    ("focus", "focus status or recent"),
+    ("util", "select status, queue, silences or log"),
+    ("pane", "show, hide or collapse status or recent"),
+    ("panes", "show all panes"),
+    ("minimal", "toggle the minimal view"),
     ("queue", "add, list, remove or play the queue"),
     ("mouse", "enable, disable or toggle mouse capture"),
     ("quit", "leave the screen"),
@@ -137,15 +160,46 @@ pub fn parse(line: &str, defaults: &ActionDefaults) -> Result<UiCommand, String>
             };
             Ok(UiCommand::Browse(path))
         }
-        "focus" => {
-            let target = words.get(1).ok_or("focus needs queue, recent or log")?;
-            let pane = match target.to_ascii_lowercase().as_str() {
-                "queue" => Pane::Queue,
-                "recent" => Pane::Recent,
-                "log" | "messages" => Pane::Log,
-                other => return Err(format!("unknown pane {other:?}; use queue, recent or log")),
+        "tab-next" => no_args(&words, UiCommand::GlobalNext),
+        "tab-previous" => no_args(&words, UiCommand::GlobalPrevious),
+        "tab" | "tabs" => {
+            let target = words.get(1).ok_or("tab needs transcription, files, settings or about")?;
+            let tab = GlobalTab::parse(target)
+                .ok_or(format!("unknown tab {target:?}; use transcription, files, settings or about"))?;
+            ok_exact(&words, 2, UiCommand::Global(tab))
+        }
+        "util" => {
+            let target = words.get(1).ok_or("util needs status, queue, silences or log")?;
+            let util = UtilTab::parse(target)
+                .ok_or(format!("unknown util {target:?}; use status, queue, silences or log"))?;
+            ok_exact(&words, 2, UiCommand::Util(util))
+        }
+        "pane" => {
+            let target = words.get(1).ok_or("pane needs status or recent")?;
+            let pane = PaneId::parse(target)
+                .ok_or(format!("unknown pane {target:?}; use status or recent"))?;
+            let action = match words.get(2).map(|v| v.to_ascii_lowercase()).as_deref() {
+                None | Some("toggle") => UiCommand::PaneVisible(pane, None),
+                Some("show") | Some("on") => UiCommand::PaneVisible(pane, Some(true)),
+                Some("hide") | Some("off") => UiCommand::PaneVisible(pane, Some(false)),
+                Some("collapse") => UiCommand::PaneCollapse(pane),
+                Some(other) => return Err(format!("unknown pane action {other:?}; use show, hide or collapse")),
             };
-            ok_exact(&words, 2, UiCommand::Focus(pane))
+            ok_exact(&words, words.len().min(3), action)
+        }
+        "panes" => no_args(&words, UiCommand::ShowAllPanes),
+        "minimal" => no_args(&words, UiCommand::Minimal),
+        "focus" => {
+            let target = words.get(1).ok_or("focus needs status, queue, recent or log")?;
+            match target.to_ascii_lowercase().as_str() {
+                "queue" => ok_exact(&words, 2, UiCommand::Focus(Pane::Status)),
+                "log" | "messages" => ok_exact(&words, 2, UiCommand::Focus(Pane::Status)),
+                _ => {
+                    let pane = PaneId::parse(target)
+                        .ok_or(format!("unknown pane {target:?}; use status, queue, recent or log"))?;
+                    ok_exact(&words, 2, UiCommand::Focus(pane))
+                }
+            }
         }
         "mouse" => {
             let mode = match words.get(1).map(|value| value.to_ascii_lowercase()) {
@@ -338,9 +392,44 @@ pub fn suggestions(line: &str, cursor: usize) -> Vec<Suggestion> {
         "focus" if words.len() == 1 => matching(
             token,
             &[
-                ("queue", "job queue"),
+                ("status", "status, queue, silences and log"),
+                ("queue", "queue sub-tab"),
+                ("log", "log sub-tab"),
                 ("recent", "recent files"),
+            ],
+        ),
+        "tab" if words.len() == 1 => matching(
+            token,
+            &[
+                ("transcription", "transcription workspace"),
+                ("files", "files"),
+                ("settings", "settings"),
+                ("about", "about"),
+            ],
+        ),
+        "util" if words.len() == 1 => matching(
+            token,
+            &[
+                ("status", "status summary"),
+                ("queue", "job queue"),
+                ("silences", "registered silences"),
                 ("log", "message log"),
+            ],
+        ),
+        "pane" if words.len() == 1 => matching(
+            token,
+            &[
+                ("status", "status pane"),
+                ("recent", "recent pane"),
+            ],
+        ),
+        "pane" if words.len() == 2 => matching(
+            token,
+            &[
+                ("show", "make visible"),
+                ("hide", "hide the pane"),
+                ("toggle", "flip visibility"),
+                ("collapse", "collapse the pane"),
             ],
         ),
         "mouse" if words.len() == 1 => matching(
@@ -488,7 +577,11 @@ mod tests {
         assert_eq!(parse("help", &defaults()), Ok(UiCommand::Help));
         assert_eq!(
             parse("focus log", &defaults()),
-            Ok(UiCommand::Focus(Pane::Log))
+            Ok(UiCommand::Focus(Pane::Status))
+        );
+        assert_eq!(
+            parse("tab files", &defaults()),
+            Ok(UiCommand::Global(GlobalTab::Files))
         );
         assert_eq!(
             parse("mouse off", &defaults()),

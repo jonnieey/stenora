@@ -310,6 +310,8 @@ fn draw_deck(f: &mut Frame, app: &mut App, area: Rect) {
     let loop_on = app.view.loop_start_ms.is_some() || app.view.loop_end_ms.is_some();
     let loop_txt = format!(" ↻ Loop: {} ▾ ", if loop_on { "Track" } else { "Off" });
     let eq_txt = format!(" EQ: {} ▾ ", shorten(&app.view.eq_preset, 12));
+    let silence_on = app.view.silence_jump;
+    let silence_txt = format!(" ⏭ {} ▾ ", app.silence_jump_label());
     let sep = move || Line::from(sp("│", fg(border)));
 
     let _ = place(
@@ -353,6 +355,16 @@ fn draw_deck(f: &mut Frame, app: &mut App, area: Rect) {
         Line::from(sp(" ▸| ", btn())),
         Some(UiAction::NextFile),
     ) && place(f, app, &mut x, limit, y, sep(), None)
+        && place(
+            f,
+            app,
+            &mut x,
+            limit,
+            y,
+            Line::from(sp(silence_txt, b(silence_on))),
+            Some(UiAction::ToggleSilenceJump),
+        )
+        && place(f, app, &mut x, limit, y, sep(), None)
         && place(
             f,
             app,
@@ -646,6 +658,58 @@ fn empty_hint(f: &mut Frame, app: &mut App, area: Rect, text: &str) {
     put(f, app, area.x + 1, area.y, text, dim(), None);
 }
 
+/// The registered silences as a table: header plus one row per silence.
+/// Rows show `HH:MM:SS`-style start/end (via `Silence::start_text`) and the
+/// raw duration in seconds to three decimals, as in the TODO example
+/// (`01:00:26  01:00:32  8.222`). Selection and scrolling work like the
+/// queue/recent lists: `j/k` move, `Enter` seeks to the row.
+fn draw_silences_table(f: &mut Frame, app: &mut App, area: Rect, focused: bool) {
+    if area.height == 0 {
+        return;
+    }
+    let head = Line::from(sp(
+        "  silence start | silence end | Duration",
+        dim(),
+    ));
+    f.render_widget(
+        Paragraph::new(head),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    if app.panels.silences.is_empty() {
+        empty_hint(f, app, Rect::new(area.x, area.y + 1, area.width, area.height.saturating_sub(1)), "No silences registered. Run silence-detect to find them.");
+        return;
+    }
+    let list = Rect::new(
+        area.x,
+        area.y + 1,
+        area.width,
+        area.height.saturating_sub(1),
+    );
+    let selected = app
+        .panels
+        .silences_selected
+        .min(app.panels.silences.len() - 1);
+    let items = app
+        .panels
+        .silences
+        .iter()
+        .map(|silence| {
+            Line::from(vec![
+                sp(
+                    format!(
+                        "  {:>11}  {:>11}  {:>8}",
+                        silence.start_text(),
+                        silence.end_text(),
+                        silence.duration_text()
+                    ),
+                    fg(app.theme.fg),
+                ),
+            ])
+        })
+        .collect();
+    draw_list(f, app, list, items, selected, focused, UiAction::SilenceItem);
+}
+
 fn draw_status_pane(f: &mut Frame, app: &mut App, area: Rect) {
     let u = app.util;
     let mut tabs = vec![
@@ -658,6 +722,15 @@ fn draw_status_pane(f: &mut Frame, app: &mut App, area: Rect) {
             format!("☰ {} ({})", UtilTab::Queue.title(), app.panels.queue.len()),
             u == UtilTab::Queue,
             UiAction::Util(UtilTab::Queue),
+        ),
+        (
+            format!(
+                "◑ {} ({})",
+                UtilTab::Silences.title(),
+                app.panels.silences.len()
+            ),
+            u == UtilTab::Silences,
+            UiAction::Util(UtilTab::Silences),
         ),
     ];
     if app.layout.show_log {
@@ -802,6 +875,9 @@ fn draw_status_pane(f: &mut Frame, app: &mut App, area: Rect) {
                     UiAction::QueueItem,
                 );
             }
+        }
+        UtilTab::Silences => {
+            draw_silences_table(f, app, inner, focused);
         }
         UtilTab::Log => {
             if app.view.messages.is_empty() {

@@ -391,16 +391,41 @@ fn dispatch_action<P: Player, S: JobStore, C: Clock>(
     app.note_action(action.name());
     match engine.handle(Command::Action(action)) {
         Ok(events) => {
+            let opened_file = events.iter().any(|event| matches!(event, crate::engine::Event::File { .. }));
             app.apply_events(&events);
             // Recent entries change when a job opens or finalises; asking for
             // the list is cheap and keeps the pane current.
             app.apply_events(&engine.handle(Command::Recent)?);
+            // A queue step may have opened a new file: its registered
+            // silences belong to that file, so refresh the table.
+            if opened_file {
+                refresh_silences(engine, app);
+            }
         }
         // Recoverable: a failing action (including a player failure) must
         // not close the app; report it and keep the session alive.
         Err(error) => app.report_error(error.to_string()),
     }
     Ok(())
+}
+
+/// Populate the silences table for the loaded file without spamming the log:
+/// only `Silences` events are applied, so an empty set stays empty and no
+/// "no silences" notice is shown on every open.
+fn refresh_silences<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+) {
+    if app.view.file.is_none() {
+        return;
+    }
+    if let Ok(events) = engine.handle(Command::Action(Action::ListSilences)) {
+        let list: Vec<crate::engine::Event> = events
+            .into_iter()
+            .filter(|event| matches!(event, crate::engine::Event::Silences { .. }))
+            .collect();
+        app.apply_events(&list);
+    }
 }
 
 fn open_file<P: Player, S: JobStore, C: Clock>(
@@ -412,6 +437,7 @@ fn open_file<P: Player, S: JobStore, C: Clock>(
         Ok(events) => {
             app.apply_events(&events);
             refresh_lists(engine, app, true)?;
+            refresh_silences(engine, app);
         }
         // Recoverable: mpv refusing the file (for example a .txt) must not
         // close the app; report it and keep the session alive.
@@ -466,6 +492,19 @@ fn activate_pane<P: Player, S: JobStore, C: Clock>(
                     open_file(engine, app, path)?;
                 } else {
                     app.report("the queue has no selected entry".to_string());
+                }
+            }
+            UtilTab::Silences => {
+                if let Some(silence) = app.selected_silence() {
+                    let index = app.panels.silences_selected + 1;
+                    dispatch_action(engine, app, Action::JumpToSilence { index })?;
+                    app.report(format!(
+                        "silence {} at {}",
+                        index,
+                        silence.start_text()
+                    ));
+                } else {
+                    app.report("the silences list is empty".to_string());
                 }
             }
             UtilTab::Log => app.report("the log has no row to open".to_string()),
@@ -816,6 +855,9 @@ fn handle_hit<P: Player, S: JobStore, C: Clock>(
             }
         })?,
         UiAction::CycleEq => cycle_eq(engine, app)?,
+        UiAction::ToggleSilenceJump => {
+            dispatch_action(engine, app, Action::ToggleSilenceJump)?
+        }
         UiAction::ToggleVisible(pane) => app.toggle_pane_visible(pane),
         UiAction::ToggleCollapse(pane) => app.toggle_pane_collapse(pane),
         UiAction::ShowAllPanes => app.show_all_panes(),
@@ -834,6 +876,12 @@ fn handle_hit<P: Player, S: JobStore, C: Clock>(
             app.focus_quietly(Pane::Status);
             app.focus_util(UtilTab::Queue);
             app.panels.queue_selected = index;
+            app.dirty = true;
+        }
+        UiAction::SilenceItem(index) => {
+            app.focus_quietly(Pane::Status);
+            app.focus_util(UtilTab::Silences);
+            app.panels.silences_selected = index;
             app.dirty = true;
         }
         UiAction::RecentItem(index) => {

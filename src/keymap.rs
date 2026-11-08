@@ -19,6 +19,7 @@ use crossterm::event::{KeyCode as TerminalKeyCode, KeyEvent, KeyModifiers};
 use crate::action::{parse_action, Action, ActionDefaults};
 use crate::config::KeybindPreset;
 use crate::style::StampKind;
+use crate::tui::{GlobalTab, PaneId};
 
 /// The input mode whose bindings apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -56,7 +57,7 @@ impl Mode {
     pub fn hint(self) -> &'static str {
         match self {
             Self::Normal => {
-                "space play/pause   h/l jump   tab pane   j/k move   enter open   : command   e files   ? help   i insert   q quit"
+                "space play/pause   H/L seek   tab pane   j/k move   h/l sub-tab   enter open   : command   ? help   i insert   q quit"
             }
             Self::Insert => "esc normal   ctrl+c quit",
             Self::Visual => "esc normal   ctrl+c quit",
@@ -487,6 +488,28 @@ pub enum ScreenAction {
     Refresh,
     /// Toggle mouse capture at runtime.
     ToggleMouse,
+    /// Switch to a global tab.
+    Global(GlobalTab),
+    /// Move to the next global tab.
+    TabNext,
+    /// Move to the previous global tab.
+    TabPrevious,
+    /// Move to the next Status sub-tab.
+    UtilNext,
+    /// Move to the previous Status sub-tab.
+    UtilPrevious,
+    /// Show or hide one workspace pane.
+    TogglePane(PaneId),
+    /// Collapse or expand the focused pane.
+    CollapsePane,
+    /// Make every pane visible again.
+    ShowAllPanes,
+    /// Toggle the minimal playback-only view.
+    Minimal,
+    /// Open the command palette.
+    Palette,
+    /// Cycle the equaliser preset (lexi-tui `e`).
+    CycleEq,
 }
 
 impl ScreenAction {
@@ -508,6 +531,25 @@ impl ScreenAction {
             Self::PageDown => "page-down",
             Self::Refresh => "refresh",
             Self::ToggleMouse => "toggle-mouse",
+            Self::Global(tab) => match tab {
+                GlobalTab::Transcription => "tab-transcription",
+                GlobalTab::Files => "tab-files",
+                GlobalTab::Settings => "tab-settings",
+                GlobalTab::About => "tab-about",
+            },
+            Self::TabNext => "tab-next",
+            Self::TabPrevious => "tab-previous",
+            Self::UtilNext => "util-next",
+            Self::UtilPrevious => "util-previous",
+            Self::TogglePane(pane) => match pane {
+                PaneId::Status => "toggle-status",
+                PaneId::Recent => "toggle-recent",
+            },
+            Self::CollapsePane => "collapse-pane",
+            Self::ShowAllPanes => "show-all-panes",
+            Self::Minimal => "minimal",
+            Self::Palette => "palette",
+            Self::CycleEq => "cycle-eq",
         }
     }
 }
@@ -813,6 +855,22 @@ fn parse_screen_action(value: &str) -> Option<ScreenAction> {
         "page-down" | "scroll-page-down" => Some(ScreenAction::PageDown),
         "refresh" | "reload" => Some(ScreenAction::Refresh),
         "toggle-mouse" | "mouse-toggle" => Some(ScreenAction::ToggleMouse),
+        "palette" | "command-palette" => Some(ScreenAction::Palette),
+        "tab-next" | "global-next" => Some(ScreenAction::TabNext),
+        "tab-previous" | "global-previous" => Some(ScreenAction::TabPrevious),
+        "util-next" | "subtab-next" => Some(ScreenAction::UtilNext),
+        "util-previous" | "subtab-previous" => Some(ScreenAction::UtilPrevious),
+        "collapse-pane" | "pane-collapse" | "collapse" => Some(ScreenAction::CollapsePane),
+        "show-all-panes" | "show-panes" => Some(ScreenAction::ShowAllPanes),
+        "minimal" | "minimal-view" => Some(ScreenAction::Minimal),
+        "tab-transcription" | "tab-transcript" | "tab-1" => Some(ScreenAction::Global(GlobalTab::Transcription)),
+        "tab-files" | "tab-2" => Some(ScreenAction::Global(GlobalTab::Files)),
+        "tab-settings" | "tab-3" => Some(ScreenAction::Global(GlobalTab::Settings)),
+        "tab-about" | "tab-4" => Some(ScreenAction::Global(GlobalTab::About)),
+        "cycle-eq" | "eq-cycle" => Some(ScreenAction::CycleEq),
+        "toggle-status" => Some(ScreenAction::TogglePane(PaneId::Status)),
+        "toggle-recent" => Some(ScreenAction::TogglePane(PaneId::Recent)),
+        "util-status" => Some(ScreenAction::UtilNext),
         _ => None,
     }
 }
@@ -941,9 +999,15 @@ impl KeySession {
         if self.pending.is_empty() {
             // Counts are a normal-mode motion prefix. In the other modes a
             // digit is ordinary input (or, today, an unbound key).
+            // lexi-tui's `1`-`4` global tabs take precedence over starting a
+            // count: a lone 1-4 with an exact binding resolves immediately.
+            // Counts still work from 5-9 (and 0 continues an existing count).
             if self.mode == Mode::Normal {
                 if let Some(digit) = key.digit() {
-                    if self.count.is_some() || digit != 0 {
+                    let is_tab_key = self.count.is_none()
+                        && (1..=4).contains(&digit)
+                        && keymap.action(self.mode, &[key]).is_some();
+                    if !is_tab_key && (self.count.is_some() || digit != 0) {
                         let count = self
                             .count
                             .unwrap_or(0)
@@ -1026,18 +1090,24 @@ fn preset_spec(preset: KeybindPreset) -> &'static [(Mode, &'static str, &'static
 }
 
 const VIM_SPEC: &[(Mode, &str, &str)] = &[
-    // Transport.
+    // Transport (lexi-tui key_normal).
     (Mode::Normal, "space", "play-pause"),
     (Mode::Normal, "p", "play"),
     (Mode::Normal, "P", "pause"),
     (Mode::Normal, "s", "stop"),
-    // Jumps and seeking.
-    (Mode::Normal, "h", "jump-back"),
-    (Mode::Normal, "l", "jump-forward"),
     (Mode::Normal, "H", "long-jump-back"),
     (Mode::Normal, "L", "long-jump-forward"),
     (Mode::Normal, "0", "seek-start"),
     (Mode::Normal, "$", "seek-end"),
+    (Mode::Normal, "[", "queue-prev"),
+    (Mode::Normal, "]", "queue-next"),
+    (Mode::Normal, "<", "speed-down"),
+    (Mode::Normal, ">", "speed-up"),
+    (Mode::Normal, "+", "volume-up"),
+    (Mode::Normal, "=", "volume-up"),
+    (Mode::Normal, "-", "volume-down"),
+    (Mode::Normal, "o", "instant-loop"),
+    (Mode::Normal, "e", "cycle-eq"),
     // Timestamps. `t`/`u` are the common ones; `T` is a discoverable prefix.
     (Mode::Normal, "t", "timestamp-standard"),
     (Mode::Normal, "u", "timestamp-unclear"),
@@ -1056,39 +1126,60 @@ const VIM_SPEC: &[(Mode, &str, &str)] = &[
     (Mode::Normal, "z c", "loop-clear"),
     // Rate and volume.
     (Mode::Normal, "r", "reset-speed"),
-    (Mode::Normal, "+", "speed-up"),
-    (Mode::Normal, "-", "speed-down"),
-    (Mode::Normal, ">", "volume-up"),
-    (Mode::Normal, "<", "volume-down"),
     (Mode::Normal, "m", "mute"),
-    // Silences and queue movement.
-    (Mode::Normal, "[", "silence-prev"),
-    (Mode::Normal, "]", "silence-next"),
-    (Mode::Normal, "{", "queue-prev"),
-    (Mode::Normal, "}", "queue-next"),
-    // Panels, overlays and the file browser. `j`/`k` move a list selection;
-    // the same keys scroll the log when it has focus.
-    (Mode::Normal, "tab", "focus-next"),
-    (Mode::Normal, "shift+tab", "focus-previous"),
-    (Mode::Normal, "up", "pane-up"),
-    (Mode::Normal, "down", "pane-down"),
+    // Silences (stenora extra; lexi-tui has no silence keys).
+    (Mode::Normal, "{", "silence-prev"),
+    (Mode::Normal, "}", "silence-next"),
+    (Mode::Normal, "S", "silence-jump"),
+    // Vim navigation (lexi-tui nav / sub_tab / global_step).
+    (Mode::Normal, "h", "util-previous"),
+    (Mode::Normal, "l", "util-next"),
+    (Mode::Normal, "left", "util-previous"),
+    (Mode::Normal, "right", "util-next"),
     (Mode::Normal, "j", "pane-down"),
     (Mode::Normal, "k", "pane-up"),
-    (Mode::Normal, "g", "pane-top"),
+    (Mode::Normal, "down", "pane-down"),
+    (Mode::Normal, "up", "pane-up"),
+    (Mode::Normal, "n", "pane-down"),
+    (Mode::Normal, "N", "pane-up"),
+    (Mode::Normal, "g g", "pane-top"),
     (Mode::Normal, "G", "pane-bottom"),
+    (Mode::Normal, "g t", "tab-next"),
+    (Mode::Normal, "g T", "tab-previous"),
+    (Mode::Normal, "ctrl+d", "page-down"),
+    (Mode::Normal, "ctrl+u", "page-up"),
+    (Mode::Normal, "tab", "focus-next"),
+    (Mode::Normal, "shift+tab", "focus-previous"),
     (Mode::Normal, "enter", "pane-activate"),
     (Mode::Normal, "d", "pane-remove"),
-    (Mode::Normal, "e", "browse"),
     (Mode::Normal, "?", "help"),
     (Mode::Normal, "pageup", "page-up"),
     (Mode::Normal, "pagedown", "page-down"),
     (Mode::Normal, "R", "refresh"),
     (Mode::Normal, "ctrl+t", "toggle-mouse"),
+    // Global tabs, pane visibility, collapse and minimal view.
+    (Mode::Normal, "1", "tab-transcription"),
+    (Mode::Normal, "2", "tab-files"),
+    (Mode::Normal, "3", "tab-settings"),
+    (Mode::Normal, "4", "tab-about"),
+    (Mode::Normal, "f1", "toggle-status"),
+    (Mode::Normal, "f2", "toggle-recent"),
+    (Mode::Normal, "f5", "toggle-status"),
+    (Mode::Normal, "f6", "toggle-recent"),
+    (Mode::Normal, "ctrl+b", "collapse-pane"),
+    (Mode::Normal, "c", "collapse-pane"),
+    (Mode::Normal, "M", "minimal"),
+    (Mode::Normal, "ctrl+m", "minimal"),
+    (Mode::Normal, "ctrl+left", "util-previous"),
+    (Mode::Normal, "ctrl+right", "util-next"),
+    (Mode::Normal, "ctrl+p", "palette"),
     // Mode switching and quitting.
     (Mode::Normal, "i", "mode-insert"),
+    (Mode::Normal, "a", "mode-insert"),
     (Mode::Normal, "v", "mode-visual"),
     (Mode::Normal, ":", "mode-command"),
     (Mode::Normal, "/", "mode-search"),
+    (Mode::Normal, "Q", "queue-add-current"),
     (Mode::Normal, "q", "quit"),
     (Mode::Normal, "ctrl+c", "quit"),
     (Mode::Normal, "esc", "quit"),
@@ -1141,6 +1232,10 @@ const CLASSIC_SPEC: &[(Mode, &str, &str)] = &[
     (Mode::Normal, "pagedown", "page-down"),
     (Mode::Normal, "R", "refresh"),
     (Mode::Normal, "ctrl+t", "toggle-mouse"),
+    (Mode::Normal, "M", "minimal"),
+    (Mode::Normal, "ctrl+m", "minimal"),
+    (Mode::Normal, "ctrl+b", "collapse-pane"),
+    (Mode::Normal, ":", "palette"),
     (Mode::Normal, "ctrl+c", "quit"),
     (Mode::Normal, "esc", "quit"),
 ];
@@ -1185,16 +1280,8 @@ mod tests {
             ("p", KeyAction::Playback(Action::Play)),
             ("P", KeyAction::Playback(Action::Pause)),
             ("s", KeyAction::Playback(Action::Stop)),
-            (
-                "h",
-                KeyAction::Playback(Action::Jump {
-                    by: Secs::new(-4.0),
-                }),
-            ),
-            (
-                "l",
-                KeyAction::Playback(Action::Jump { by: Secs::new(4.0) }),
-            ),
+            ("h", KeyAction::Screen(ScreenAction::UtilPrevious)),
+            ("l", KeyAction::Screen(ScreenAction::UtilNext)),
             (
                 "H",
                 KeyAction::Playback(Action::Jump {
@@ -1207,6 +1294,15 @@ mod tests {
                     by: Secs::new(10.0),
                 }),
             ),
+            ("1", KeyAction::Screen(ScreenAction::Global(GlobalTab::Transcription))),
+            ("2", KeyAction::Screen(ScreenAction::Global(GlobalTab::Files))),
+            ("3", KeyAction::Screen(ScreenAction::Global(GlobalTab::Settings))),
+            ("4", KeyAction::Screen(ScreenAction::Global(GlobalTab::About))),
+            ("f1", KeyAction::Screen(ScreenAction::TogglePane(PaneId::Status))),
+            ("f2", KeyAction::Screen(ScreenAction::TogglePane(PaneId::Recent))),
+            ("g g", KeyAction::Screen(ScreenAction::Top)),
+            ("g t", KeyAction::Screen(ScreenAction::TabNext)),
+            ("g T", KeyAction::Screen(ScreenAction::TabPrevious)),
             ("0", KeyAction::Playback(Action::SeekStart)),
             ("$", KeyAction::Playback(Action::SeekEnd)),
             ("t", KeyAction::Timestamp(StampKind::Standard)),
@@ -1229,22 +1325,28 @@ mod tests {
             ),
             ("z c", KeyAction::Playback(Action::ClearLoop)),
             ("r", KeyAction::Playback(Action::SetRate { rate: 1.0 })),
-            ("+", KeyAction::Playback(Action::AdjustRate { delta: 0.25 })),
+            ("+", KeyAction::Playback(Action::AdjustVolume { delta: 20 })),
             (
                 "-",
-                KeyAction::Playback(Action::AdjustRate { delta: -0.25 }),
-            ),
-            (">", KeyAction::Playback(Action::AdjustVolume { delta: 20 })),
-            (
-                "<",
                 KeyAction::Playback(Action::AdjustVolume { delta: -20 }),
             ),
+            (">", KeyAction::Playback(Action::AdjustRate { delta: 0.25 })),
+            (
+                "<",
+                KeyAction::Playback(Action::AdjustRate { delta: -0.25 }),
+            ),
+            ("o", KeyAction::Playback(Action::InstantLoop { seconds: Secs::new(10.0) })),
+            ("e", KeyAction::Screen(ScreenAction::CycleEq)),
             ("m", KeyAction::Playback(Action::ToggleMute)),
-            ("[", KeyAction::Playback(Action::PreviousSilence)),
-            ("]", KeyAction::Playback(Action::NextSilence)),
-            ("{", KeyAction::Playback(Action::QueuePrevious)),
-            ("}", KeyAction::Playback(Action::QueueNext)),
+            ("[", KeyAction::Playback(Action::QueuePrevious)),
+            ("]", KeyAction::Playback(Action::QueueNext)),
+            ("{", KeyAction::Playback(Action::PreviousSilence)),
+            ("}", KeyAction::Playback(Action::NextSilence)),
+            ("S", KeyAction::Playback(Action::ToggleSilenceJump)),
             ("i", KeyAction::Mode(Mode::Insert)),
+            ("a", KeyAction::Mode(Mode::Insert)),
+            ("c", KeyAction::Screen(ScreenAction::CollapsePane)),
+            ("Q", KeyAction::Playback(Action::QueueAdd { paths: vec![] })),
             ("v", KeyAction::Mode(Mode::Visual)),
             (":", KeyAction::Mode(Mode::Command)),
             ("/", KeyAction::Mode(Mode::Search)),
@@ -1334,14 +1436,18 @@ mod tests {
             ("shift+tab", ScreenAction::FocusPrevious),
             ("j", ScreenAction::Down),
             ("k", ScreenAction::Up),
-            ("g", ScreenAction::Top),
+            ("g g", ScreenAction::Top),
             ("G", ScreenAction::Bottom),
+            ("g t", ScreenAction::TabNext),
+            ("g T", ScreenAction::TabPrevious),
             ("enter", ScreenAction::Activate),
             ("d", ScreenAction::Remove),
-            ("e", ScreenAction::Browse),
+            ("e", ScreenAction::CycleEq),
             ("?", ScreenAction::Help),
             ("pageup", ScreenAction::PageUp),
             ("pagedown", ScreenAction::PageDown),
+            ("ctrl+d", ScreenAction::PageDown),
+            ("ctrl+u", ScreenAction::PageUp),
             ("R", ScreenAction::Refresh),
             ("ctrl+t", ScreenAction::ToggleMouse),
         ];
@@ -1373,6 +1479,17 @@ mod tests {
             ScreenAction::PageDown,
             ScreenAction::Refresh,
             ScreenAction::ToggleMouse,
+            ScreenAction::CycleEq,
+            ScreenAction::Global(GlobalTab::Transcription),
+            ScreenAction::TabNext,
+            ScreenAction::TabPrevious,
+            ScreenAction::UtilNext,
+            ScreenAction::UtilPrevious,
+            ScreenAction::TogglePane(PaneId::Status),
+            ScreenAction::CollapsePane,
+            ScreenAction::ShowAllPanes,
+            ScreenAction::Minimal,
+            ScreenAction::Palette,
         ] {
             let parsed = parse_key_action(action.as_str(), &defaults())
                 .unwrap_or_else(|_| panic!("{}", action.as_str()));
@@ -1425,17 +1542,27 @@ mod tests {
     fn a_count_repeats_jumps_and_movements() {
         let keymap = vim();
 
+        // Counts start at 5-9: 1-4 are the lexi-tui global tabs.
         let mut session = KeySession::new();
-        assert_eq!(session.press(Key::char('3'), &keymap), KeyResult::Pending);
-        assert_eq!(session.count(), Some(3));
-        let outcome = session.press(Key::char('h'), &keymap);
+        assert_eq!(session.press(Key::char('5'), &keymap), KeyResult::Pending);
+        assert_eq!(session.count(), Some(5));
+        let outcome = session.press(Key::char('H'), &keymap);
         assert_eq!(
             outcome,
             KeyResult::Resolved {
                 action: KeyAction::Playback(Action::Jump {
-                    by: Secs::new(-4.0),
+                    by: Secs::new(-10.0),
                 }),
-                count: 3,
+                count: 5,
+            }
+        );
+        // A lone 1-4 resolves as a global tab, not a count.
+        let mut session = KeySession::new();
+        assert_eq!(
+            session.press(Key::char('3'), &keymap),
+            KeyResult::Resolved {
+                action: KeyAction::Screen(ScreenAction::Global(GlobalTab::Settings)),
+                count: 1,
             }
         );
 
@@ -1470,16 +1597,16 @@ mod tests {
         );
 
         let mut session = KeySession::new();
-        session.press(Key::char('1'), &keymap);
+        session.press(Key::char('5'), &keymap);
         session.press(Key::char('0'), &keymap);
-        assert_eq!(session.count(), Some(10));
+        assert_eq!(session.count(), Some(50));
 
-        let outcome = session.press(Key::char('l'), &keymap);
+        let outcome = session.press(Key::char('L'), &keymap);
         assert_eq!(
             outcome,
             KeyResult::Resolved {
-                action: KeyAction::Playback(Action::Jump { by: Secs::new(4.0) }),
-                count: 10,
+                action: KeyAction::Playback(Action::Jump { by: Secs::new(10.0) }),
+                count: 50,
             }
         );
     }
@@ -1489,14 +1616,14 @@ mod tests {
         let keymap = vim();
         let mut session = KeySession::new();
 
-        session.press(Key::char('1'), &keymap);
-        session.press(Key::char('2'), &keymap);
-        assert_eq!(session.count(), Some(12));
+        session.press(Key::char('9'), &keymap);
+        session.press(Key::char('9'), &keymap);
+        assert_eq!(session.count(), Some(99));
         assert_eq!(
             session.press(Key::plain(KeyKind::Backspace), &keymap),
             KeyResult::Pending
         );
-        assert_eq!(session.count(), Some(1));
+        assert_eq!(session.count(), Some(9));
         session.press(Key::plain(KeyKind::Backspace), &keymap);
         assert_eq!(session.count(), None);
 
@@ -1518,8 +1645,8 @@ mod tests {
         );
         assert!(session.pending().is_empty());
 
-        session.press(Key::char('4'), &keymap);
-        assert_eq!(session.count(), Some(4));
+        session.press(Key::char('5'), &keymap);
+        assert_eq!(session.count(), Some(5));
         assert_eq!(
             session.press(Key::plain(KeyKind::Esc), &keymap),
             KeyResult::Cancelled
@@ -1589,20 +1716,18 @@ mod tests {
         // The preset binding survives a rejected override.
         assert_eq!(
             resolve(&keymap, Mode::Normal, "h"),
-            KeyAction::Playback(Action::Jump {
-                by: Secs::new(-4.0),
-            })
+            KeyAction::Screen(ScreenAction::UtilPrevious)
         );
     }
 
     #[test]
     fn conflicting_bindings_are_reported_at_load_time() {
         let mut overrides = BTreeMap::new();
-        overrides.insert("g".to_string(), "play".to_string());
-        overrides.insert("g g".to_string(), "stop".to_string());
+        overrides.insert("x".to_string(), "play".to_string());
+        overrides.insert("x x".to_string(), "stop".to_string());
         let (_, issues) = Keymap::from_config(KeybindPreset::Vim, &overrides, &defaults());
         assert_eq!(issues.len(), 1, "{issues:?}");
-        assert_eq!(issues[0].sequence, "g g");
+        assert_eq!(issues[0].sequence, "x x");
         assert!(issues[0].message.contains("conflicts"), "{issues:?}");
 
         let mut overrides = BTreeMap::new();

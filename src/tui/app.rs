@@ -14,7 +14,7 @@ use std::sync::Arc;
 use crate::action::ActionDefaults;
 use crate::config::LayoutConfig;
 use crate::notify::{NoopNotifier, Notifier};
-use crate::domain::{QueueEntry, RecentEntry};
+use crate::domain::{QueueEntry, RecentEntry, Silence};
 use crate::engine::{Event, PlaybackState, QueueOrder, Status};
 use crate::keymap::{Key, KeyResult, KeySession, Keymap, Mode};
 use crate::time::Millis;
@@ -73,6 +73,7 @@ pub enum UiAction {
     VolumeBar,
     ToggleLoop,
     CycleEq,
+    ToggleSilenceJump,
     ToggleVisible(PaneId),
     ToggleCollapse(PaneId),
     ShowAllPanes,
@@ -83,6 +84,7 @@ pub enum UiAction {
     StampLine,
     NextPane,
     QueueItem(usize),
+    SilenceItem(usize),
     RecentItem(usize),
     LogItem(usize),
     FileItem(usize),
@@ -269,6 +271,9 @@ pub struct PanelsView {
     pub queue_selected: usize,
     pub recent: Vec<RecentEntry>,
     pub recent_selected: usize,
+    /// Registered silences for the loaded file, in jump order.
+    pub silences: Vec<Silence>,
+    pub silences_selected: usize,
     pub focus: Pane,
     /// Lines scrolled up from the newest log entry.
     pub log_offset: usize,
@@ -284,6 +289,8 @@ impl PanelsView {
             queue_selected: 0,
             recent: Vec::new(),
             recent_selected: 0,
+            silences: Vec::new(),
+            silences_selected: 0,
             focus: Pane::Status,
             log_offset: 0,
         }
@@ -501,6 +508,13 @@ impl App {
                 // Peaks from the previous file are never drawn for this one.
                 self.view.peaks = None;
                 self.view.peaks_file = None;
+                // The engine unchecks silence jumping for a new file; mirror
+                // that here so the indicator can never outlive its file.
+                self.view.silence_jump = false;
+                // Silences belong to one file; a new file clears the table
+                // until its registered set is listed or detected.
+                self.panels.silences.clear();
+                self.panels.silences_selected = 0;
                 self.push_message(format!("file: {path}"));
             }
             Event::Peaks { path, peaks } => {
@@ -542,6 +556,7 @@ impl App {
                 self.push_message(crate::silence::format_silence_progress(silence));
             }
             Event::SilenceDetectionFinished { silences, .. } => {
+                self.set_silences(silences.clone());
                 for line in crate::silence::format_silence_summary(silences) {
                     self.push_message(line);
                 }
@@ -562,6 +577,7 @@ impl App {
                 });
             }
             Event::Silences { silences } => {
+                self.set_silences(silences.clone());
                 self.push_message(format!("silences: {} registered", silences.len()));
             }
             Event::Equalizer {
@@ -824,6 +840,13 @@ impl App {
                             self.panels.queue_selected = step_selection(
                                 self.panels.queue_selected,
                                 self.queue_indices().len(),
+                                delta,
+                            )
+                        }
+                        UtilTab::Silences => {
+                            self.panels.silences_selected = step_selection(
+                                self.panels.silences_selected,
+                                self.panels.silences.len(),
                                 delta,
                             )
                         }
@@ -1228,6 +1251,8 @@ impl App {
             clamp_selection(self.panels.queue_selected, self.queue_indices().len());
         self.panels.recent_selected =
             clamp_selection(self.panels.recent_selected, self.recent_indices().len());
+        self.panels.silences_selected =
+            clamp_selection(self.panels.silences_selected, self.panels.silences.len());
         self.normalize_file_selection();
     }
 
@@ -1512,6 +1537,32 @@ impl App {
                 "off (text selection works)"
             }
         ));
+    }
+
+    /// Replace the silences table for the loaded file, keeping the cursor
+    /// valid. Used by the `silences` list, detection completion and the
+    /// automatic refresh when a file opens.
+    fn set_silences(&mut self, silences: Vec<Silence>) {
+        self.panels.silences = silences;
+        self.panels.silences_selected =
+            clamp_selection(self.panels.silences_selected, self.panels.silences.len());
+    }
+
+    /// The selected silence table row, if any.
+    pub fn selected_silence(&self) -> Option<Silence> {
+        self.panels
+            .silences
+            .get(self.panels.silences_selected)
+            .copied()
+    }
+
+    /// The silence-jump indicator label, matching the engine flag.
+    pub fn silence_jump_label(&self) -> &'static str {
+        if self.view.silence_jump {
+            "Silence: On"
+        } else {
+            "Silence: Off"
+        }
     }
 
     fn push_message(&mut self, message: String) {

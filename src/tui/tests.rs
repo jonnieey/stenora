@@ -1006,4 +1006,214 @@ fn silence_detection_progress_and_summary_are_shown_in_the_log() {
     assert!(messages
         .iter()
         .any(|message| message.contains("adjusted forward by 1 second")));
+    // The finished set populates the silences table.
+    assert_eq!(app.panels.silences.len(), 1);
+    assert_eq!(app.panels.silences[0].start_ms, 7_338_000.0);
+}
+
+#[test]
+fn silence_jump_indicator_shows_off_then_on_and_stays_in_sync() {
+    let mut app = playing_app();
+    assert!(!app.view.silence_jump);
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("Silence: Off"), "{screen}");
+    assert!(!screen.contains("Silence: On"), "{screen}");
+
+    app.apply_event(&Event::SilenceJump { enabled: true });
+    assert!(app.view.silence_jump);
+    assert_eq!(app.silence_jump_label(), "Silence: On");
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("Silence: On"), "{screen}");
+
+    // Engine cleared the flag (file change / stop) -> indicator drops back.
+    app.apply_event(&Event::SilenceJump { enabled: false });
+    assert!(!app.view.silence_jump);
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("Silence: Off"), "{screen}");
+}
+
+/// An engine opened on `/media/interview.flac` with one registered silence,
+/// plus a TUI app that has applied its open and detection events.
+fn engine_with_one_silence() -> (
+    crate::engine::Engine<crate::player::FakePlayer>,
+    App,
+) {
+    use crate::action::Action;
+    use crate::engine::{Command, Engine};
+    use crate::player::FakePlayer;
+
+    struct SeqRunner {
+        outputs: std::collections::VecDeque<crate::silence::ProcessOutput>,
+    }
+    impl crate::silence::ProcessRunner for SeqRunner {
+        fn run(
+            &mut self,
+            _request: &crate::silence::ProcessRequest,
+        ) -> Result<crate::silence::ProcessOutput, crate::silence::ProcessError> {
+            Ok(self.outputs.pop_front().unwrap_or(crate::silence::ProcessOutput {
+                status: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            }))
+        }
+    }
+
+    let mut engine = Engine::new(FakePlayer::new(), 100);
+    engine.set_process_runner(SeqRunner {
+        outputs: [
+            crate::silence::ProcessOutput {
+                status: Some(0),
+                stdout: String::new(),
+                stderr: "mean_volume: -20.2 dB\n".to_string(),
+            },
+            crate::silence::ProcessOutput {
+                status: Some(0),
+                stdout: String::new(),
+                stderr: "silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n"
+                    .to_string(),
+            },
+        ]
+        .into(),
+    });
+    let mut app = base_app();
+    let events = engine
+        .handle(Command::Open(PathBuf::from("/media/interview.flac")))
+        .expect("open");
+    app.apply_events(&events);
+    engine
+        .handle(Command::Action(Action::DetectSilences))
+        .expect("detect");
+    for _ in 0..200 {
+        let batch = engine.handle(Command::Poll).expect("poll");
+        app.apply_events(&batch);
+        if batch
+            .iter()
+            .any(|event| matches!(event, Event::SilenceDetectionFinished { .. }))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.panels.silences.len(), 1, "detection seeded the table");
+    (engine, app)
+}
+
+#[test]
+fn silence_jump_indicator_syncs_with_the_command_toggle() {
+    let (mut engine, mut app) = engine_with_one_silence();
+    assert!(!app.view.silence_jump);
+
+    // The existing command drives the same engine flag the indicator shows.
+    super::execute_command(&mut engine, &mut app, "silence-jump on").expect("on");
+    assert!(app.view.silence_jump, "silence-jump on turns the indicator on");
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("Silence: On"), "{screen}");
+    assert_snapshot("silence-on-command-100x30.txt", &screen);
+
+    super::execute_command(&mut engine, &mut app, "silence-jump off").expect("off");
+    assert!(!app.view.silence_jump, "silence-jump off turns it back off");
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("Silence: Off"), "{screen}");
+}
+
+#[test]
+fn silence_jump_indicator_turns_off_on_file_change_and_stop() {
+    let mut app = playing_app();
+    app.apply_event(&Event::SilenceJump { enabled: true });
+    assert!(app.view.silence_jump);
+
+    // The engine clears the flag on stop and on opening a new file and
+    // emits `SilenceJump { enabled: false }`; the indicator follows.
+    app.apply_event(&Event::SilenceJump { enabled: false });
+    assert!(!app.view.silence_jump, "stop clears the indicator");
+
+    app.apply_event(&Event::SilenceJump { enabled: true });
+    app.apply_event(&Event::File {
+        path: "/media/other.flac".to_string(),
+    });
+    assert!(!app.view.silence_jump, "file change clears the indicator");
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("Silence: Off"), "{screen}");
+}
+
+#[test]
+fn silence_jump_indicator_is_clickable_and_toggles_the_engine() {
+    let (mut engine, mut app) = engine_with_one_silence();
+    assert!(!app.view.silence_jump);
+
+    let mut hit_app = app.clone();
+    {
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|frame| ui::draw(frame, &mut hit_app))
+            .expect("render frame");
+    }
+    let hit = hit_app
+        .hits
+        .iter()
+        .find(|hit| hit.action == UiAction::ToggleSilenceJump)
+        .cloned()
+        .expect("silence jump indicator hit");
+    super::handle_hit(&mut engine, &mut app, hit, hit.rect.x)
+        .expect("toggle");
+    assert!(app.view.silence_jump, "clicking the indicator toggles on");
+    assert_snapshot("silence-on-100x30.txt", &render(&app, 100, 30));
+}
+
+#[test]
+fn silences_table_renders_the_reference_columns_and_rows() {
+    let mut app = playing_app();
+    app.apply_event(&Event::Silences {
+        silences: vec![
+            crate::domain::Silence::new(3_626_000.0, 3_632_000.0, 8_222.0),
+            crate::domain::Silence::new(7_338_000.0, 7_341_000.0, 7_333.469),
+        ],
+    });
+    app.focus_util(UtilTab::Silences);
+    let screen = render(&app, 100, 30);
+    assert!(
+        screen.contains("silence start | silence end | Duration"),
+        "{screen}"
+    );
+    assert!(screen.contains("01:00:26"), "{screen}");
+    assert!(screen.contains("01:00:32"), "{screen}");
+    assert!(screen.contains("8.222"), "{screen}");
+    assert!(screen.contains("02:02:18"), "{screen}");
+    assert!(screen.contains("02:02:21"), "{screen}");
+    // Keyboard navigation moves like the queue pane.
+    assert_eq!(app.panels.silences_selected, 0);
+    app.nav(1);
+    assert_eq!(app.panels.silences_selected, 1);
+    app.nav_edge(false);
+    assert_eq!(app.panels.silences_selected, 0);
+    app.nav_edge(true);
+    assert_eq!(app.panels.silences_selected, 1);
+    assert_snapshot("silences-table-100x30.txt", &render(&app, 100, 30));
+}
+
+#[test]
+fn silences_table_shows_a_clear_empty_state() {
+    let mut app = playing_app();
+    app.focus_util(UtilTab::Silences);
+    let screen = render(&app, 100, 30);
+    assert!(
+        screen.contains("silence start | silence end | Duration"),
+        "{screen}"
+    );
+    assert!(screen.contains("No silences"), "{screen}");
+    assert_snapshot("silences-empty-100x30.txt", &render(&app, 100, 30));
+}
+
+#[test]
+fn the_s_key_toggles_silence_jump_from_the_keyboard() {
+    let mut app = playing_app();
+    let outcome = app.press_key(Key::char('S'));
+    assert_eq!(
+        outcome,
+        KeyResult::Resolved {
+            action: KeyAction::Playback(crate::action::Action::ToggleSilenceJump),
+            count: 1,
+        }
+    );
 }
