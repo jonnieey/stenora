@@ -327,6 +327,13 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
             }
             lines
         }
+        Event::SilenceDetectStarted { path } => {
+            format!("silence detection started: {path} (running in background)")
+        }
+        Event::SilenceDetected { silence, .. } => crate::silence::format_silence_progress(silence),
+        Event::SilenceDetectionFinished { silences, .. } => {
+            crate::silence::format_silence_summary(silences).join("\n")
+        }
         Event::SilenceJump { enabled } => {
             if *enabled {
                 "silence jumping: on".to_string()

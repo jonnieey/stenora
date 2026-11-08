@@ -533,6 +533,19 @@ impl App {
                 self.view.loop_start_ms = *start_ms;
                 self.view.loop_end_ms = *end_ms;
             }
+            Event::SilenceDetectStarted { path } => {
+                self.push_message(format!(
+                    "silence detection started: {path} (running in background)"
+                ));
+            }
+            Event::SilenceDetected { silence, .. } => {
+                self.push_message(crate::silence::format_silence_progress(silence));
+            }
+            Event::SilenceDetectionFinished { silences, .. } => {
+                for line in crate::silence::format_silence_summary(silences) {
+                    self.push_message(line);
+                }
+            }
             Event::SilenceJump { enabled } => {
                 self.view.silence_jump = *enabled;
                 self.push_message(if *enabled {

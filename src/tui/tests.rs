@@ -974,3 +974,36 @@ fn every_mode_and_pane_has_a_snapshot() {
     browser.open_browser(Some(PathBuf::from("fixtures/media")));
     assert_snapshot("overlay-browser-100x30.txt", &render(&browser, 100, 30));
 }
+
+#[test]
+fn silence_detection_progress_and_summary_are_shown_in_the_log() {
+    let mut app = playing_app();
+    let silence = crate::domain::Silence::new(7_338_000.0, 7_341_000.0, 7_333.469);
+    app.apply_events(&[
+        Event::SilenceDetectStarted {
+            path: "/media/interview.flac".to_string(),
+        },
+        Event::SilenceDetected {
+            path: "/media/interview.flac".to_string(),
+            silence,
+        },
+        Event::SilenceDetectionFinished {
+            path: "/media/interview.flac".to_string(),
+            silences: vec![silence],
+        },
+    ]);
+    let messages = &app.view.messages;
+    assert!(
+        messages.iter().any(|message| message.contains(
+            "silence_start: - 02:02:17 - silence_end: - 02:02:22 - silence_duration: - 7.333469"
+        )),
+        "{messages:?}"
+    );
+    assert!(messages.iter().any(|message| message == "-- Finished! --"));
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("Total silence in seconds = 7.333469")));
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("adjusted forward by 1 second")));
+}

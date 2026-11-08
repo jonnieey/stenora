@@ -8,6 +8,8 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 use serde::Serialize;
 
@@ -147,6 +149,16 @@ pub enum Event {
     /// The silences registered for the current file, for detection or a list
     /// request.
     Silences { silences: Vec<Silence> },
+    /// Background silence detection was dispatched for a file.
+    SilenceDetectStarted { path: String },
+    /// One silence was detected while a background run is still going.
+    SilenceDetected { path: String, silence: Silence },
+    /// A background silence detection finished; the summary lines are
+    /// derived from `silences` by the presentation layer.
+    SilenceDetectionFinished {
+        path: String,
+        silences: Vec<Silence>,
+    },
     /// Automatic silence skipping was enabled or disabled.
     SilenceJump { enabled: bool },
     /// The queue contents, current position, order and play-through state.
@@ -275,7 +287,12 @@ pub struct Engine<P: Player, S: JobStore = NoopJobStore, C: Clock = SystemClock>
     queue_random: bool,
     /// State for the deterministic random walk used by `queue-random`.
     random_state: u64,
-    runner: Box<dyn ProcessRunner>,
+    runner: Arc<Mutex<Box<dyn ProcessRunner>>>,
+    /// The running background silence-detection job, if any. Results are
+    /// only applied while the job's generation and path still match the
+    /// loaded file, so a stale run can never register against a new file.
+    silence_job: Option<SilenceJob>,
+    silence_generation: u64,
     pedal: Option<AttachedPedal>,
     pedal_controller: Option<PedalController>,
     unbound_pedal_keys: HashSet<String>,
@@ -287,6 +304,35 @@ pub struct Engine<P: Player, S: JobStore = NoopJobStore, C: Clock = SystemClock>
 struct AttachedPedal {
     source: Box<dyn PedalSource>,
     controller: PedalController,
+}
+
+/// One background silence-detection run and the channel it reports on.
+struct SilenceJob {
+    generation: u64,
+    path: PathBuf,
+    cancel: Arc<AtomicBool>,
+    receiver: mpsc::Receiver<SilenceJobMessage>,
+}
+
+enum SilenceJobMessage {
+    Progress {
+        generation: u64,
+        path: PathBuf,
+        silence: Silence,
+    },
+    Finished {
+        generation: u64,
+        path: PathBuf,
+        result: Result<Vec<Silence>, SilenceJobError>,
+    },
+}
+
+/// Why a background detection did not produce a registered set.
+/// `Cancelled` is silent (the user already moved on); `Failed` is
+/// reported once as a notice.
+enum SilenceJobError {
+    Failed(String),
+    Cancelled,
 }
 
 /// Statistics accumulated during the current playback window.
@@ -357,7 +403,11 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             queue_play_through: false,
             queue_random: false,
             random_state: 0,
-            runner: Box::new(NoopProcessRunner),
+            runner: Arc::new(Mutex::new(
+                Box::new(NoopProcessRunner) as Box<dyn ProcessRunner>
+            )),
+            silence_job: None,
+            silence_generation: 0,
             pedal: None,
             pedal_controller: None,
             unbound_pedal_keys: HashSet::new(),
@@ -394,7 +444,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
     /// reduction. The real session installs [`SystemProcessRunner`]; unit tests
     /// install a scripted one.
     pub fn set_process_runner(&mut self, runner: impl ProcessRunner + 'static) {
-        self.runner = Box::new(runner);
+        self.runner = Arc::new(Mutex::new(Box::new(runner) as Box<dyn ProcessRunner>));
     }
 
     /// Attach a pedal source and its binding policy.
@@ -533,8 +583,11 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         self.player.load(&path)?;
         // The load succeeded, so closing the previous playback window now
         // records its statistics and resume position without misattributing
-        // them to the new file.
+        // them to the new file. Any background detection for the previous
+        // file is cancelled here too: its results must never register
+        // against the new one.
         self.finalize_job(self.position)?;
+        self.cancel_silence_job();
         self.job = Some(session);
         self.silences = silences;
 
@@ -735,6 +788,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
     }
 
     fn close(&mut self) -> Result<Vec<Event>, EngineError> {
+        self.cancel_silence_job();
         self.finalize_job(self.position)?;
         self.job = None;
         Ok(Vec::new())
@@ -897,6 +951,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
 
         let resume_position = self.position;
         self.player.execute(PlayerCommand::Stop)?;
+        self.cancel_silence_job();
         self.player.execute(PlayerCommand::SetLoop {
             start: None,
             end: None,
@@ -1217,32 +1272,185 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         Ok(events)
     }
 
-    /// Detect silences with ffmpeg and replace the registered set for this
-    /// file. The reference deletes the old rows first, so re-running with a
-    /// different minimum length never accumulates duplicates.
+    /// Dispatch silence detection to a background thread and return at
+    /// once, so playback and the TUI stay responsive while ffmpeg runs.
+    /// Each silence is reported through [`Command::Poll`] as it is found
+    /// and the finished run replaces the registered set in one step; a
+    /// failed run registers nothing. A second invocation while one is
+    /// running is refused with a notice.
     fn detect_silences(&mut self) -> Result<Vec<Event>, EngineError> {
         let path = self.media.clone().ok_or(EngineError::NoFile)?;
-        let detected = silence::detect_silences(
-            &path,
-            self.settings.silence_min_seconds,
-            self.settings.silence_db_modifier,
-            self.runner.as_mut(),
-        )?;
-        self.store.replace_silences(&path, &detected)?;
-        self.silences = detected;
-
-        if self.silences.is_empty() {
+        if let Some(job) = &self.silence_job {
             return Ok(vec![Event::Notice {
                 message: format!(
-                    "no silences detected in {} (minimum length {} s)",
-                    path.display(),
-                    self.settings.silence_min_seconds
+                    "silence detection already running for {}; wait for it to finish",
+                    job.path.display()
                 ),
             }]);
         }
-        Ok(vec![Event::Silences {
-            silences: self.silences.clone(),
+
+        self.silence_generation += 1;
+        let generation = self.silence_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel();
+        let path_for_thread = path.clone();
+        let runner = Arc::clone(&self.runner);
+        let min_seconds = self.settings.silence_min_seconds;
+        let db_modifier = self.settings.silence_db_modifier;
+        let cancel_for_thread = Arc::clone(&cancel);
+        let spawn = std::thread::Builder::new()
+            .name("stenora-silence-detect".to_string())
+            .spawn(move || {
+                let result = {
+                    let mut guard = runner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    silence::detect_silences_with_progress(
+                        &path_for_thread,
+                        min_seconds,
+                        db_modifier,
+                        guard.as_mut(),
+                        &cancel_for_thread,
+                        &mut |found| {
+                            let _ = sender.send(SilenceJobMessage::Progress {
+                                generation,
+                                path: path_for_thread.clone(),
+                                silence: found,
+                            });
+                        },
+                    )
+                    .map_err(|error| match error {
+                        crate::silence::DetectionError::Cancelled => SilenceJobError::Cancelled,
+                        other => SilenceJobError::Failed(other.to_string()),
+                    })
+                };
+                let _ = sender.send(SilenceJobMessage::Finished {
+                    generation,
+                    path: path_for_thread,
+                    result,
+                });
+            });
+        if let Err(error) = spawn {
+            return Ok(vec![Event::Notice {
+                message: format!(
+                    "silence detection failed: cannot start background thread: {error}"
+                ),
+            }]);
+        }
+        self.silence_job = Some(SilenceJob {
+            generation,
+            path: path.clone(),
+            cancel,
+            receiver,
+        });
+        Ok(vec![Event::SilenceDetectStarted {
+            path: path.display().to_string(),
         }])
+    }
+
+    /// Cancel the running detection, if any. The worker may still finish
+    /// its current ffmpeg pass, but its generation no longer matches, so
+    /// `poll_silence_job` ignores everything it reports.
+    fn cancel_silence_job(&mut self) {
+        if let Some(job) = self.silence_job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            self.silence_generation += 1;
+        }
+    }
+
+    /// Drain finished or in-progress background detection reports.
+    ///
+    /// Only reports whose generation still matches the running job and
+    /// whose path is still the loaded file are applied; stale reports
+    /// from a cancelled run are dropped without touching the store.
+    fn poll_silence_job(&mut self) -> Result<Vec<Event>, EngineError> {
+        let mut events = Vec::new();
+        // Take the receiver out so the loop can borrow the job immutably
+        // while still mutating engine state for finished runs.
+        let Some(mut job) = self.silence_job.take() else {
+            return Ok(events);
+        };
+        let mut finished = false;
+        loop {
+            match job.receiver.try_recv() {
+                Ok(message) => match message {
+                    SilenceJobMessage::Progress {
+                        generation,
+                        path,
+                        silence,
+                    } => {
+                        if generation == job.generation && self.media.as_ref() == Some(&path) {
+                            events.push(Event::SilenceDetected {
+                                path: path.display().to_string(),
+                                silence,
+                            });
+                        }
+                    }
+                    SilenceJobMessage::Finished {
+                        generation,
+                        path,
+                        result,
+                    } => {
+                        finished = true;
+                        if generation != job.generation || self.media.as_ref() != Some(&path) {
+                            break;
+                        }
+                        match result {
+                            Ok(detected) => {
+                                match self.store.replace_silences(&path, &detected) {
+                                    Ok(()) => {
+                                        self.silences = detected.clone();
+                                        events.push(Event::SilenceDetectionFinished {
+                                            path: path.display().to_string(),
+                                            silences: detected,
+                                        });
+                                        if self.silences.is_empty() {
+                                            events.push(Event::Notice {
+                                                message: format!(
+                                                "no silences detected in {} (minimum length {} s)",
+                                                path.display(),
+                                                self.settings.silence_min_seconds
+                                            ),
+                                            });
+                                        }
+                                    }
+                                    Err(error) => {
+                                        events.push(Event::Notice {
+                                            message: format!("silence detection failed: {error}"),
+                                        });
+                                    }
+                                }
+                            }
+                            Err(SilenceJobError::Cancelled) => {}
+                            Err(SilenceJobError::Failed(message)) => {
+                                events.push(Event::Notice {
+                                    message: format!("silence detection failed: {message}"),
+                                });
+                            }
+                        }
+                        break;
+                    }
+                },
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    finished = true;
+                    // The worker vanished without a Finished report (for
+                    // example it panicked): say so once instead of leaving
+                    // the user waiting forever.
+                    if self.media.as_ref() == Some(&job.path) {
+                        events.push(Event::Notice {
+                            message: "silence detection failed: background worker exited unexpectedly"
+                                .to_string(),
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+        if !finished {
+            self.silence_job = Some(job);
+        }
+        Ok(events)
     }
 
     fn list_silences(&mut self) -> Result<Vec<Event>, EngineError> {
@@ -1338,7 +1546,13 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         let max = max_seconds
             .map(Secs::as_f64)
             .unwrap_or(self.settings.silence_reduce_max_seconds);
-        let output = silence::reduce_silences(&path, max, self.runner.as_mut())?;
+        let output = {
+            let mut guard = self
+                .runner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            silence::reduce_silences(&path, max, guard.as_mut())?
+        };
         Ok(vec![Event::Notice {
             message: format!(
                 "reduced copy written: {} (original {} untouched)",
@@ -1709,7 +1923,8 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
     }
 
     fn poll_all(&mut self) -> Result<Vec<Event>, EngineError> {
-        let mut events = self.poll_pedal()?;
+        let mut events = self.poll_silence_job()?;
+        events.extend(self.poll_pedal()?);
         events.extend(self.poll_player()?);
         Ok(events)
     }
@@ -2293,27 +2508,32 @@ mod tests {
     }
 
     /// A process runner shared with the test so ffmpeg/sox invocations can be
-    /// inspected after the engine takes ownership.
+    /// inspected after the engine takes ownership. It is `Arc`/`Mutex`
+    /// because background detection runs it on its own thread.
     #[derive(Clone, Default)]
-    struct SharedRunner(Rc<RefCell<RunnerState>>);
+    struct SharedRunner(Arc<Mutex<RunnerState>>);
 
     impl SharedRunner {
         fn output(&self, status: Option<i32>, stream: &str) {
-            self.0.borrow_mut().outputs.push_back(ProcessOutput {
-                status,
-                stdout: String::new(),
-                stderr: stream.to_string(),
-            });
+            self.0
+                .lock()
+                .expect("runner lock")
+                .outputs
+                .push_back(ProcessOutput {
+                    status,
+                    stdout: String::new(),
+                    stderr: stream.to_string(),
+                });
         }
 
         fn requests(&self) -> Vec<ProcessRequest> {
-            self.0.borrow().requests.clone()
+            self.0.lock().expect("runner lock").requests.clone()
         }
     }
 
     impl ProcessRunner for SharedRunner {
         fn run(&mut self, request: &ProcessRequest) -> Result<ProcessOutput, ProcessError> {
-            let mut state = self.0.borrow_mut();
+            let mut state = self.0.lock().expect("runner lock");
             state.requests.push(request.clone());
             Ok(state.outputs.pop_front().unwrap_or(ProcessOutput {
                 status: Some(0),
@@ -3629,11 +3849,220 @@ mod tests {
         runner.output(Some(0), output);
     }
 
+    /// Poll until the background detection finishes, collecting every
+    /// event it reports on the way.
+    fn poll_until_detection_finishes(
+        engine: &mut Engine<FakePlayer, SharedJobStore, FakeClock>,
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        for _ in 0..200 {
+            let batch = engine.handle(Command::Poll).expect("poll");
+            let done = batch.iter().any(|event| match event {
+                Event::SilenceDetectionFinished { .. } => true,
+                Event::Notice { message } => message.contains("silence detection failed"),
+                _ => false,
+            });
+            events.extend(batch);
+            if done {
+                return events;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("background detection did not finish: {events:?}");
+    }
+
     fn two_silences() -> Vec<Silence> {
         vec![
             Silence::new(11_000.0, 19_000.0, 10_000.0),
             Silence::new(31_000.0, 39_000.0, 10_000.0),
         ]
+    }
+
+    /// A runner that blocks inside `run` until the test releases it, so a
+    /// test can prove dispatch returns while detection is still running.
+    #[derive(Clone, Default)]
+    struct BlockingRunner {
+        state: Arc<(Mutex<BlockingState>, std::sync::Condvar)>,
+    }
+
+    #[derive(Default)]
+    struct BlockingState {
+        released: bool,
+        outputs: std::collections::VecDeque<ProcessOutput>,
+    }
+
+    impl BlockingRunner {
+        fn output(&self, stream: &str) {
+            self.state
+                .0
+                .lock()
+                .expect("blocking lock")
+                .outputs
+                .push_back(ProcessOutput {
+                    status: Some(0),
+                    stdout: String::new(),
+                    stderr: stream.to_string(),
+                });
+        }
+
+        fn release(&self) {
+            let (lock, condvar) = &*self.state;
+            lock.lock().expect("blocking lock").released = true;
+            condvar.notify_all();
+        }
+    }
+
+    impl ProcessRunner for BlockingRunner {
+        fn run(&mut self, request: &ProcessRequest) -> Result<ProcessOutput, ProcessError> {
+            let (lock, condvar) = &*self.state;
+            let mut state = lock.lock().expect("blocking lock");
+            while !state.released {
+                state = condvar.wait(state).expect("blocking lock");
+            }
+            let _ = request;
+            Ok(state.outputs.pop_front().unwrap_or(ProcessOutput {
+                status: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            }))
+        }
+    }
+
+    #[test]
+    fn detection_dispatch_does_not_block_and_a_second_run_is_refused() {
+        let store = SharedJobStore::default();
+        let runner = BlockingRunner::default();
+        runner.output("mean_volume: -20.2 dB\n");
+        runner.output("silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n");
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine.set_process_runner(runner.clone());
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        // The runner is still blocked here; dispatch must return at once.
+        let started = engine
+            .handle(Command::Action(Action::DetectSilences))
+            .expect("detect");
+        assert_eq!(
+            started,
+            vec![Event::SilenceDetectStarted {
+                path: "/media/tone.flac".to_string()
+            }]
+        );
+        // Playback commands still dispatch while detection runs.
+        let paused = engine
+            .handle(Command::Action(Action::Pause))
+            .expect("pause during detection");
+        assert!(matches!(paused[0], Event::State { .. }), "{paused:?}");
+
+        let refused = engine
+            .handle(Command::Action(Action::DetectSilences))
+            .expect("second detect");
+        assert!(
+            matches!(&refused[..], [Event::Notice { message }] if message.contains("already running")),
+            "{refused:?}"
+        );
+
+        runner.release();
+        let events = poll_until_detection_finishes(&mut engine);
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::SilenceDetectionFinished { silences, .. } if silences.len() == 1
+            )),
+            "{events:?}"
+        );
+        assert_eq!(
+            store.silences("/media/tone.flac"),
+            vec![Silence::new(4_000.0, 11_000.0, 9_000.0)]
+        );
+    }
+
+    #[test]
+    fn opening_a_new_file_cancels_stale_detection_results() {
+        let store = SharedJobStore::default();
+        let runner = BlockingRunner::default();
+        runner.output("mean_volume: -20.2 dB\n");
+        runner.output("silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n");
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine.set_process_runner(runner.clone());
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::DetectSilences))
+            .expect("detect");
+
+        engine
+            .handle(Command::Open(PathBuf::from("/media/other.flac")))
+            .expect("open other");
+        runner.release();
+
+        // The stale run finishes but must register nothing anywhere.
+        for _ in 0..50 {
+            engine.handle(Command::Poll).expect("poll");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(store.silences("/media/tone.flac").is_empty());
+        assert!(store.silences("/media/other.flac").is_empty());
+    }
+
+    #[test]
+    fn stopping_cancels_detection_and_registers_nothing() {
+        let store = SharedJobStore::default();
+        let runner = BlockingRunner::default();
+        runner.output("mean_volume: -20.2 dB\n");
+        runner.output("silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n");
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine.set_process_runner(runner.clone());
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::DetectSilences))
+            .expect("detect");
+        engine
+            .handle(Command::Action(Action::Stop))
+            .expect("stop");
+        runner.release();
+        for _ in 0..50 {
+            engine.handle(Command::Poll).expect("poll");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(store.silences("/media/tone.flac").is_empty());
+    }
+
+    #[test]
+    fn a_failed_detection_reports_one_notice_and_registers_nothing() {
+        let store = SharedJobStore::default();
+        let runner = SharedRunner::default();
+        runner.output(Some(1), "No such file or directory");
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        engine
+            .handle(Command::Action(Action::DetectSilences))
+            .expect("detect");
+        let events = poll_until_detection_finishes(&mut engine);
+        let notices: Vec<&Event> = events
+            .iter()
+            .filter(|event| matches!(event, Event::Notice { .. }))
+            .collect();
+        assert_eq!(notices.len(), 1, "{events:?}");
+        assert!(
+            matches!(notices[0], Event::Notice { message } if message.contains("silence detection failed")),
+            "{events:?}"
+        );
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, Event::SilenceDetectionFinished { .. })));
+        assert!(store.silences("/media/tone.flac").is_empty());
     }
 
     #[test]
@@ -3649,14 +4078,29 @@ mod tests {
             &runner,
             "silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n",
         );
-        let events = engine
+        let started = engine
             .handle(Command::Action(Action::DetectSilences))
             .expect("detect");
         assert_eq!(
-            events,
-            vec![Event::Silences {
-                silences: vec![Silence::new(4_000.0, 11_000.0, 9_000.0)]
+            started,
+            vec![Event::SilenceDetectStarted {
+                path: "/media/tone.flac".to_string()
             }]
+        );
+        let events = poll_until_detection_finishes(&mut engine);
+        assert!(
+            events.contains(&Event::SilenceDetected {
+                path: "/media/tone.flac".to_string(),
+                silence: Silence::new(4_000.0, 11_000.0, 9_000.0),
+            }),
+            "{events:?}"
+        );
+        assert!(
+            events.contains(&Event::SilenceDetectionFinished {
+                path: "/media/tone.flac".to_string(),
+                silences: vec![Silence::new(4_000.0, 11_000.0, 9_000.0)],
+            }),
+            "{events:?}"
         );
         assert_eq!(
             store.silences("/media/tone.flac"),
@@ -3679,6 +4123,7 @@ mod tests {
         engine
             .handle(Command::Action(Action::DetectSilences))
             .expect("re-detect");
+        poll_until_detection_finishes(&mut engine);
         assert_eq!(
             store.silences("/media/tone.flac"),
             vec![Silence::new(31_000.0, 39_000.0, 10_000.0)],
@@ -3696,11 +4141,22 @@ mod tests {
             .expect("open");
 
         queue_detection(&runner, "");
-        let events = engine
+        engine
             .handle(Command::Action(Action::DetectSilences))
             .expect("detect");
+        let events = poll_until_detection_finishes(&mut engine);
         assert!(
-            matches!(&events[..], [Event::Notice { message }] if message.contains("no silences detected")),
+            events.iter().any(|event| matches!(
+                event,
+                Event::SilenceDetectionFinished { silences, .. } if silences.is_empty()
+            )),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Notice { message } if message.contains("no silences detected")
+            )),
             "{events:?}"
         );
         assert!(store.silences("/media/tone.flac").is_empty());
@@ -3854,6 +4310,7 @@ mod tests {
             engine
                 .handle(Command::Action(Action::DetectSilences))
                 .expect("detect");
+            poll_until_detection_finishes(&mut engine);
             engine.handle(Command::Close).expect("close");
         }
 

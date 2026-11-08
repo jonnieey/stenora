@@ -12,10 +12,13 @@
 //! one second so speech at either boundary is not cut.
 
 use std::fmt;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::domain::Silence;
+use crate::domain::{format_hms, format_resume, ResumeDisplay, Silence};
+use crate::time::Millis;
 
 /// The external tools the reference relies on.
 pub const FFMPEG: &str = "ffmpeg";
@@ -78,6 +81,8 @@ pub enum ProcessError {
     },
     /// This session was built without a real process runner.
     Unavailable { program: String },
+    /// The caller cancelled the run (for example a new file was opened).
+    Cancelled { program: String },
 }
 
 impl fmt::Display for ProcessError {
@@ -90,6 +95,9 @@ impl fmt::Display for ProcessError {
                 f,
                 "{program} is not available in this session; silence tools need the real audio tools"
             ),
+            Self::Cancelled { program } => {
+                write!(f, "{program} cancelled before it could finish")
+            }
         }
     }
 }
@@ -97,8 +105,33 @@ impl fmt::Display for ProcessError {
 impl std::error::Error for ProcessError {}
 
 /// The seam the engine uses to run ffmpeg and sox.
-pub trait ProcessRunner {
+pub trait ProcessRunner: Send {
     fn run(&mut self, request: &ProcessRequest) -> Result<ProcessOutput, ProcessError>;
+
+    /// Run `request`, feeding each output line to `on_line` as it arrives.
+    ///
+    /// The default implementation runs the process to completion first, so
+    /// scripted test runners still report every line in order; the real
+    /// runner streams ffmpeg's stderr so a long detection reports each
+    /// silence while it is still scanning. When `cancel` is set the run
+    /// stops early with [`ProcessError::Cancelled`].
+    fn run_streaming(
+        &mut self,
+        request: &ProcessRequest,
+        cancel: &AtomicBool,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<ProcessOutput, ProcessError> {
+        let output = self.run(request)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ProcessError::Cancelled {
+                program: request.program.clone(),
+            });
+        }
+        for line in output.combined().lines() {
+            on_line(line);
+        }
+        Ok(output)
+    }
 }
 
 /// The real runner used by `stenora play` and `stenora serve`.
@@ -118,6 +151,58 @@ impl ProcessRunner for SystemProcessRunner {
             status: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+
+    fn run_streaming(
+        &mut self,
+        request: &ProcessRequest,
+        cancel: &AtomicBool,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<ProcessOutput, ProcessError> {
+        let mut child = Command::new(&request.program)
+            .args(&request.args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|source| ProcessError::Spawn {
+                program: request.program.clone(),
+                source,
+            })?;
+        let Some(stderr) = child.stderr.take() else {
+            let status = child.wait().ok().and_then(|status| status.code());
+            return Ok(ProcessOutput {
+                status,
+                stdout: String::new(),
+                stderr: String::new(),
+            });
+        };
+        let mut reader = BufReader::new(stderr);
+        let mut stderr_text = String::new();
+        let mut line = String::new();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ProcessError::Cancelled {
+                    program: request.program.clone(),
+                });
+            }
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    stderr_text.push_str(&line);
+                    on_line(line.trim_end_matches(['\r', '\n']));
+                }
+                Err(_) => break,
+            }
+        }
+        let status = child.wait().ok().and_then(|status| status.code());
+        Ok(ProcessOutput {
+            status,
+            stdout: String::new(),
+            stderr: stderr_text,
         })
     }
 }
@@ -170,6 +255,7 @@ impl fmt::Display for ToolFailure {
 pub enum DetectionError {
     Process(ProcessError),
     ToolFailed(ToolFailure),
+    Cancelled,
 }
 
 impl fmt::Display for DetectionError {
@@ -177,6 +263,7 @@ impl fmt::Display for DetectionError {
         match self {
             Self::Process(error) => write!(f, "{error}"),
             Self::ToolFailed(failure) => write!(f, "{failure}"),
+            Self::Cancelled => f.write_str("silence detection cancelled"),
         }
     }
 }
@@ -231,11 +318,37 @@ pub fn detect_silences(
     db_modifier: i64,
     runner: &mut dyn ProcessRunner,
 ) -> Result<Vec<Silence>, DetectionError> {
+    let cancel = AtomicBool::new(false);
+    detect_silences_with_progress(
+        path,
+        min_duration_seconds,
+        db_modifier,
+        runner,
+        &cancel,
+        &mut |_| {},
+    )
+}
+
+/// Detect silences, reporting each one through `on_silence` as soon as
+/// ffmpeg prints its `silence_end` line. `cancel` stops the second pass
+/// early; the caller decides whether a cancelled run's partial results
+/// are ignored (the engine ignores them via its generation counter).
+pub fn detect_silences_with_progress(
+    path: &Path,
+    min_duration_seconds: i64,
+    db_modifier: i64,
+    runner: &mut dyn ProcessRunner,
+    cancel: &AtomicBool,
+    on_silence: &mut dyn FnMut(Silence),
+) -> Result<Vec<Silence>, DetectionError> {
     let volume = runner.run(&volume_request(path))?;
     if !volume.success() {
         return Err(DetectionError::ToolFailed(ToolFailure::new(
             FFMPEG, &volume,
         )));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DetectionError::Cancelled);
     }
     let mean_volume = parse_mean_volume(&volume.combined()).unwrap_or(0);
     let threshold = if mean_volume != 0 {
@@ -244,13 +357,30 @@ pub fn detect_silences(
         -30
     };
 
-    let detection = runner.run(&detection_request(path, threshold, min_duration_seconds))?;
+    let mut parser = SilenceParser::new();
+    let detection = runner
+        .run_streaming(
+            &detection_request(path, threshold, min_duration_seconds),
+            cancel,
+            &mut |line| {
+                if let Some(silence) = parser.feed_line(line) {
+                    on_silence(silence);
+                }
+            },
+        )
+        .map_err(|error| match error {
+            ProcessError::Cancelled { .. } => DetectionError::Cancelled,
+            other => DetectionError::Process(other),
+        })?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DetectionError::Cancelled);
+    }
     if !detection.success() {
         return Err(DetectionError::ToolFailed(ToolFailure::new(
             FFMPEG, &detection,
         )));
     }
-    Ok(parse_detected_silences(&detection.combined()))
+    Ok(parser.into_silences())
 }
 
 /// Reduce gaps in `path` to `max_seconds`, writing `<stem>_reduced<ext>`.
@@ -374,37 +504,100 @@ pub fn parse_mean_volume(output: &str) -> Option<i64> {
 /// The one-second guards are the reference's: start is `abs(start) + 1`
 /// truncated to a whole second, end/jump is `int(end) - 1`. A pair whose
 /// adjusted boundaries meet is discarded, because jumping would loop.
-pub fn parse_detected_silences(output: &str) -> Vec<Silence> {
-    let mut pending_start: Option<f64> = None;
-    let mut silences = Vec::new();
+/// Incremental parser for ffmpeg's `[silencedetect @ …]` output.
+///
+/// Feeding one line at a time lets a background detection report each
+/// silence the moment its end line arrives, instead of only when the
+/// whole ffmpeg pass has finished.
+#[derive(Debug, Default)]
+pub struct SilenceParser {
+    pending_start: Option<f64>,
+    silences: Vec<Silence>,
+}
 
-    for line in output.lines() {
+impl SilenceParser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed one output line; returns the registered silence when the line
+    /// completes a start/end pair that survives the one-second guards.
+    pub fn feed_line(&mut self, line: &str) -> Option<Silence> {
         if let Some(start) = number_after(line, "silence_start:") {
-            pending_start = Some(start.abs());
-            continue;
+            self.pending_start = Some(start.abs());
+            return None;
         }
-        let Some(end) = number_after(line, "silence_end:") else {
-            continue;
-        };
-        let Some(start) = pending_start.take() else {
-            continue;
-        };
+        let end = number_after(line, "silence_end:")?;
+        let start = self.pending_start.take()?;
         let duration = number_after(line, "silence_duration:").unwrap_or(0.0);
 
         // The reference converts through calc_Timestamp, which truncates.
         let adjusted_start = start as i64 + 1;
         let adjusted_end = end as i64 - 1;
         if adjusted_end <= adjusted_start {
-            continue;
+            return None;
         }
-        silences.push(Silence::new(
+        let silence = Silence::new(
             adjusted_start as f64 * 1000.0,
             adjusted_end as f64 * 1000.0,
             duration * 1000.0,
-        ));
+        );
+        self.silences.push(silence);
+        Some(silence)
     }
 
+    pub fn into_silences(self) -> Vec<Silence> {
+        self.silences
+    }
+}
+
+pub fn parse_detected_silences(output: &str) -> Vec<Silence> {
+    let mut parser = SilenceParser::new();
+    for line in output.lines() {
+        parser.feed_line(line);
+    }
+    parser.into_silences()
+}
+
+/// One per-silence progress line, in the reference format.
+///
+/// The bounds are the raw detected ones (the registered start/end are
+/// those bounds moved one second inward), and the duration keeps ffmpeg's
+/// full precision, e.g.
+/// `silence_start: - 02:02:17 - silence_end: - 02:02:22 - silence_duration: - 7.333469`.
+pub fn format_silence_progress(silence: &Silence) -> String {
+    let raw_start = Millis::new((silence.start_ms - 1000.0).max(0.0));
+    let raw_end = Millis::new(silence.end_ms + 1000.0);
+    format!(
+        "silence_start: - {} - silence_end: - {} - silence_duration: - {:.6}",
+        format_resume(raw_start, ResumeDisplay::Hours),
+        format_resume(raw_end, ResumeDisplay::Hours),
+        silence.duration_ms / 1000.0
+    )
+}
+
+/// The total raw silence length in seconds, summed over registered rows.
+pub fn total_silence_seconds(silences: &[Silence]) -> f64 {
     silences
+        .iter()
+        .map(|silence| silence.duration_ms)
+        .sum::<f64>()
+        / 1000.0
+}
+
+/// The closing summary lines, exactly as the reference prints them.
+pub fn format_silence_summary(silences: &[Silence]) -> Vec<String> {
+    let total = total_silence_seconds(silences);
+    vec![
+        "-- Finished! --".to_string(),
+        format!(
+            "-- Total silence in seconds = {total:.6} ( {} )",
+            format_hms(total as i64)
+        ),
+        format!("-- There are {} registered silences", silences.len()),
+        "-- Registered silence Starts are adjusted forward by 1 second to avoid word cutoff"
+            .to_string(),
+    ]
 }
 
 /// The number following `marker` on a line, accepting the separators ffmpeg
@@ -618,6 +811,75 @@ mod tests {
         let error = reduce_silences(&original, 0.5, &mut runner).expect_err("no output");
         assert!(error.to_string().contains("_reduced"), "{error}");
         assert!(original.is_file());
+    }
+
+    #[test]
+    fn streaming_detection_reports_each_silence_as_it_is_found() {
+        let mut runner = ScriptedRunner::new(vec![
+            ProcessOutput {
+                status: Some(0),
+                stdout: String::new(),
+                stderr: "mean_volume: -20.2 dB\n".to_string(),
+            },
+            ProcessOutput {
+                status: Some(0),
+                stdout: String::new(),
+                stderr: "silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\nsilence_start: 30.0\nsilence_end: 40.0 | silence_duration: 10.0\n"
+                    .to_string(),
+            },
+        ]);
+        let cancel = AtomicBool::new(false);
+        let mut reported = Vec::new();
+        let silences = detect_silences_with_progress(
+            Path::new("/media/tone.flac"),
+            5,
+            -3,
+            &mut runner,
+            &cancel,
+            &mut |silence| reported.push(silence),
+        )
+        .expect("detect");
+        assert_eq!(reported.len(), 2);
+        assert_eq!(silences, reported);
+        assert_eq!(silences[0].start_ms, 4_000.0);
+        assert_eq!(silences[1].start_ms, 31_000.0);
+    }
+
+    #[test]
+    fn the_parser_reports_a_silence_on_its_end_line_before_later_lines() {
+        let mut parser = SilenceParser::new();
+        assert!(parser
+            .feed_line("[silencedetect @ 0x55] silence_start: 3.0")
+            .is_none());
+        let found = parser
+            .feed_line("[silencedetect @ 0x55] silence_end: 12.0 | silence_duration: 9.0")
+            .expect("reported on the end line");
+        assert_eq!(found.start_ms, 4_000.0);
+        assert!(parser
+            .feed_line("[silencedetect @ 0x55] silence_start: 30.0")
+            .is_none());
+    }
+
+    #[test]
+    fn progress_and_summary_lines_match_the_reference_format() {
+        // Raw detection 02:02:17-02:02:22 (7.333469 s) registers as
+        // 02:02:18-02:02:21 after the one-second guards.
+        let silence = Silence::new(7_338_000.0, 7_341_000.0, 7_333.469);
+        assert_eq!(
+            format_silence_progress(&silence),
+            "silence_start: - 02:02:17 - silence_end: - 02:02:22 - silence_duration: - 7.333469"
+        );
+        let summary = format_silence_summary(&[silence]);
+        assert_eq!(summary[0], "-- Finished! --");
+        assert_eq!(
+            summary[1],
+            "-- Total silence in seconds = 7.333469 ( 00:07 )"
+        );
+        assert_eq!(summary[2], "-- There are 1 registered silences");
+        assert_eq!(
+            summary[3],
+            "-- Registered silence Starts are adjusted forward by 1 second to avoid word cutoff"
+        );
     }
 
     #[derive(Default)]
