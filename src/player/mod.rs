@@ -42,6 +42,11 @@ pub enum PlayerCommand {
         start: Option<Millis>,
         end: Option<Millis>,
     },
+    /// Replace the audio filter chain, or clear it with `None`.
+    ///
+    /// The string is the mpv `af` value; the engine builds it from the
+    /// equaliser state.
+    SetAudioFilter(Option<String>),
 }
 
 /// Why the player stopped a file.

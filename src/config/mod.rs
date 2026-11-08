@@ -35,7 +35,7 @@ const BEHAVIOUR_SKELETON: &str = "\
 # Add only the keys you want to override. `stenora config show` prints every
 # effective value and its source; `stenora config init` writes all defaults
 # into this file. The documented sections are database, general, playback,
-# timestamps, silence, protocol, pedal, logging, monitoring and libreoffice.
+# timestamps, silence, eq, protocol, pedal, logging, monitoring and libreoffice.
 ";
 
 const KEYBIND_SKELETON: &str = "\
@@ -293,6 +293,7 @@ pub struct BehaviourConfig {
     pub playback: PlaybackConfig,
     pub timestamps: TimestampConfig,
     pub silence: SilenceConfig,
+    pub eq: EqConfig,
     pub protocol: ProtocolConfig,
     pub pedal: PedalConfig,
     pub logging: LoggingConfig,
@@ -349,6 +350,74 @@ pub struct SilenceConfig {
     pub min_duration_seconds: i64,
     pub db_modifier: i64,
     pub reduce_max_seconds: f64,
+}
+
+/// The 15-band equaliser and its three optional filters (`[eq]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EqConfig {
+    /// The preset applied to a file with no per-job `Eq_setting`.
+    pub preset: String,
+    /// Whether the 15 bands are active. The filters are independent.
+    pub enabled: bool,
+    pub high_pass: EqPassConfig,
+    pub low_pass: EqPassConfig,
+    pub notch: EqNotchConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EqPassConfig {
+    pub enabled: bool,
+    pub cutoff_hz: f64,
+    /// Repeats of the second-order filter, matching the reference's stages.
+    pub stages: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EqNotchConfig {
+    pub enabled: bool,
+    pub center_hz: f64,
+    /// The full width either side of the centre, in hertz.
+    pub bandwidth_hz: f64,
+    pub stages: i64,
+}
+
+impl Default for EqConfig {
+    fn default() -> Self {
+        Self {
+            preset: crate::eq::DEFAULT_PRESET.to_string(),
+            enabled: false,
+            high_pass: EqPassConfig {
+                cutoff_hz: 36.11,
+                ..EqPassConfig::default()
+            },
+            low_pass: EqPassConfig {
+                cutoff_hz: 8000.0,
+                ..EqPassConfig::default()
+            },
+            notch: EqNotchConfig::default(),
+        }
+    }
+}
+
+impl Default for EqPassConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cutoff_hz: 440.0,
+            stages: 1,
+        }
+    }
+}
+
+impl Default for EqNotchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            center_hz: 3000.0,
+            bandwidth_hz: 295.83,
+            stages: 1,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -742,6 +811,26 @@ fn read_behaviour(
             min_duration_seconds: reader.integer("silence.min_duration_seconds", 2..=120),
             db_modifier: reader.integer("silence.db_modifier", -8..=5),
             reduce_max_seconds: reader.float("silence.reduce_max_seconds", 0.2..=2.0),
+        },
+        eq: EqConfig {
+            preset: reader.string("eq.preset"),
+            enabled: reader.boolean("eq.enabled"),
+            high_pass: EqPassConfig {
+                enabled: reader.boolean("eq.high_pass.enabled"),
+                cutoff_hz: reader.float("eq.high_pass.cutoff_hz", 1.0..=22_050.0),
+                stages: reader.integer("eq.high_pass.stages", 1..=10),
+            },
+            low_pass: EqPassConfig {
+                enabled: reader.boolean("eq.low_pass.enabled"),
+                cutoff_hz: reader.float("eq.low_pass.cutoff_hz", 1.0..=22_050.0),
+                stages: reader.integer("eq.low_pass.stages", 1..=10),
+            },
+            notch: EqNotchConfig {
+                enabled: reader.boolean("eq.notch.enabled"),
+                center_hz: reader.float("eq.notch.center_hz", 1.0..=22_050.0),
+                bandwidth_hz: reader.float("eq.notch.bandwidth_hz", 0.1..=22_050.0),
+                stages: reader.integer("eq.notch.stages", 1..=10),
+            },
         },
         protocol: ProtocolConfig {
             port: reader.integer("protocol.port", 1..=65_535),
@@ -1466,6 +1555,16 @@ mod tests {
         assert_eq!(behaviour.silence.min_duration_seconds, 5);
         assert_eq!(behaviour.silence.db_modifier, -3);
         assert_eq!(behaviour.silence.reduce_max_seconds, 0.5);
+        assert_eq!(behaviour.eq.preset, "Default");
+        assert!(!behaviour.eq.enabled);
+        assert!(!behaviour.eq.high_pass.enabled);
+        assert_eq!(behaviour.eq.high_pass.cutoff_hz, 36.11);
+        assert_eq!(behaviour.eq.high_pass.stages, 1);
+        assert!(!behaviour.eq.low_pass.enabled);
+        assert_eq!(behaviour.eq.low_pass.cutoff_hz, 8000.0);
+        assert!(!behaviour.eq.notch.enabled);
+        assert_eq!(behaviour.eq.notch.center_hz, 3000.0);
+        assert_eq!(behaviour.eq.notch.bandwidth_hz, 295.83);
         assert_eq!(behaviour.protocol.port, 5005);
         assert_eq!(behaviour.protocol.server, "localhost");
         assert_eq!(behaviour.pedal.device, "/dev/input/eventx");
@@ -1533,6 +1632,30 @@ mod tests {
         let tui = std::fs::read_to_string(&paths.tui_file).expect("read tui");
         assert!(tui.contains("extra = 1"));
         assert!(tui.contains("accent = \"yellow\""));
+    }
+
+    #[test]
+    fn equaliser_settings_are_read_from_the_behaviour_file() {
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let paths = paths(directory.path());
+        std::fs::create_dir_all(&paths.config_dir).expect("config dir");
+        std::fs::write(
+            &paths.config_file,
+            "[eq]\npreset = \"Bass\"\nenabled = true\n\n[eq.high_pass]\nenabled = true\ncutoff_hz = 120.0\nstages = 2\n\n[eq.notch]\nenabled = true\ncenter_hz = 50.0\nbandwidth_hz = 10.0\nstages = 1\n",
+        )
+        .expect("write config");
+
+        let loaded = Config::load(&paths).expect("load config");
+        let eq = loaded.config.behaviour.eq;
+        assert_eq!(eq.preset, "Bass");
+        assert!(eq.enabled);
+        assert!(eq.high_pass.enabled);
+        assert_eq!(eq.high_pass.cutoff_hz, 120.0);
+        assert_eq!(eq.high_pass.stages, 2);
+        assert!(eq.notch.enabled);
+        assert_eq!(eq.notch.center_hz, 50.0);
+        assert_eq!(eq.notch.bandwidth_hz, 10.0);
+        assert!(loaded.report.is_clean(), "{:?}", loaded.report.issues);
     }
 
     #[test]

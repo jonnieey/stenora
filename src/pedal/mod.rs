@@ -484,6 +484,12 @@ fn pedal_label(action: Option<Action>) -> &'static str {
         Some(Action::JumpToSilence { .. }) => "Jump to Silence",
         Some(Action::SetSilenceJump { .. }) | Some(Action::ToggleSilenceJump) => "Silence Jump",
         Some(Action::ReduceSilences { .. }) => "Reduce Silences",
+        Some(Action::SetEqualizer { .. }) | Some(Action::ToggleEqualizer) => "Equaliser",
+        Some(Action::SelectEqPreset { .. }) | Some(Action::ListEqPresets) => "Equaliser Preset",
+        Some(Action::SetEqGain { .. }) | Some(Action::AdjustEqGain { .. }) => "Equaliser Gain",
+        Some(Action::SetEqFilter { .. }) | Some(Action::ToggleEqFilter { .. }) => {
+            "Equaliser Filter"
+        }
         Some(Action::QueueAdd { .. }) => "Add to Job Queue",
         Some(Action::QueueList) => "Job Queue",
         Some(Action::QueueRemove { .. }) => "Remove from Job Queue",

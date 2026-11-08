@@ -7,7 +7,8 @@ timestamp conventions the existing documents rely on.
 
 This repository is in its **early implementation** phase: the timestamp
 formatter, configuration, style resolution, `ts --at`, local playback with
-mpv (`play` and `serve`), silence detection and navigation, the Linux foot
+mpv (`play` and `serve`), silence detection and navigation, the 15-band
+equaliser and its filters, the Linux foot
 pedal, the job/recent database, the job queue and batch play-through, and the
 complete 8.6.0 LibreOffice protocol are implemented, including document
 linking, loading by linked name,
@@ -27,7 +28,7 @@ can be verified against them rather than against memory.
 | `fixtures/db/` | Synthetic legacy-schema database fixture (`schema.sql`, `seed.sql`) — no personal data |
 | `fixtures/media/` | Synthetic tone corpus for the feature-gated real-playback tests |
 | `docs/adr/` | Architecture decision records |
-| `docs/notes/` | Reference notes: 8.1.0 → 8.6.0 delta, reference traps, golden-table provenance, `ts` command, playback latency |
+| `docs/notes/` | Reference notes: 8.1.0 → 8.6.0 delta, reference traps, golden-table provenance, `ts` command, playback latency, equaliser conversion |
 | `LICENSE` | GNU GPL v3 or later (inherited from Footswitch3) |
 | `copyright` | The inherited Footswitch3 copyright notice and provenance note |
 
@@ -63,7 +64,7 @@ configuration directory (Linux: `$XDG_CONFIG_HOME/stenora` or
 
 | File | What it holds |
 | --- | --- |
-| `config.toml` | Behaviour, paths, playback, timestamps, silence, protocol, pedal, logging, monitoring and LibreOffice |
+| `config.toml` | Behaviour, paths, playback, timestamps, silence, equaliser, protocol, pedal, logging, monitoring and LibreOffice |
 | `keybind.toml` | Key sequences, pedal bindings, macro hotkeys and the keymap preset |
 | `tui.toml` | Theme, colours and layout |
 
@@ -245,6 +246,36 @@ original using sox, capping every gap at the configured
 modified.
 
 ffmpeg and sox are runtime dependencies of the silence commands.
+
+## Equaliser and filters
+
+The 15-band equaliser and the high-pass, low-pass and notch filters are built
+as one mpv `af` chain. The 23 shipped `.pre` presets are converted to
+`assets/eq/presets.toml` and load by name; add your own TOML (or legacy `.pre`)
+preset in `<data dir>/eq/`. A missing or malformed preset degrades to `Default`
+with a warning instead of stopping the session.
+
+```sh
+stenora play interview.flac
+:eq list                    # Bass, CleanLowSpeed, Telephone, …
+:eq on                      # enable the 15 bands
+:eq preset Telephone        # load a preset by name
+:eq gain 1 -16              # band 1 (50 Hz), in dB
+:eq adjust 3 +2.5           # relative, clamped to the range
+:eq highpass on             # also lowpass and notch
+```
+
+Bands accept **−70 to +30 dB**, the reference's slider range. The active preset
+is written to the job's `Eq_setting`, so reopening the file restores it; live
+band and filter changes are stored with it and survive a restart. Defaults live
+in `config.toml` under `[eq]`. `eq` commands work from the `play`/`serve` line,
+the TUI `:` palette and any key or pedal binding.
+
+The output is **functionally similar but not sample-identical** to the old
+LADSPA `mbeq` equaliser: the filter topology, coefficient arithmetic and
+rounding differ. `docs/notes/equaliser.md` records the differences. Changing a
+preset, band or filter replaces mpv's filter chain and may briefly interrupt
+audio.
 
 ## LibreOffice protocol
 

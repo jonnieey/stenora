@@ -548,6 +548,30 @@ fn a_real_session_serves_timestamps_length_frames_and_transport_requests() {
 }
 
 #[test]
+fn the_equaliser_filter_chain_is_installed_on_mpv() {
+    let mut player = player();
+    player
+        .execute(PlayerCommand::SetAudioFilter(Some(
+            "lavfi=[highpass=f=100,equalizer=f=50:width_type=o:width=1:g=-6]".to_string(),
+        )))
+        .expect("set af");
+    let chain: Option<Value> = player.query("af").expect("read af");
+    let chain = chain.expect("af is set").to_string();
+    assert!(chain.contains("highpass=f=100"), "{chain}");
+    assert!(chain.contains("equalizer=f=50"), "{chain}");
+
+    player
+        .execute(PlayerCommand::SetAudioFilter(None))
+        .expect("clear af");
+    let cleared: Option<Value> = player.query("af").expect("read af");
+    let cleared = cleared.unwrap_or(Value::Null).to_string();
+    assert!(
+        cleared == "[]" || cleared == "null",
+        "af should be empty: {cleared}"
+    );
+}
+
+#[test]
 fn a_second_session_warns_and_continues_without_the_protocol() {
     let port = free_port();
     let first_home = home_with_protocol(port);

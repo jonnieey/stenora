@@ -13,10 +13,12 @@ use serde::Serialize;
 
 use crate::action::{Action, MAX_RATE, MIN_RATE};
 use crate::clock::{Clock, SystemClock};
+use crate::config::EqConfig;
 use crate::domain::{
     format_resume, round_two, Job, JobStatus, JobStore, NoopJobStore, QueueAddOutcome, QueueEntry,
     RecentEntry, ResumeDisplay, Silence, StoreError,
 };
+use crate::eq::{EqError, EqFilter, EqualizerSettings, PresetLibrary};
 use crate::pedal::{
     Modifiers, PedalAction, PedalController, PedalEvent, PedalInput, PedalSource, PedalTransition,
 };
@@ -61,6 +63,12 @@ pub struct Status {
     pub loop_start_ms: Option<f64>,
     pub loop_end_ms: Option<f64>,
     pub silence_jump: bool,
+    /// The active equaliser preset name.
+    pub eq_preset: String,
+    /// Whether the 15 equaliser bands are in the chain.
+    pub eq_enabled: bool,
+    /// Whether a band or filter was changed away from the preset/config.
+    pub eq_modified: bool,
 }
 
 /// The order the queue is played in.
@@ -146,6 +154,18 @@ pub enum Event {
         #[serde(flatten)]
         state: QueueState,
     },
+    /// The complete equaliser state after a change.
+    Equalizer {
+        preset: String,
+        enabled: bool,
+        modified: bool,
+        gains: Vec<f64>,
+        high_pass: bool,
+        low_pass: bool,
+        notch: bool,
+    },
+    /// The available equaliser preset names.
+    EqPresets { presets: Vec<String> },
     /// The recent-file list, newest first.
     Recent { entries: Vec<RecentEntry> },
     /// Playback automatically moved past a registered silence.
@@ -251,6 +271,9 @@ pub struct Engine<P: Player, S: JobStore = NoopJobStore, C: Clock = SystemClock>
     pedal: Option<AttachedPedal>,
     pedal_controller: Option<PedalController>,
     unbound_pedal_keys: HashSet<String>,
+    eq: EqualizerSettings,
+    eq_config: EqConfig,
+    eq_presets: PresetLibrary,
 }
 
 struct AttachedPedal {
@@ -330,7 +353,33 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             pedal: None,
             pedal_controller: None,
             unbound_pedal_keys: HashSet::new(),
+            eq: EqualizerSettings::default(),
+            eq_config: EqConfig::default(),
+            eq_presets: PresetLibrary::shipped(),
         }
+    }
+
+    /// Apply the `[eq]` configuration and the user's preset directory.
+    ///
+    /// The returned notices explain any user preset that could not be read or
+    /// a configured default that does not exist. They do not stop the
+    /// session.
+    pub fn configure_equalizer(
+        &mut self,
+        config: EqConfig,
+        presets: PresetLibrary,
+        preset_notices: Vec<String>,
+    ) -> Vec<String> {
+        self.eq_config = config;
+        self.eq_presets = presets;
+        let (settings, notice) =
+            EqualizerSettings::from_config(&self.eq_config, "", &self.eq_presets);
+        self.eq = settings;
+        let mut notices = preset_notices;
+        if let Some(notice) = notice {
+            notices.push(notice);
+        }
+        notices
     }
 
     /// Attach the external process runner used for silence detection and
@@ -440,6 +489,9 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             loop_start_ms: self.loop_start.map(Millis::as_f64),
             loop_end_ms: self.loop_end.map(Millis::as_f64),
             silence_jump: self.silence_jump,
+            eq_preset: self.eq.preset.clone(),
+            eq_enabled: self.eq.enabled,
+            eq_modified: self.eq.is_modified(&self.eq_config, &self.eq_presets),
         }
     }
 
@@ -538,7 +590,36 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             end: None,
         })?;
 
+        // Restore this job's equaliser setting (or the configured default) and
+        // put the resulting chain in place before the first position update.
+        let persisted_before = self.job.as_ref().is_some_and(|session| session.persisted);
+        let stored_eq = self
+            .job
+            .as_ref()
+            .map(|session| session.record.eq_setting.clone())
+            .unwrap_or_default();
+        let (settings, eq_notice) =
+            EqualizerSettings::from_setting(&self.eq_config, &stored_eq, &self.eq_presets);
+        self.eq = settings;
+        self.player
+            .execute(PlayerCommand::SetAudioFilter(self.eq.filter_chain()))?;
+        // A missing preset degrades to Default for this session but the
+        // stored name is kept: a user preset may only be temporarily absent.
+        let mut eq_changed = false;
+        if eq_notice.is_none() {
+            let encoded_eq = self.eq.encode_setting(&self.eq_config, &self.eq_presets);
+            if let Some(session) = self.job.as_mut() {
+                if session.record.eq_setting != encoded_eq {
+                    session.record.eq_setting = encoded_eq;
+                    eq_changed = true;
+                }
+            }
+        }
+
         self.persist_new_job()?;
+        if persisted_before && eq_changed {
+            self.persist_job()?;
+        }
 
         let now = self.clock.now_millis();
         if let Some(session) = self.job.as_mut() {
@@ -557,6 +638,10 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             self.loop_event(),
         ];
         events.extend(silence_event);
+        events.push(self.eq_event());
+        if let Some(message) = eq_notice {
+            events.push(Event::Notice { message });
+        }
         Ok(events)
     }
 
@@ -702,6 +787,16 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Action::SetSilenceJump { enabled } => self.set_silence_jump(enabled),
             Action::ToggleSilenceJump => self.set_silence_jump(!self.silence_jump),
             Action::ReduceSilences { max_seconds } => self.reduce_silences(max_seconds),
+            Action::SetEqualizer { enabled } => self.set_equalizer_enabled(enabled),
+            Action::ToggleEqualizer => self.set_equalizer_enabled(!self.eq.enabled),
+            Action::SelectEqPreset { name } => self.select_eq_preset(name),
+            Action::ListEqPresets => Ok(vec![Event::EqPresets {
+                presets: self.eq_presets.names(),
+            }]),
+            Action::SetEqGain { band, gain } => self.set_eq_gain(band, gain),
+            Action::AdjustEqGain { band, delta } => self.adjust_eq_gain(band, delta),
+            Action::SetEqFilter { filter, enabled } => self.set_eq_filter(filter, enabled),
+            Action::ToggleEqFilter { filter } => self.toggle_eq_filter(filter),
             Action::QueueAdd { paths } => self.queue_add(paths),
             Action::QueueList => self.queue_list(),
             Action::QueueRemove { path } => self.queue_remove(path),
@@ -850,6 +945,98 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             volume: self.volume,
             muted: self.muted,
         }])
+    }
+
+    fn set_equalizer_enabled(&mut self, enabled: bool) -> Result<Vec<Event>, EngineError> {
+        self.eq.enabled = enabled;
+        self.apply_equalizer()?;
+        self.store_eq_setting()?;
+        Ok(vec![self.eq_event()])
+    }
+
+    fn select_eq_preset(&mut self, name: String) -> Result<Vec<Event>, EngineError> {
+        let notice = self.eq.select_preset(&name, &self.eq_presets);
+        // Selecting a preset is how the reference activates the equaliser;
+        // enable the bands so the chosen shape is actually heard.
+        self.eq.enabled = true;
+        self.apply_equalizer()?;
+        if notice.is_none() {
+            self.store_eq_setting()?;
+        }
+        let mut events = vec![self.eq_event()];
+        if let Some(message) = notice {
+            events.push(Event::Notice { message });
+        }
+        Ok(events)
+    }
+
+    fn toggle_eq_filter(&mut self, filter: EqFilter) -> Result<Vec<Event>, EngineError> {
+        self.eq.toggle_filter(filter);
+        self.apply_equalizer()?;
+        self.store_eq_setting()?;
+        Ok(vec![self.eq_event()])
+    }
+
+    fn set_eq_gain(&mut self, band: usize, gain: f64) -> Result<Vec<Event>, EngineError> {
+        self.eq.set_gain(band, gain)?;
+        self.apply_equalizer()?;
+        self.store_eq_setting()?;
+        Ok(vec![self.eq_event()])
+    }
+
+    fn adjust_eq_gain(&mut self, band: usize, delta: f64) -> Result<Vec<Event>, EngineError> {
+        self.eq.adjust_gain(band, delta)?;
+        self.apply_equalizer()?;
+        self.store_eq_setting()?;
+        Ok(vec![self.eq_event()])
+    }
+
+    fn set_eq_filter(
+        &mut self,
+        filter: EqFilter,
+        enabled: bool,
+    ) -> Result<Vec<Event>, EngineError> {
+        self.eq.set_filter(filter, enabled);
+        self.apply_equalizer()?;
+        self.store_eq_setting()?;
+        Ok(vec![self.eq_event()])
+    }
+
+    /// Replace the player's audio filter chain after a live change.
+    ///
+    /// mpv may briefly interrupt audio while it rebuilds the chain.
+    fn apply_equalizer(&mut self) -> Result<(), EngineError> {
+        self.player
+            .execute(PlayerCommand::SetAudioFilter(self.eq.filter_chain()))?;
+        Ok(())
+    }
+
+    /// Persist the live equaliser state in the current job's `Eq_setting`.
+    fn store_eq_setting(&mut self) -> Result<(), EngineError> {
+        let encoded = self.eq.encode_setting(&self.eq_config, &self.eq_presets);
+        let changed = match self.job.as_mut() {
+            Some(session) if session.record.eq_setting != encoded => {
+                session.record.eq_setting = encoded;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.persist_job()?;
+        }
+        Ok(())
+    }
+
+    fn eq_event(&self) -> Event {
+        Event::Equalizer {
+            preset: self.eq.preset.clone(),
+            enabled: self.eq.enabled,
+            modified: self.eq.is_modified(&self.eq_config, &self.eq_presets),
+            gains: self.eq.gains.to_vec(),
+            high_pass: self.eq.high_pass.enabled,
+            low_pass: self.eq.low_pass.enabled,
+            notch: self.eq.notch.enabled,
+        }
     }
 
     fn set_loop(&mut self, start: Millis, end: Millis) -> Result<Vec<Event>, EngineError> {
@@ -1822,6 +2009,7 @@ pub enum EngineError {
     LoopStartMissing,
     Silence(DetectionError),
     Reduction(ReduceError),
+    Equalizer(EqError),
 }
 
 impl fmt::Display for EngineError {
@@ -1852,6 +2040,7 @@ impl fmt::Display for EngineError {
             Self::LoopStartMissing => f.write_str("mark a loop start before marking the loop end"),
             Self::Silence(error) => write!(f, "silence detection failed: {error}"),
             Self::Reduction(error) => write!(f, "silence reduction failed: {error}"),
+            Self::Equalizer(error) => write!(f, "{error}"),
         }
     }
 }
@@ -3937,5 +4126,269 @@ mod tests {
         assert_eq!(state.entries.len(), 2);
         assert_eq!(state.entries[0].filename, PathBuf::from("/media/a.flac"));
         assert_eq!(state.entries[1].filename, PathBuf::from("/media/b.flac"));
+    }
+
+    fn last_eq(events: &[Event]) -> &Event {
+        events
+            .iter()
+            .rev()
+            .find(|event| matches!(event, Event::Equalizer { .. }))
+            .unwrap_or_else(|| panic!("no equaliser event in {events:?}"))
+    }
+
+    fn eq_preset(event: &Event) -> &str {
+        match event {
+            Event::Equalizer { preset, .. } => preset,
+            _ => panic!("not an equaliser event: {event:?}"),
+        }
+    }
+
+    fn has_filter_chain<S: JobStore, C: Clock>(
+        engine: &Engine<FakePlayer, S, C>,
+        needle: &str,
+    ) -> bool {
+        engine.player.commands().iter().any(|command| {
+            matches!(
+                command,
+                PlayerCommand::SetAudioFilter(Some(chain)) if chain.contains(needle)
+            )
+        })
+    }
+
+    #[test]
+    fn opening_a_file_applies_the_default_equaliser_setting() {
+        let mut engine = engine();
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let status = engine.status();
+        assert_eq!(status.eq_preset, "Default");
+        assert!(!status.eq_enabled);
+        assert!(engine
+            .player
+            .commands()
+            .iter()
+            .any(|command| { matches!(command, PlayerCommand::SetAudioFilter(None)) }));
+    }
+
+    #[test]
+    fn selecting_a_preset_applies_its_bands_and_remembers_it_per_job() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        engine.configure_equalizer(
+            EqConfig {
+                enabled: true,
+                ..EqConfig::default()
+            },
+            PresetLibrary::shipped(),
+            Vec::new(),
+        );
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let events = engine
+            .handle(Command::Action(Action::SelectEqPreset {
+                name: "Bass".to_string(),
+            }))
+            .expect("preset");
+        assert_eq!(eq_preset(last_eq(&events)), "Bass");
+        assert!(
+            has_filter_chain(&engine, "equalizer=f=50:width_type=o:width=1:g=-16"),
+            "{:?}",
+            engine.player.commands()
+        );
+        assert_eq!(store.job("/media/tone.flac").eq_setting, "Bass");
+        assert!(!engine.status().eq_modified);
+    }
+
+    #[test]
+    fn selecting_a_preset_enables_the_bands() {
+        let mut engine = engine();
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        assert!(!engine.status().eq_enabled);
+
+        engine
+            .handle(Command::Action(Action::SelectEqPreset {
+                name: "Bass".to_string(),
+            }))
+            .expect("preset");
+        assert!(engine.status().eq_enabled);
+        assert!(has_filter_chain(&engine, "equalizer=f=50"));
+    }
+
+    #[test]
+    fn a_missing_preset_does_not_erase_the_stored_name() {
+        let store = SharedJobStore::default();
+        let path = PathBuf::from("/media/tone.flac");
+        let mut job = Job::new(path.clone());
+        job.eq_setting = "Ghost".to_string();
+        store.0.borrow_mut().jobs.insert(path.clone(), job);
+
+        let clock = FakeClock::new(0);
+        let mut engine = tracked(&store, &clock, 50);
+        let events = engine.handle(Command::Open(path.clone())).expect("open");
+        assert!(
+            events.iter().any(|event| {
+                matches!(event, Event::Notice { message } if message.contains("Ghost"))
+            }),
+            "{events:?}"
+        );
+        assert_eq!(store.job("/media/tone.flac").eq_setting, "Ghost");
+    }
+
+    #[test]
+    fn a_missing_preset_falls_back_to_default_with_a_notice() {
+        let mut engine = engine();
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let events = engine
+            .handle(Command::Action(Action::SelectEqPreset {
+                name: "Neverseen".to_string(),
+            }))
+            .expect("missing preset is not fatal");
+        assert_eq!(eq_preset(last_eq(&events)), "Default");
+        assert!(
+            events.iter().any(|event| {
+                matches!(event, Event::Notice { message } if message.contains("Neverseen"))
+            }),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn band_gains_reject_values_outside_the_documented_range() {
+        let mut engine = engine();
+        let error = engine
+            .handle(Command::Action(Action::SetEqGain {
+                band: 1,
+                gain: 30.5,
+            }))
+            .expect_err("gain above +30 dB");
+        assert!(
+            matches!(
+                error,
+                EngineError::Equalizer(EqError::GainOutOfRange { .. })
+            ),
+            "{error:?}"
+        );
+
+        let error = engine
+            .handle(Command::Action(Action::SetEqGain {
+                band: 16,
+                gain: 0.0,
+            }))
+            .expect_err("band 16");
+        assert!(
+            matches!(
+                error,
+                EngineError::Equalizer(EqError::BandOutOfRange { .. })
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn filters_toggle_live_and_change_the_chain() {
+        let mut engine = engine();
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let events = engine
+            .handle(Command::Action(Action::ToggleEqFilter {
+                filter: EqFilter::HighPass,
+            }))
+            .expect("toggle high-pass");
+        assert!(matches!(
+            last_eq(&events),
+            Event::Equalizer {
+                high_pass: true,
+                ..
+            }
+        ));
+        assert!(has_filter_chain(&engine, "highpass=f=36.11"));
+
+        let events = engine
+            .handle(Command::Action(Action::SetEqFilter {
+                filter: EqFilter::Notch,
+                enabled: true,
+            }))
+            .expect("enable notch");
+        assert!(matches!(
+            last_eq(&events),
+            Event::Equalizer { notch: true, .. }
+        ));
+        assert!(has_filter_chain(&engine, "bandreject=f=3000"));
+    }
+
+    #[test]
+    fn presets_can_be_listed_by_name() {
+        let mut engine = engine();
+        let events = engine
+            .handle(Command::Action(Action::ListEqPresets))
+            .expect("list presets");
+
+        let Event::EqPresets { presets } = &events[0] else {
+            panic!("expected an EqPresets event: {events:?}");
+        };
+        assert_eq!(presets.len(), 23);
+        assert!(presets.contains(&"Bass".to_string()));
+        assert!(presets.contains(&"Default".to_string()));
+    }
+
+    #[test]
+    fn live_equaliser_settings_survive_a_new_engine() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        {
+            let mut engine = tracked(&store, &clock, 50);
+            engine
+                .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+                .expect("open");
+            engine
+                .handle(Command::Action(Action::SetEqGain {
+                    band: 1,
+                    gain: -12.0,
+                }))
+                .expect("gain");
+            engine
+                .handle(Command::Action(Action::ToggleEqFilter {
+                    filter: EqFilter::Notch,
+                }))
+                .expect("notch");
+            engine.handle(Command::Close).expect("close");
+        }
+
+        let stored = store.job("/media/tone.flac");
+        assert!(
+            stored.eq_setting.starts_with("Default|gains="),
+            "{stored:?}"
+        );
+
+        let clock = FakeClock::new(0);
+        let mut reopened = tracked(&store, &clock, 50);
+        let events = reopened
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("reopen");
+        let Event::Equalizer {
+            preset,
+            gains,
+            notch,
+            ..
+        } = last_eq(&events)
+        else {
+            panic!("expected an Equalizer event");
+        };
+        assert_eq!(preset, "Default");
+        assert_eq!(gains[0], -12.0);
+        assert!(*notch);
+        assert!(has_filter_chain(&reopened, "bandreject=f=3000"));
     }
 }

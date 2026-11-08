@@ -466,6 +466,13 @@ impl Player for MpvPlayer {
                 }
                 Ok(())
             }
+            PlayerCommand::SetAudioFilter(chain) => self
+                .request(&[
+                    json!("set_property"),
+                    json!("af"),
+                    json!(chain.as_deref().unwrap_or("")),
+                ])
+                .map(|_| ()),
         }
     }
 

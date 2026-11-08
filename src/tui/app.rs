@@ -71,6 +71,14 @@ pub struct TransportView {
     pub loop_start_ms: Option<f64>,
     pub loop_end_ms: Option<f64>,
     pub silence_jump: bool,
+    /// The active equaliser preset.
+    pub eq_preset: String,
+    /// Whether the 15 equaliser bands are active.
+    pub eq_enabled: bool,
+    pub eq_modified: bool,
+    pub eq_high_pass: bool,
+    pub eq_low_pass: bool,
+    pub eq_notch: bool,
     /// The action most recently dispatched, whatever its source.
     pub last_action: Option<String>,
     /// The last command received from the LibreOffice extension.
@@ -96,6 +104,12 @@ impl TransportView {
             loop_start_ms: None,
             loop_end_ms: None,
             silence_jump: false,
+            eq_preset: "Default".to_string(),
+            eq_enabled: false,
+            eq_modified: false,
+            eq_high_pass: false,
+            eq_low_pass: false,
+            eq_notch: false,
             last_action: None,
             last_extension_request: None,
             extension_connected: false,
@@ -154,6 +168,18 @@ impl TransportView {
             (Some(start), None) => format!("loop start {}", Millis::new(start).format_clock()),
             _ => "loop off".to_string(),
         }
+    }
+
+    /// The active equaliser preset and any enabled filters.
+    pub fn eq_label(&self) -> String {
+        crate::eq::status_label(
+            &self.eq_preset,
+            self.eq_enabled,
+            self.eq_modified,
+            self.eq_high_pass,
+            self.eq_low_pass,
+            self.eq_notch,
+        )
     }
 }
 
@@ -339,6 +365,9 @@ impl App {
         self.view.loop_start_ms = status.loop_start_ms;
         self.view.loop_end_ms = status.loop_end_ms;
         self.view.silence_jump = status.silence_jump;
+        self.view.eq_preset = status.eq_preset.clone();
+        self.view.eq_enabled = status.eq_enabled;
+        self.view.eq_modified = status.eq_modified;
         self.dirty = true;
     }
 
@@ -394,6 +423,26 @@ impl App {
             }
             Event::Silences { silences } => {
                 self.push_message(format!("silences: {} registered", silences.len()));
+            }
+            Event::Equalizer {
+                preset,
+                enabled,
+                modified,
+                high_pass,
+                low_pass,
+                notch,
+                ..
+            } => {
+                self.view.eq_preset = preset.clone();
+                self.view.eq_enabled = *enabled;
+                self.view.eq_modified = *modified;
+                self.view.eq_high_pass = *high_pass;
+                self.view.eq_low_pass = *low_pass;
+                self.view.eq_notch = *notch;
+                self.push_message(format!("equaliser: {}", self.view.eq_label()));
+            }
+            Event::EqPresets { presets } => {
+                self.push_message(format!("eq presets: {}", presets.join(", ")));
             }
             Event::Queue { state } => {
                 let was_empty = self.panels.queue.is_empty();

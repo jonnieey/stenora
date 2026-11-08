@@ -340,12 +340,13 @@ fn draw_transport(frame: &mut Frame, area: Rect, app: &App) {
     };
     let meta = Line::from(vec![Span::styled(
         format!(
-            "{:.2}x   vol {}{}   {}{}",
+            "{:.2}x   vol {}{}   {}{}   {}",
             app.view.rate,
             app.view.volume,
             mute,
             app.view.loop_label(),
-            silence
+            silence,
+            app.view.eq_label()
         ),
         Style::default().fg(theme.text_on_dark),
     )]);

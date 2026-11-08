@@ -18,6 +18,7 @@ use crate::domain::{
 };
 use crate::duration::{parse_offset, parse_position};
 use crate::engine::{Engine, EngineSettings};
+use crate::eq::PresetLibrary;
 use crate::keymap::{Keymap, KeymapIssue};
 use crate::pedal::PedalBindings;
 use crate::player::{MpvPlayer, PlayerError};
@@ -686,6 +687,16 @@ fn build_runtime(config: &Config, mpv: Option<PathBuf>) -> Result<SessionRuntime
         settings,
     );
     engine.set_process_runner(crate::silence::SystemProcessRunner);
+
+    // Equaliser presets live beside the database so a user can add, remove or
+    // edit them without rebuilding the binary. The shipped table is always
+    // present; user files override it by name.
+    let (presets, preset_issues) =
+        PresetLibrary::with_user_directory(&config.paths.data_dir.join("eq"));
+    let preset_notices: Vec<String> = preset_issues.iter().map(ToString::to_string).collect();
+    for notice in engine.configure_equalizer(config.behaviour.eq.clone(), presets, preset_notices) {
+        eprintln!("warning: {notice}");
+    }
 
     let protocol = start_protocol(config);
 

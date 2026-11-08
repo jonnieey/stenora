@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::duration::{parse_offset, parse_position};
+use crate::eq::{EqFilter, MAX_GAIN_DB, MIN_GAIN_DB};
 use crate::time::{Millis, Secs};
 
 /// The slowest and fastest rates the command line accepts.
@@ -91,6 +92,22 @@ pub enum Action {
     /// Write a reduced copy of the current file, with gaps capped at
     /// `max_seconds` (or the configured default when `None`).
     ReduceSilences { max_seconds: Option<Secs> },
+    /// Turn the 15-band equaliser on or off.
+    SetEqualizer { enabled: bool },
+    /// Flip the 15-band equaliser.
+    ToggleEqualizer,
+    /// Load a named equaliser preset.
+    SelectEqPreset { name: String },
+    /// List the available equaliser preset names.
+    ListEqPresets,
+    /// Set one band gain in dB. `band` is 1-based.
+    SetEqGain { band: usize, gain: f64 },
+    /// Add to one band gain, clamped to the documented range.
+    AdjustEqGain { band: usize, delta: f64 },
+    /// Turn one equaliser filter on or off.
+    SetEqFilter { filter: EqFilter, enabled: bool },
+    /// Flip one equaliser filter.
+    ToggleEqFilter { filter: EqFilter },
     /// Add files to the job queue. An empty list adds the current file.
     QueueAdd { paths: Vec<PathBuf> },
     /// List the queued files with their job status.
@@ -146,6 +163,14 @@ impl Action {
             Self::SetSilenceJump { .. } => "silence-jump",
             Self::ToggleSilenceJump => "silence-jump-toggle",
             Self::ReduceSilences { .. } => "silence-reduce",
+            Self::SetEqualizer { .. } => "eq-on",
+            Self::ToggleEqualizer => "eq-toggle",
+            Self::SelectEqPreset { .. } => "eq-preset",
+            Self::ListEqPresets => "eq-presets",
+            Self::SetEqGain { .. } => "eq-gain",
+            Self::AdjustEqGain { .. } => "eq-adjust",
+            Self::SetEqFilter { .. } => "eq-filter",
+            Self::ToggleEqFilter { .. } => "eq-filter-toggle",
             Self::QueueAdd { .. } => "queue-add",
             Self::QueueList => "queue-list",
             Self::QueueRemove { .. } => "queue-remove",
@@ -328,6 +353,7 @@ pub fn parse_action(line: &str, defaults: &ActionDefaults) -> Result<Action, Act
         }
         "silence-jump" => parse_silence_jump(&args),
         "silence-reduce" | "reduce-silences" => parse_reduce(&verb, &args),
+        "eq" | "equaliser" | "equalizer" => parse_eq(&args),
         "queue" => parse_queue_command(&args),
         "queue-add" | "queue-add-current" => Ok(Action::QueueAdd {
             paths: args.iter().map(PathBuf::from).collect(),
@@ -549,6 +575,120 @@ fn parse_reduce(verb: &str, args: &[&str]) -> Result<Action, ActionParseError> {
     }
 }
 
+/// Parse the `eq` command family.
+///
+/// The spelling is deliberately close to the equaliser dialog:
+/// `eq preset Default`, `eq gain 1 -16`, `eq hpf on`, `eq notch toggle`.
+fn parse_eq(args: &[&str]) -> Result<Action, ActionParseError> {
+    let Some((verb, rest)) = args.split_first() else {
+        return Ok(Action::ListEqPresets);
+    };
+    let verb = verb.to_ascii_lowercase();
+    match verb.as_str() {
+        "list" | "presets" | "names" => no_args("eq list", rest, Action::ListEqPresets),
+        "on" | "enable" => no_args("eq on", rest, Action::SetEqualizer { enabled: true }),
+        "off" | "disable" => no_args("eq off", rest, Action::SetEqualizer { enabled: false }),
+        "toggle" => no_args("eq toggle", rest, Action::ToggleEqualizer),
+        "preset" => {
+            let name = one_arg("eq preset", rest)?;
+            Ok(Action::SelectEqPreset {
+                name: name.to_string(),
+            })
+        }
+        "gain" | "set" => {
+            let (band, value) = band_and_value("eq gain", rest)?;
+            let gain = value
+                .parse::<f64>()
+                .map_err(|_| ActionParseError::new(format!("{value:?} is not a gain in dB")))?;
+            if !gain.is_finite() || !(MIN_GAIN_DB..=MAX_GAIN_DB).contains(&gain) {
+                return Err(ActionParseError::new(format!(
+                    "equaliser gain must be between {MIN_GAIN_DB} and {MAX_GAIN_DB} dB"
+                )));
+            }
+            Ok(Action::SetEqGain { band, gain })
+        }
+        "adjust" | "boost" | "cut" => {
+            let (band, value) = band_and_value("eq adjust", rest)?;
+            let mut delta = value
+                .parse::<f64>()
+                .map_err(|_| ActionParseError::new(format!("{value:?} is not a gain in dB")))?;
+            if !delta.is_finite() {
+                return Err(ActionParseError::new("the gain step must be a number"));
+            }
+            if verb == "cut" {
+                delta = -delta.abs();
+            }
+            Ok(Action::AdjustEqGain { band, delta })
+        }
+        "highpass" | "high-pass" | "hpf" | "hp" => {
+            parse_filter_switch(EqFilter::HighPass, "eq highpass", rest)
+        }
+        "lowpass" | "low-pass" | "lpf" | "lp" => {
+            parse_filter_switch(EqFilter::LowPass, "eq lowpass", rest)
+        }
+        "notch" => parse_filter_switch(EqFilter::Notch, "eq notch", rest),
+        // `eq Bass` is a convenient spelling of `eq preset Bass`.
+        other => {
+            if rest.is_empty() && !other.is_empty() {
+                Ok(Action::SelectEqPreset {
+                    name: args[0].to_string(),
+                })
+            } else {
+                Err(ActionParseError::new(format!(
+                    "unknown eq command {:?}; use on, off, toggle, list, preset, gain, adjust, highpass, lowpass or notch",
+                    args[0]
+                )))
+            }
+        }
+    }
+}
+
+fn parse_filter_switch(
+    filter: EqFilter,
+    verb: &str,
+    args: &[&str],
+) -> Result<Action, ActionParseError> {
+    match args {
+        [] => Ok(Action::ToggleEqFilter { filter }),
+        [value] => match value.to_ascii_lowercase().as_str() {
+            "on" | "true" | "1" => Ok(Action::SetEqFilter {
+                filter,
+                enabled: true,
+            }),
+            "off" | "false" | "0" => Ok(Action::SetEqFilter {
+                filter,
+                enabled: false,
+            }),
+            "toggle" => Ok(Action::ToggleEqFilter { filter }),
+            _ => Err(ActionParseError::new(format!(
+                "{verb} takes on, off or toggle (default toggle)"
+            ))),
+        },
+        _ => Err(ActionParseError::new(format!(
+            "{verb} takes at most one argument"
+        ))),
+    }
+}
+
+fn band_and_value<'a>(verb: &str, args: &'a [&str]) -> Result<(usize, &'a str), ActionParseError> {
+    match args {
+        [band, value] => {
+            let band = band
+                .parse::<usize>()
+                .map_err(|_| ActionParseError::new(format!("{band:?} is not a band number")))?;
+            if !(1..=15).contains(&band) {
+                return Err(ActionParseError::new(
+                    "equaliser bands are numbered 1 to 15",
+                ));
+            }
+            Ok((band, value))
+        }
+        _ => Err(ActionParseError::new(format!(
+            "{verb} needs a band number (1-15) and a gain in dB"
+        ))),
+    }
+}
+
 /// A command line that cannot be turned into an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionParseError {
@@ -739,6 +879,79 @@ mod tests {
                 max_seconds: Some(Secs::new(0.4))
             }
         );
+    }
+
+    #[test]
+    fn parses_equaliser_commands() {
+        assert_eq!(action("eq"), Action::ListEqPresets);
+        assert_eq!(action("eq list"), Action::ListEqPresets);
+        assert_eq!(action("eq on"), Action::SetEqualizer { enabled: true });
+        assert_eq!(action("eq off"), Action::SetEqualizer { enabled: false });
+        assert_eq!(action("eq toggle"), Action::ToggleEqualizer);
+        assert_eq!(
+            action("eq preset Bass"),
+            Action::SelectEqPreset {
+                name: "Bass".to_string()
+            }
+        );
+        assert_eq!(
+            action("eq Bass"),
+            Action::SelectEqPreset {
+                name: "Bass".to_string()
+            }
+        );
+        assert_eq!(
+            action("eq gain 1 -16"),
+            Action::SetEqGain {
+                band: 1,
+                gain: -16.0
+            }
+        );
+        assert_eq!(
+            action("eq adjust 3 +2.5"),
+            Action::AdjustEqGain {
+                band: 3,
+                delta: 2.5
+            }
+        );
+        assert_eq!(
+            action("eq highpass"),
+            Action::ToggleEqFilter {
+                filter: EqFilter::HighPass
+            }
+        );
+        assert_eq!(
+            action("eq lpf off"),
+            Action::SetEqFilter {
+                filter: EqFilter::LowPass,
+                enabled: false
+            }
+        );
+        assert_eq!(
+            action("eq notch on"),
+            Action::SetEqFilter {
+                filter: EqFilter::Notch,
+                enabled: true
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_bad_equaliser_commands() {
+        for input in [
+            "eq gain 0 1",
+            "eq gain 16 1",
+            "eq gain 1 31",
+            "eq gain 1 nope",
+            "eq adjust 1 nope",
+            "eq highpass maybe",
+            "eq nope extra",
+        ] {
+            assert!(
+                parse_action(input, &defaults()).is_err(),
+                "expected {input:?} to be rejected"
+            );
+        }
     }
 
     #[test]

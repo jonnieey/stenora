@@ -52,6 +52,33 @@ db_modifier = -3
 # Reference ReduceSilence dialog default, in seconds.
 reduce_max_seconds = 0.5
 
+[eq]
+# The 15-band equaliser replaces LADSPA mbeq with an mpv/ffmpeg filter chain.
+# `preset` names a shipped preset or one added in <data dir>/eq/*.toml (or a
+# legacy *.pre file). A missing preset falls back to "Default".
+preset = "Default"
+# Bands are off by default; the filters below toggle independently.
+enabled = false
+
+[eq.high_pass]
+# Reference Ghpf: low frequencies below the cutoff are removed.
+enabled = false
+cutoff_hz = 36.11
+stages = 1
+
+[eq.low_pass]
+# Reference Glpf: high frequencies above the cutoff are removed.
+enabled = false
+cutoff_hz = 8000.0
+stages = 1
+
+[eq.notch]
+# Reference Gnotch: a narrow band around the centre is removed, for hum.
+enabled = false
+center_hz = 3000.0
+bandwidth_hz = 295.83
+stages = 1
+
 [protocol]
 # Reference TCP_PORT and TCP_SERVER. The listener stays loopback-only.
 port = 5005

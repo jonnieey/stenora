@@ -339,6 +339,20 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
             Millis::new(*from_ms).format_clock(),
             Millis::new(*to_ms).format_clock()
         ),
+        Event::Equalizer {
+            preset,
+            enabled,
+            modified,
+            gains,
+            high_pass,
+            low_pass,
+            notch,
+        } => format!(
+            "{}  {} bands",
+            crate::eq::status_label(preset, *enabled, *modified, *high_pass, *low_pass, *notch),
+            gains.len()
+        ),
+        Event::EqPresets { presets } => format!("eq presets: {}", presets.join(", ")),
         Event::Queue { state } => render_queue(state),
         Event::Recent { entries } => format!("recent: {} entries", entries.len()),
         Event::Ended { reason } => format!("ended: {reason}"),
@@ -408,8 +422,16 @@ fn status_line(status: &Status) -> String {
         ),
         _ => String::new(),
     };
+    let eq_text = crate::eq::status_label(
+        &status.eq_preset,
+        status.eq_enabled,
+        status.eq_modified,
+        false,
+        false,
+        false,
+    );
     format!(
-        "{} / {}  {}  {:.2}x  vol {}{}{}{}",
+        "{} / {}  {}  {:.2}x  vol {}{}{}{}  {}",
         Millis::new(status.position_ms).format_clock(),
         duration,
         status.state,
@@ -417,7 +439,8 @@ fn status_line(status: &Status) -> String {
         status.volume,
         mute,
         loop_text,
-        silence_text
+        silence_text,
+        eq_text
     )
 }
 
@@ -487,6 +510,13 @@ fn help_text() -> String {
         "  silence-goto N             jump to registered silence N",
         "  silence-jump [on|off|toggle]  skip registered silences while playing",
         "  silence-reduce [SECONDS]  write a reduced copy; the original is kept",
+        "  eq on|off|toggle           enable or disable the 15-band equaliser",
+        "  eq preset NAME             load a shipped or user preset",
+        "  eq list                    list the available presets",
+        "  eq gain BAND dB            set one band (1-15) within -70..+30 dB",
+        "  eq adjust BAND dB          add to one band, clamped to the range",
+        "  eq highpass|lowpass|notch [on|off|toggle]",
+        "                             toggle the low/high-pass or notch filter",
         "  queue-add [FILE ...]      add files (default: the current file) to the job queue",
         "  queue | queue-list        list the job queue with statuses",
         "  queue-remove [FILE]       remove a file (default: the current file)",

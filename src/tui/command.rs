@@ -76,6 +76,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("silence-goto", "jump to silence N"),
     ("silence-jump", "toggle automatic silence skipping"),
     ("silence-reduce", "write a reduced copy"),
+    ("eq", "list, load, toggle or tune the equaliser"),
     ("queue-add", "add a file to the queue"),
     ("queue-list", "list the queue"),
     ("queue-remove", "remove a file from the queue"),
@@ -97,6 +98,19 @@ const QUEUE_SUBCOMMANDS: &[(&str, &str)] = &[
     ("prev", "open the previous queued file"),
     ("play", "play the queue in order"),
     ("random", "play the queue at random"),
+];
+
+const EQ_SUBCOMMANDS: &[(&str, &str)] = &[
+    ("list", "list the available presets"),
+    ("on", "enable the 15 bands"),
+    ("off", "disable the 15 bands"),
+    ("toggle", "flip the 15 bands"),
+    ("preset", "load a preset by name"),
+    ("gain", "set one band, e.g. eq gain 1 -16"),
+    ("adjust", "add to one band, clamped to the range"),
+    ("highpass", "toggle the high-pass filter"),
+    ("lowpass", "toggle the low-pass filter"),
+    ("notch", "toggle the notch filter"),
 ];
 
 /// Parse one submitted command line.
@@ -317,6 +331,7 @@ pub fn suggestions(line: &str, cursor: usize) -> Vec<Suggestion> {
 
     match words[0].to_ascii_lowercase().as_str() {
         "queue" if words.len() == 1 => matching(token, QUEUE_SUBCOMMANDS),
+        "eq" | "equaliser" | "equalizer" if words.len() == 1 => matching(token, EQ_SUBCOMMANDS),
         "queue" if words.len() == 2 && matches!(words[1].as_str(), "add" | "remove") => {
             path_suggestions(token)
         }
@@ -520,6 +535,9 @@ mod tests {
 
         let focus = suggestions("focus ", 6);
         assert!(focus.iter().any(|suggestion| suggestion.value == "queue"));
+
+        let eq = suggestions("eq g", 4);
+        assert_eq!(eq[0].value, "gain");
 
         let actions = COMMANDS.iter().map(|(verb, _)| *verb).collect::<Vec<_>>();
         for verb in ["seek", "rate", "queue-play", "silence-goto"] {
