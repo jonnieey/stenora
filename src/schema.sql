@@ -1,12 +1,13 @@
--- Runtime schema, version 1.
+-- Runtime schema, version 1 (the legacy 8.6.0 layout).
 --
 -- This is the steady-state Footswitch3 8.6.0 layout: legacy table and column
 -- names, the 8.2.0 menu-rebuild telemetry tables, and the cascade triggers.
 -- It must stay identical to `fixtures/db/schema.sql` at the table/column level;
--- `store::tests::fresh_database_matches_the_legacy_fixture` enforces that.
+-- `store::tests::a_fresh_database_matches_the_legacy_fixture` enforces that.
 --
--- `Words` is deliberately absent: monitoring data arrives in a later schema
--- version. `PRAGMA user_version` is set by the migration runner in `store.rs`.
+-- `Words` is deliberately absent here: monitoring data arrives in the version
+-- 2 migration (`schema_v2.sql`). `PRAGMA user_version` is set by the migration
+-- runner in `store.rs`.
 
 CREATE TABLE IF NOT EXISTS Fs3 (
     AudioFile CHAR(150) PRIMARY KEY NOT NULL,

@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 
 use stenora::domain::{Job, JobStatus, JobStore};
-use stenora::store::SqliteJobStore;
+use stenora::store::{SqliteJobStore, SCHEMA_VERSION};
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_stenora")
@@ -106,7 +106,7 @@ fn list_on_a_fresh_install_creates_the_database_and_reports_no_jobs() {
     let mode: String = connection
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .expect("journal mode");
-    assert_eq!(version, 1);
+    assert_eq!(version, SCHEMA_VERSION);
     assert_eq!(mode.to_ascii_lowercase(), "wal");
 }
 

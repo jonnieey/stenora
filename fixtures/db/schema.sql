@@ -25,9 +25,9 @@
 --   * The separate fsMonitor.db Words table is NOT included: monitoring data
 --     lives in the main database in Stenora's own design, and nothing in the
 --     legacy schema requires a Words table to read historical rows.
---   * Stenora adds its own Words table in a later migration (schema version
---     1 via PRAGMA user_version); it is intentionally absent here so this
---     fixture exercises the pure legacy schema.
+--   * Stenora adds its own Words table in the schema version 2 migration;
+--     it is intentionally absent here so this fixture exercises the pure
+--     legacy schema.
 
 PRAGMA foreign_keys = OFF;
 BEGIN;

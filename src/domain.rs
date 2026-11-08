@@ -311,6 +311,20 @@ impl RecentEntry {
     }
 }
 
+/// One row of the `Words` table: a sentence typed in Writer and the audio
+/// position at the moment it ended.
+///
+/// The reference kept these rows in a separate `fsMonitor.db`; Stenora moves
+/// them into the main database so they are backed up and archived with the
+/// job records. `timestamp` is the rendered `calc_Timestamp` text, exactly as
+/// the reference stored it (for example `01:21` or `1:02:03`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LoggedSentence {
+    pub filename: PathBuf,
+    pub timestamp: String,
+    pub words: String,
+}
+
 /// Persistence the engine needs for job records and recent files.
 pub trait JobStore {
     /// The job for `path`, or `None` when it has never been opened.

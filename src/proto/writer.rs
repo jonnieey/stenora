@@ -10,9 +10,9 @@
 //! model: rates are stored in hundredths, minutes round up past 29 seconds,
 //! and the invoice number is incremented on every read.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::domain::StoreError;
+use crate::domain::{LoggedSentence, StoreError};
 
 /// The client block `client\n` returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +84,22 @@ pub trait WriterData {
     /// Return the current invoice number and increment it, as `GetInvoiceNo`
     /// does. A missing row is created with the reference's default.
     fn next_invoice_number(&mut self) -> Result<i64, StoreError>;
+
+    /// Store one finished monitored sentence for `filename` at `timestamp`.
+    fn record_sentence(
+        &mut self,
+        filename: &Path,
+        timestamp: &str,
+        words: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Search one file's logged sentences. Implementations apply the
+    /// reference's word-then-timestamp fallback.
+    fn search_sentences(
+        &self,
+        filename: &Path,
+        query: &str,
+    ) -> Result<Vec<LoggedSentence>, StoreError>;
 }
 
 /// A writer data source with no rows and no persistence, used when the
@@ -110,6 +126,23 @@ impl WriterData for EmptyWriterData {
 
     fn next_invoice_number(&mut self) -> Result<i64, StoreError> {
         Ok(10000)
+    }
+
+    fn record_sentence(
+        &mut self,
+        _filename: &Path,
+        _timestamp: &str,
+        _words: &str,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn search_sentences(
+        &self,
+        _filename: &Path,
+        _query: &str,
+    ) -> Result<Vec<LoggedSentence>, StoreError> {
+        Ok(Vec::new())
     }
 }
 

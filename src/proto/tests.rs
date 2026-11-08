@@ -238,6 +238,7 @@ fn runtime_from_case(case: &Value) -> RuntimeState {
         backup_rate: None,
         shortcuts_enabled: truthy(&preconditions["shortcuts_enabled"]),
         monitor_running: truthy(&preconditions["monitor_listener"]),
+        tracking_running: false,
         last_shortcut,
     }
 }
@@ -967,6 +968,173 @@ fn an_unknown_speaker_or_malformed_index_is_answered_like_the_reference() {
         "a negative index is a deliberate deviation"
     );
     assert!(handle("speakerfoo\n", &playing(120_000.0)).reply.is_none());
+}
+
+#[test]
+fn a_local_expansion_is_recorded_for_get_shortcut() {
+    let mut runtime = RuntimeState::default();
+    let outcome = handle_full(
+        "shortcut\nbtw|by the way\n",
+        &Snapshot::default(),
+        &mut runtime,
+        &EmptyStyleStore,
+        &mut EmptyWriterData,
+        &SpeakerTable::default(),
+        &ProtocolSettings::default(),
+    );
+    assert!(outcome.reply.is_none());
+    assert_eq!(
+        runtime.last_shortcut,
+        Some(("btw".to_string(), "by the way".to_string()))
+    );
+
+    let reply = handle_full(
+        "get_Shortcut\n",
+        &Snapshot::default(),
+        &mut runtime,
+        &EmptyStyleStore,
+        &mut EmptyWriterData,
+        &SpeakerTable::default(),
+        &ProtocolSettings::default(),
+    );
+    assert_eq!(reply.reply.as_deref(), Some(b"btw|by the way\n".as_slice()));
+}
+
+#[test]
+fn get_monitoring_reports_the_extension_configuration() {
+    let settings = ProtocolSettings {
+        shortcuts_file: "/example/shortcuts.txt".to_string(),
+        shortcuts_enabled: true,
+        monitor_running: true,
+        track_keys: vec![".".to_string(), "?".to_string(), "None".to_string()],
+        track_macros: vec!["S".to_string(), "B".to_string(), "None".to_string()],
+        ..ProtocolSettings::default()
+    };
+    let mut runtime = RuntimeState {
+        shortcuts_enabled: true,
+        monitor_running: true,
+        tracking_running: true,
+        ..RuntimeState::default()
+    };
+    let outcome = handle_full(
+        "get_monitoring\n",
+        &Snapshot::default(),
+        &mut runtime,
+        &EmptyStyleStore,
+        &mut EmptyWriterData,
+        &SpeakerTable::default(),
+        &settings,
+    );
+    assert_eq!(
+        outcome.reply.as_deref(),
+        Some(b"/example/shortcuts.txt\nTrue\nTrue\nTrue\n.|?|None\nS|B|None\n".as_slice())
+    );
+}
+
+#[test]
+fn a_finished_sentence_is_stored_with_the_current_audio_position() {
+    let (_directory, styles, mut data) = seeded_database();
+    let snapshot = Snapshot {
+        media_path: Some("/media/interview.flac".to_string()),
+        position_ms: 65_000.0,
+        ..playing(65_000.0)
+    };
+    let mut runtime = RuntimeState::default();
+    let settings = ProtocolSettings::default();
+
+    let outcome = handle_full(
+        "sentence\nHello there.\n",
+        &snapshot,
+        &mut runtime,
+        &styles,
+        &mut data,
+        &SpeakerTable::default(),
+        &settings,
+    );
+    assert!(outcome.reply.is_none(), "monitor insert is fire-and-forget");
+
+    let stored = data
+        .sentences(Path::new("/media/interview.flac"))
+        .expect("sentences");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].timestamp, "01:05");
+    assert_eq!(stored[0].words, "Hello there.");
+
+    // No loaded audio or no position means the sentence is dropped.
+    let idle = Snapshot::default();
+    handle_full(
+        "sentence\nLost sentence.\n",
+        &idle,
+        &mut runtime,
+        &styles,
+        &mut data,
+        &SpeakerTable::default(),
+        &settings,
+    );
+    assert_eq!(
+        data.sentences(Path::new("/media/interview.flac"))
+            .expect("sentences")
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn searching_sentences_returns_timestamp_and_words_for_the_loaded_file() {
+    let (_directory, styles, mut data) = seeded_database();
+    let snapshot = Snapshot {
+        media_path: Some("/media/interview.flac".to_string()),
+        position_ms: 5_000.0,
+        ..playing(5_000.0)
+    };
+    let mut runtime = RuntimeState::default();
+    let settings = ProtocolSettings::default();
+    for (position, text) in [
+        (5_000.0, "Hello there."),
+        (90_000.0, "The quick brown fox."),
+    ] {
+        let at = Snapshot {
+            position_ms: position,
+            ..snapshot.clone()
+        };
+        handle_full(
+            &format!("sentence\n{text}\n"),
+            &at,
+            &mut runtime,
+            &styles,
+            &mut data,
+            &SpeakerTable::default(),
+            &settings,
+        );
+    }
+
+    let found = handle_full(
+        "search\nQUICK\n",
+        &snapshot,
+        &mut runtime,
+        &styles,
+        &mut data,
+        &SpeakerTable::default(),
+        &settings,
+    );
+    assert_eq!(
+        found.reply.as_deref(),
+        Some(b"01:30\tThe quick brown fox.\n".as_slice())
+    );
+
+    let all = handle_full(
+        "search\n\n",
+        &snapshot,
+        &mut runtime,
+        &styles,
+        &mut data,
+        &SpeakerTable::default(),
+        &settings,
+    );
+    assert_eq!(
+        all.reply.as_deref(),
+        Some(b"00:05\tHello there.\n01:30\tThe quick brown fox.\n".as_slice())
+    );
 }
 
 #[test]

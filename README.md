@@ -304,6 +304,25 @@ into a document. The byte-level contract and the deliberate deviations are in
 Starting a second session while the port is held prints a warning and
 continues without the protocol, so a stray process never blocks transcription.
 
+## Monitored logging and shortcuts
+
+Key capture lives in the LibreOffice extension, not in Stenora (ADR-0005).
+The two added macros in `extension/macros/` install the same
+`com.sun.star.awt.XKeyHandler` the shipped tracker already uses:
+
+- `fsWriterMonitor` accumulates sentences, sends each finished sentence with
+  the `sentence` command (Stenora stores it in `Words` with the audio position
+  at that moment), expands abbreviations in the document from `shortcuts.txt`,
+  and fires a timestamp for a configured tracked character.
+- `fsSentenceSearch` asks the session for logged sentences, lists them, and
+  sends an ordinary `seek<N>` when a row is chosen.
+
+Stenora never captures keys itself: `monitor`, `shortcuts`, `trackon` and
+`trackoff` only record state and emit a status notice, and the extension reads
+its configuration through `get_monitoring`. A session runs normally when the
+extension is not installed. See `extension/README.md` for packaging the two
+new macros onto the unchanged `footswitch3.oxt`.
+
 ## Foot pedal
 
 A supported USB pedal works alongside the keyboard in `play` and `serve`.
@@ -358,7 +377,7 @@ an absent row is a normal answer, not a database failure.
 
 The database lives at `database.path`, defaulting to `stenora.db` in the
 per-OS data directory. A fresh database is created with the Footswitch3 8.6.0
-table and column names and `PRAGMA user_version = 1`. A playback session
+table and column names and `PRAGMA user_version = 2`. A playback session
 pointed at an older database upgrades it in place (the reference's historical
 `ALTER TABLE` columns); `db list`, `db show` and `ts` open an existing database
 read-only and never rewrite it, so a legacy file can be inspected safely.

@@ -2,7 +2,7 @@
 //!
 //! The schema keeps the Footswitch3 table and column names so an old database
 //! remains readable. A fresh database is created with the steady-state 8.6.0
-//! layout and `PRAGMA user_version = 1`; later tickets add migrations in
+//! layout and `PRAGMA user_version = 2`; later tickets add migrations in
 //! version order. WAL mode and a busy timeout let a stateless CLI command read
 //! the database while a session is writing it.
 
@@ -13,8 +13,8 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::domain::{
-    Job, JobStatus, JobStore, QueueAddOutcome, QueueEntry, RecentEntry, Silence, StoreError,
-    MAX_QUEUE_ENTRIES,
+    Job, JobStatus, JobStore, LoggedSentence, QueueAddOutcome, QueueEntry, RecentEntry, Silence,
+    StoreError, MAX_QUEUE_ENTRIES,
 };
 use crate::proto::writer::{ClientRecord, FinishedJob, InvoiceInfo, WriterData};
 use crate::style::{ClientStyle, StyleStore, StyleType};
@@ -27,9 +27,10 @@ use crate::timestamp::StampStyle;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The schema version this build understands.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_V1: &str = include_str!("schema.sql");
+const SCHEMA_V2: &str = include_str!("schema_v2.sql");
 
 /// Columns the reference adds with `ALTER TABLE` on older databases. A fresh
 /// database already has them; this keeps a 6.0/8.0-era file readable.
@@ -533,6 +534,115 @@ impl JobStore for SqliteJobStore {
     }
 }
 
+impl SqliteJobStore {
+    /// Store one monitored sentence at its rendered audio position.
+    ///
+    /// This is the extension-facing write for ADR-0005. The reference inserted
+    /// into `fsMonitor.db`; the same table now lives in the main database, so
+    /// it travels with the job record and is removed by the delete cascade.
+    pub fn record_sentence(
+        &mut self,
+        path: &Path,
+        timestamp: &str,
+        words: &str,
+    ) -> Result<(), StoreError> {
+        let stored = path.to_string_lossy();
+        self.conn
+            .execute(
+                "INSERT INTO Words (filename, timestamp, words) VALUES (?1, ?2, ?3)",
+                rusqlite::params![stored.as_ref(), timestamp, words],
+            )
+            .map_err(Self::error)?;
+        Ok(())
+    }
+
+    /// Every sentence logged for a file, in stored order.
+    pub fn sentences(&self, path: &Path) -> Result<Vec<LoggedSentence>, StoreError> {
+        let (key, uri) = key_variants(path);
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT filename, timestamp, words FROM Words \
+                 WHERE filename = ?1 OR filename = ?2 ORDER BY rowid",
+            )
+            .map_err(Self::error)?;
+        let rows = statement
+            .query_map(rusqlite::params![key, uri], |row| {
+                Ok(LoggedSentence {
+                    filename: PathBuf::from(value_string(row, 0)),
+                    timestamp: value_string(row, 1),
+                    words: value_string(row, 2),
+                })
+            })
+            .map_err(Self::error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Self::error)?;
+        Ok(rows)
+    }
+
+    /// Search one file's sentences the way `fsMonitorSearch` did.
+    ///
+    /// `%` and `_` stay SQL wildcards (the reference's help text documents
+    /// them). A query that matches no words is retried against the timestamp,
+    /// and a query that matches neither returns every sentence for the file so
+    /// the user can still pick a position.
+    pub fn search_sentences(
+        &self,
+        path: &Path,
+        query: &str,
+    ) -> Result<Vec<LoggedSentence>, StoreError> {
+        let (key, uri) = key_variants(path);
+        let needle = format!("%{}%", query.to_lowercase());
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT filename, timestamp, words FROM Words \
+                 WHERE (filename = ?1 OR filename = ?2) \
+                   AND lower(words) LIKE ?3 ORDER BY rowid",
+            )
+            .map_err(Self::error)?;
+        let matches = statement
+            .query_map(rusqlite::params![key, uri, needle], |row| {
+                Ok(LoggedSentence {
+                    filename: PathBuf::from(value_string(row, 0)),
+                    timestamp: value_string(row, 1),
+                    words: value_string(row, 2),
+                })
+            })
+            .map_err(Self::error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Self::error)?;
+        if !matches.is_empty() {
+            return Ok(matches);
+        }
+
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT filename, timestamp, words FROM Words \
+                 WHERE (filename = ?1 OR filename = ?2) \
+                   AND lower(timestamp) LIKE ?3 ORDER BY rowid",
+            )
+            .map_err(Self::error)?;
+        let matches = statement
+            .query_map(rusqlite::params![key, uri, needle], |row| {
+                Ok(LoggedSentence {
+                    filename: PathBuf::from(value_string(row, 0)),
+                    timestamp: value_string(row, 1),
+                    words: value_string(row, 2),
+                })
+            })
+            .map_err(Self::error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Self::error)?;
+        if !matches.is_empty() {
+            return Ok(matches);
+        }
+
+        self.sentences(path)
+    }
+}
+
 impl WriterData for SqliteJobStore {
     fn audio_for_document(&self, document: &str) -> Result<Option<PathBuf>, StoreError> {
         let mut statement = self
@@ -637,6 +747,23 @@ impl WriterData for SqliteJobStore {
         transaction.commit().map_err(Self::error)?;
         Ok(invoice_no)
     }
+
+    fn record_sentence(
+        &mut self,
+        filename: &Path,
+        timestamp: &str,
+        words: &str,
+    ) -> Result<(), StoreError> {
+        SqliteJobStore::record_sentence(self, filename, timestamp, words)
+    }
+
+    fn search_sentences(
+        &self,
+        filename: &Path,
+        query: &str,
+    ) -> Result<Vec<LoggedSentence>, StoreError> {
+        SqliteJobStore::search_sentences(self, filename, query)
+    }
 }
 
 /// The reference creates its default `Invoices` row on first run. A fresh
@@ -677,6 +804,11 @@ fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
         for (table, column, declaration) in LEGACY_COLUMNS {
             add_column_if_missing(&transaction, table, column, declaration)?;
         }
+    }
+    if version < 2 {
+        transaction
+            .execute_batch(SCHEMA_V2)
+            .map_err(SqliteJobStore::error)?;
     }
     transaction
         .pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -954,7 +1086,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_database_has_wal_mode_and_schema_version_one() {
+    fn a_fresh_database_has_wal_mode_and_the_current_schema_version() {
         let (_directory, path) = database();
         let store = SqliteJobStore::open(&path).expect("open");
 
@@ -967,7 +1099,7 @@ mod tests {
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .expect("journal mode");
 
-        assert_eq!(version, 1);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(mode.to_ascii_lowercase(), "wal");
     }
 
@@ -985,8 +1117,27 @@ mod tests {
             .execute_batch(&std::fs::read_to_string(fixture_path).expect("fixture schema"))
             .expect("apply fixture schema");
 
-        assert_eq!(schema_shape(&store.conn), schema_shape(&fixture));
-        assert_eq!(trigger_names(&store.conn), trigger_names(&fixture));
+        let fresh = schema_shape(&store.conn);
+        let legacy = schema_shape(&fixture);
+        for (table, columns) in &legacy {
+            assert_eq!(fresh.get(table), Some(columns), "{table} changed");
+        }
+        // The monitoring table is the one deliberate addition, in its own
+        // version-2 migration; the legacy fixture stays a pure 8.6.0 layout.
+        assert_eq!(
+            fresh.get("Words"),
+            Some(&vec![
+                "filename".to_string(),
+                "timestamp".to_string(),
+                "words".to_string()
+            ])
+        );
+        assert_eq!(fresh.len(), legacy.len() + 1);
+
+        let mut expected_triggers = trigger_names(&fixture);
+        expected_triggers.push("Fs3WordsT1".to_string());
+        expected_triggers.sort();
+        assert_eq!(trigger_names(&store.conn), expected_triggers);
     }
 
     #[test]
@@ -1021,7 +1172,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 1);
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]
@@ -1484,6 +1635,67 @@ mod tests {
         assert!(store.recent(10).expect("recent").is_empty());
         assert!(store.silences(audio).expect("silence").is_empty());
         assert!(store.job(audio).expect("job").is_none());
+    }
+
+    #[test]
+    fn logged_sentences_survive_reopening_and_are_searched_per_file() {
+        let (_directory, path) = database();
+        let audio = Path::new("/media/interview.flac");
+        let other = Path::new("/media/other.flac");
+        {
+            let mut store = SqliteJobStore::open(&path).expect("open");
+            store
+                .record_sentence(audio, "00:05", "Hello there.")
+                .expect("first");
+            store
+                .record_sentence(audio, "01:30", "The quick brown fox.")
+                .expect("second");
+            store
+                .record_sentence(other, "00:09", "Another file.")
+                .expect("other");
+        }
+
+        let store = SqliteJobStore::open(&path).expect("reopen");
+        let all = store.sentences(audio).expect("sentences");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].timestamp, "00:05");
+        assert_eq!(all[1].words, "The quick brown fox.");
+
+        let found = store.search_sentences(audio, "QUICK").expect("search");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].timestamp, "01:30");
+
+        let by_time = store.search_sentences(audio, "01:").expect("time search");
+        assert_eq!(by_time.len(), 1);
+        assert_eq!(by_time[0].words, "The quick brown fox.");
+
+        let fallback = store.search_sentences(audio, "missing").expect("fallback");
+        assert_eq!(fallback.len(), 2, "nothing found returns every sentence");
+        let other_fallback = store
+            .search_sentences(other, "quick")
+            .expect("other search");
+        assert_eq!(
+            other_fallback.len(),
+            1,
+            "search is scoped to one file, then falls back to its own rows"
+        );
+        assert_eq!(other_fallback[0].words, "Another file.");
+    }
+
+    #[test]
+    fn deleting_a_job_deletes_its_logged_sentences() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let audio = Path::new("/media/tone.flac");
+        let mut job = Job::new(audio.to_path_buf());
+        job.run_time = 10;
+        store.save_job(&job).expect("job");
+        store
+            .record_sentence(audio, "00:01", "A sentence.")
+            .expect("sentence");
+
+        assert!(store.delete_job(audio).expect("delete"));
+        assert!(store.sentences(audio).expect("sentences").is_empty());
     }
 
     #[test]

@@ -788,8 +788,10 @@ fn start_protocol(config: &Config) -> Option<Protocol> {
             .to_string(),
         shortcuts_enabled: config.behaviour.monitoring.enabled,
         // No monitor listener runs until `monitor` toggles it; the extension
-        // owns the real listener from ticket 16.
+        // owns the real listener (ADR-0005).
         monitor_running: false,
+        track_keys: config.behaviour.monitoring.track_keys.clone(),
+        track_macros: config.keybinds.macro_hotkeys.clone(),
     };
 
     Some(Protocol::new(server, styles, data, speakers, settings))

@@ -534,6 +534,34 @@ bookkeeping; no wire bytes).
 - **Corpus:** `unknown-request`, `unknown-request-with-payload-line`,
   `get_time-suffix-is-not-get_time`
 
+### 5.24 Stenora additions — monitored sentences
+
+These commands have no 8.6.0 counterpart. They implement ADR-0005: the
+extension captures keys inside Writer, stores finished sentences through the
+session, and searches them without a second database.
+
+- **`sentence\n<text>\n`** — one finished sentence from the extension's key
+  handler. Stenora stamps it with the loaded file and the audio position at
+  the moment the request arrives, using the configured timestamp display
+  (`calc_Timestamp`), and inserts a `Words` row. Fire-and-forget: no bytes.
+  With no loaded file, or no position, the sentence is dropped.
+- **`search\n<query>\n`** — search the loaded file's `Words` rows. The reply
+  is one tab-separated line per match, `\t` between timestamp and words:
+  `<timestamp>\t<words>\n`. Matching follows `fsMonitorSearch`: `words` first,
+  then `timestamp`, then every sentence for the file when neither matches.
+  `%` and `_` remain SQL wildcards. Selecting a row sends the ordinary
+  `seek<N>` command, so the jump uses the existing playback path.
+- **`get_monitoring\n`** — the extension's key-handler configuration, one
+  value per line: shortcuts file, shortcuts flag, monitor flag, tracker flag,
+  three tracked characters joined by `|`, and the three timestamp macros they
+  fire joined by `|`.
+- **`shortcut\n<abbr>|<expansion>\n`** — the extension's local expansion. It
+  records the pair so `get_Shortcut` still answers the shipped macro.
+  Fire-and-forget.
+- **State.** `monitor` and `shortcuts` keep toggling the session booleans and
+  now also emit a status notice. `trackon`/`trackoff` record the extension
+  tracker state (and emit a notice) without capturing keys in Stenora.
+
 ## 6. Who gets bytes and who doesn't — the matrix
 
 State as the reference leaves it: server closes the connection after every
@@ -543,7 +571,8 @@ completed handler; crash paths never reach `close()` (§6.4).
 
 `get_frameno`, `get_length`, `pause`, `filename`, `link`, `load`\*,
 `invoice`\*, `client`\*, `invoicenumber`, `get_pedals`, `get_shortcuts`,
-`get_Shortcut`\*, `timestamp<N>`, `speaker<N>`, `Invalid request`.
+`get_Shortcut`\*, `timestamp<N>`, `speaker<N>`, `get_monitoring` and `search`
+(Stenora additions), `Invalid request`.
 
 \* conditional: see below — the starred ones can collapse into §6.4.
 
@@ -561,7 +590,8 @@ the timestamp commands **do** reply, computed from the stopped length
 
 `back`, `forward`, `faster`, `slower`, `normal`, `voldown`, `volup`,
 `loop`, `speed`, `zoom`, `mark`, `pedal1..pedal4`, `trackon`, `trackoff`,
-`monitor`, `shortcuts`, `seek<N>` (both in-range and beyond-length),
+`monitor`, `shortcuts`, `sentence` and `shortcut` (Stenora additions),
+`seek<N>` (both in-range and beyond-length),
 `invoice` when the client has no finished jobs (modal dialog instead),
 `client` when the client id is unknown (modal dialog instead).
 
@@ -836,11 +866,14 @@ speakers, pedals, invoices, clients and the shortcut reads).
 - **Shortcut state is session state.** `get_shortcuts` reports the configured
   shortcuts flag and whether monitored logging is running; `shortcuts` and
   `monitor` toggle those booleans without wire bytes. `trackon`/`trackoff`
-  toggle key tracking, which is separate from the monitor listener, so they do
-  not change this report. `get_Shortcut` replies only after an expansion has
-  been recorded; before that it closes silently, matching Quirk 9.5. The actual
-  monitoring, tracking and text expansion move into the LibreOffice extension
-  (ADR-0005).
+  record the extension tracker state, which is separate from the monitor
+  listener, so they do not change this report. `get_Shortcut` replies only
+  after an expansion has been recorded; before that it closes silently,
+  matching Quirk 9.5. The actual monitoring, tracking and text expansion live
+  in the LibreOffice extension (ADR-0005); the extension reports finished
+  sentences with `sentence` and searches them with `search`. Monitoring,
+  tracking and shortcut toggles also emit a session notice so the TUI status
+  area reflects the change.
 - **Zoom is a session event.** `zoom` toggles the enlarged time display and
   emits a session event; it never sends bytes. `get_length` continues to use
   the configured hour/minute display.

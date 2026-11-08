@@ -87,6 +87,10 @@ pub struct ProtocolSettings {
     pub shortcuts_enabled: bool,
     /// Whether monitored logging is running at session start.
     pub monitor_running: bool,
+    /// `monitoring.track_keys`: characters that fire a timestamp.
+    pub track_keys: Vec<String>,
+    /// `macros.hotkeys`: the timestamp macro each tracked key fires.
+    pub track_macros: Vec<String>,
 }
 
 impl Default for ProtocolSettings {
@@ -103,6 +107,8 @@ impl Default for ProtocolSettings {
             shortcuts_file: "shortcuts.txt".to_string(),
             shortcuts_enabled: false,
             monitor_running: false,
+            track_keys: vec!["None".to_string(); 3],
+            track_macros: vec!["None".to_string(); 3],
         }
     }
 }
@@ -155,6 +161,9 @@ pub struct RuntimeState {
     pub shortcuts_enabled: bool,
     /// `self.monitor_listener`: whether monitored logging is running.
     pub monitor_running: bool,
+    /// Whether the extension's `XKeyHandler` tracker is installed. The
+    /// reference's X11 listener is gone; the extension owns the real tracker.
+    pub tracking_running: bool,
     /// The last expansion, reported by `get_Shortcut`; `None` before the first
     /// one (the reference raises there and never replies).
     pub last_shortcut: Option<(String, String)>,
@@ -355,22 +364,62 @@ pub fn handle_request(
         "invoicenumber" => invoice_number(context),
         "get_pedals" => Ok(RequestOutcome::text(context.settings.pedal_listing.clone())),
         "get_shortcuts" => Ok(shortcuts(context.runtime, context.settings)),
+        "get_monitoring" => Ok(monitoring_settings(context.runtime, context.settings)),
         "get_Shortcut" => Ok(last_shortcut(context.runtime)),
         "zoom" => Ok(RequestOutcome {
             actions: vec![Action::ToggleZoom],
             ..RequestOutcome::silent()
         }),
-        // `trackon`/`trackoff` toggle key tracking, not the monitor listener;
-        // their action lands with the extension work (ticket 16).
-        "trackon" | "trackoff" => Ok(RequestOutcome::silent()),
+        // `trackon`/`trackoff` report the extension's key tracker, which sends
+        // its own timestamps. Stenora only records the state for the session
+        // status; it never captures keys itself (ADR-0005).
+        "trackon" => {
+            context.runtime.tracking_running = true;
+            Ok(RequestOutcome {
+                notice: Some("Writer key tracking is on".to_string()),
+                ..RequestOutcome::silent()
+            })
+        }
+        "trackoff" => {
+            context.runtime.tracking_running = false;
+            Ok(RequestOutcome {
+                notice: Some("Writer key tracking is off".to_string()),
+                ..RequestOutcome::silent()
+            })
+        }
         "monitor" => {
             context.runtime.monitor_running = !context.runtime.monitor_running;
-            Ok(RequestOutcome::silent())
+            let state = if context.runtime.monitor_running {
+                "on"
+            } else {
+                "off"
+            };
+            Ok(RequestOutcome {
+                notice: Some(format!("monitored logging is {state}")),
+                ..RequestOutcome::silent()
+            })
         }
         "shortcuts" => {
             context.runtime.shortcuts_enabled = !context.runtime.shortcuts_enabled;
-            Ok(RequestOutcome::silent())
+            let state = if context.runtime.shortcuts_enabled {
+                "on"
+            } else {
+                "off"
+            };
+            Ok(RequestOutcome {
+                notice: Some(format!("text shortcuts are {state}")),
+                ..RequestOutcome::silent()
+            })
         }
+        // The extension sends one finished sentence and the session stamps it
+        // with the audio position at the moment the sentence ended.
+        "sentence" => Ok(store_sentence(data, context)),
+        // The extension's search dialog asks the session for this file's
+        // sentences; selecting one sends the ordinary `seek<N>` command.
+        "search" => search_sentences(data, context),
+        // The extension expands shortcuts locally but reports each one so
+        // the shipped `fsShortcut` macro's `get_Shortcut` still answers.
+        "shortcut" => Ok(record_shortcut(data, context.runtime)),
         "mark" => Ok(RequestOutcome {
             actions: vec![Action::MarkFinished],
             ..RequestOutcome::silent()
@@ -493,6 +542,118 @@ fn shortcuts(runtime: &RuntimeState, settings: &ProtocolSettings) -> RequestOutc
     } else {
         RequestOutcome::text(format!("Shortcuts Disabled\n{monitoring}\n"))
     }
+}
+
+/// `sentence`: store one finished sentence at the current audio position.
+///
+/// The reply stays silent, like the reference's fire-and-forget monitor
+/// insert. Without a loaded file there is nowhere to attach the sentence, so
+/// the request is dropped exactly as the reference drops typing when
+/// `currentlyplaying` is empty.
+fn store_sentence(data: &str, context: &mut RequestContext<'_>) -> RequestOutcome {
+    let Some(sentence) = data.lines().nth(1).map(str::trim) else {
+        return RequestOutcome::silent();
+    };
+    if sentence.is_empty() {
+        return RequestOutcome::silent();
+    }
+    let Some(media_path) = context.snapshot.media_path.as_deref() else {
+        return RequestOutcome::silent();
+    };
+    if context.snapshot.position_ms < 0.0 {
+        return RequestOutcome::silent();
+    }
+    let timestamp = calc_timestamp(
+        context.snapshot.position_ms / 1000.0,
+        context.settings.time_display,
+    );
+    match context
+        .data
+        .record_sentence(std::path::Path::new(media_path), &timestamp, sentence)
+    {
+        Ok(()) => RequestOutcome::silent(),
+        Err(error) => RequestOutcome {
+            notice: Some(format!("cannot store the monitored sentence: {error}")),
+            ..RequestOutcome::silent()
+        },
+    }
+}
+
+/// `search`: reply with matching sentences as `<timestamp>\t<words>` lines.
+fn search_sentences(
+    data: &str,
+    context: &mut RequestContext<'_>,
+) -> Result<RequestOutcome, ProtocolError> {
+    let query = data.lines().nth(1).map(str::trim).unwrap_or_default();
+    let Some(media_path) = context.snapshot.media_path.as_deref() else {
+        return Ok(RequestOutcome::text("No audio loaded\n"));
+    };
+    let sentences = context
+        .data
+        .search_sentences(std::path::Path::new(media_path), query)?;
+    let mut reply = String::new();
+    for sentence in sentences {
+        reply.push_str(&sentence.timestamp);
+        reply.push('\t');
+        reply.push_str(&sentence.words);
+        reply.push('\n');
+    }
+    Ok(RequestOutcome::text(reply))
+}
+
+/// `get_monitoring`: the extension's configuration for its key handler.
+///
+/// One value per line so the extension needs no TOML parser: shortcuts file,
+/// shortcuts flag, monitor flag, tracker flag, the three tracked characters,
+/// and the three timestamp macros they fire.
+fn monitoring_settings(runtime: &RuntimeState, settings: &ProtocolSettings) -> RequestOutcome {
+    let boolean = |value: bool| if value { "True" } else { "False" };
+    let keys = (0..3)
+        .map(|index| {
+            settings
+                .track_keys
+                .get(index)
+                .map(String::as_str)
+                .unwrap_or("None")
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    let macros = (0..3)
+        .map(|index| {
+            settings
+                .track_macros
+                .get(index)
+                .map(String::as_str)
+                .unwrap_or("None")
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    RequestOutcome::text(format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n",
+        settings.shortcuts_file,
+        boolean(runtime.shortcuts_enabled),
+        boolean(runtime.monitor_running),
+        boolean(runtime.tracking_running),
+        keys,
+        macros
+    ))
+}
+
+/// `shortcut`: record an expansion performed inside the document.
+///
+/// The extension expands text itself (ADR-0005); this command keeps the
+/// session's `get_Shortcut` answer current for the shipped macro.
+fn record_shortcut(data: &str, runtime: &mut RuntimeState) -> RequestOutcome {
+    let Some(expansion) = data.lines().nth(1) else {
+        return RequestOutcome::silent();
+    };
+    if let Some((abbreviation, text)) = expansion.split_once('|') {
+        runtime.last_shortcut = Some((
+            abbreviation.to_string(),
+            text.replace("\\n", "\n").replace("\\t", "\t"),
+        ));
+    }
+    RequestOutcome::silent()
 }
 
 /// `get_Shortcut`: the last abbreviation expansion.
