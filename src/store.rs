@@ -27,11 +27,12 @@ use crate::timestamp::StampStyle;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The schema version this build understands.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA_V1: &str = include_str!("schema.sql");
 const SCHEMA_V2: &str = include_str!("schema_v2.sql");
 const SCHEMA_V3: &str = include_str!("schema_v3.sql");
+const SCHEMA_V4: &str = include_str!("schema_v4.sql");
 
 /// Columns the reference adds with `ALTER TABLE` on older databases. A fresh
 /// database already has them; this keeps a 6.0/8.0-era file readable.
@@ -853,6 +854,11 @@ fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     if version < 3 {
         transaction
             .execute_batch(SCHEMA_V3)
+            .map_err(SqliteJobStore::error)?;
+    }
+    if version < 4 {
+        transaction
+            .execute_batch(SCHEMA_V4)
             .map_err(SqliteJobStore::error)?;
     }
     transaction

@@ -75,30 +75,64 @@ pub fn quantize(amplitude: f32) -> u8 {
     (clamped * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-/// Fold samples into buckets by index, taking the max amplitude per bucket.
+/// Fold samples into buckets by index, taking the RMS amplitude per bucket.
+///
+/// Max per bucket saturates on long files: over a seconds-long bucket a
+/// single loud transient wipes out the quiet parts, producing a solid block.
+/// RMS preserves the loudness contrast, like standard waveform overviews.
 pub fn fold_samples(samples: &[f32], total_samples: usize, buckets: usize) -> Vec<u8> {
     if buckets == 0 {
         return Vec::new();
     }
-    let mut peaks = vec![0.0f32; buckets];
     if total_samples == 0 || samples.is_empty() {
-        return peaks.iter().map(|_| 0u8).collect();
+        return vec![0u8; buckets];
     }
+    let mut sumsq = vec![0.0f64; buckets];
+    let mut counts = vec![0u64; buckets];
     for (index, sample) in samples.iter().enumerate() {
         let bucket = (index as u64 * buckets as u64) / total_samples as u64;
         let bucket = (bucket as usize).min(buckets - 1);
-        let amplitude = sample.abs().clamp(0.0, 1.0);
-        if amplitude > peaks[bucket] {
-            peaks[bucket] = amplitude;
-        }
+        let value = if sample.is_finite() { *sample as f64 } else { 0.0 };
+        sumsq[bucket] += value * value;
+        counts[bucket] += 1;
     }
-    peaks.iter().map(|amp| quantize(*amp)).collect()
+    rms_peaks(&sumsq, &counts)
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sumsq: f64 = samples
+        .iter()
+        .map(|sample| {
+            let value = if sample.is_finite() { *sample as f64 } else { 0.0 };
+            value * value
+        })
+        .sum();
+    (sumsq / samples.len() as f64).max(0.0).sqrt() as f32
+}
+
+fn rms_peaks(sumsq: &[f64], counts: &[u64]) -> Vec<u8> {
+    sumsq
+        .iter()
+        .zip(counts.iter())
+        .map(|(sum, count)| {
+            if *count == 0 {
+                0u8
+            } else {
+                let rms = (sum / *count as f64).max(0.0).sqrt() as f32;
+                quantize(rms)
+            }
+        })
+        .collect()
 }
 
 /// Incremental folding of a PCM stream whose total sample count is known.
 pub struct Bucketizer {
     total_samples: u64,
-    peaks: Vec<f32>,
+    sumsq: Vec<f64>,
+    counts: Vec<u64>,
     index: u64,
 }
 
@@ -106,23 +140,23 @@ impl Bucketizer {
     pub fn new(total_samples: u64, buckets: usize) -> Self {
         Self {
             total_samples: if total_samples == 0 { 1 } else { total_samples },
-            peaks: vec![0.0; buckets],
+            sumsq: vec![0.0; buckets],
+            counts: vec![0; buckets],
             index: 0,
         }
     }
 
     pub fn push(&mut self, samples: &[f32]) {
-        if self.peaks.is_empty() {
+        if self.sumsq.is_empty() {
             return;
         }
-        let buckets = self.peaks.len() as u64;
+        let buckets = self.sumsq.len() as u64;
         for sample in samples {
             let bucket = ((self.index * buckets) / self.total_samples) as usize;
-            let bucket = bucket.min(self.peaks.len() - 1);
-            let amplitude = sample.abs().clamp(0.0, 1.0);
-            if amplitude.is_finite() && amplitude > self.peaks[bucket] {
-                self.peaks[bucket] = amplitude;
-            }
+            let bucket = bucket.min(self.sumsq.len() - 1);
+            let value = if sample.is_finite() { *sample as f64 } else { 0.0 };
+            self.sumsq[bucket] += value * value;
+            self.counts[bucket] += 1;
             self.index += 1;
         }
     }
@@ -137,11 +171,16 @@ impl Bucketizer {
     }
 
     pub fn finish(self) -> Vec<u8> {
-        self.peaks.iter().map(|amp| quantize(*amp)).collect()
+        rms_peaks(&self.sumsq, &self.counts)
     }
 }
 
-/// Downsample stored buckets to screen columns by max.
+/// Downsample stored buckets to screen columns by averaging, normalised so
+/// the loudest column fills the deck.
+///
+/// Averaging (not max) keeps quiet columns quiet; normalising keeps the
+/// shape visible on quiet files where absolute RMS is well below full
+/// scale. The normalisation is display-only: stored peaks stay linear RMS.
 pub fn peaks_to_columns(peaks: &[u8], columns: usize) -> Vec<f32> {
     if columns == 0 {
         return Vec::new();
@@ -149,20 +188,32 @@ pub fn peaks_to_columns(peaks: &[u8], columns: usize) -> Vec<f32> {
     if peaks.is_empty() {
         return vec![0.0; columns];
     }
-    if peaks.len() <= columns {
+    let mut out = if peaks.len() <= columns {
         let mut out: Vec<f32> = peaks.iter().map(|p| *p as f32 / 255.0).collect();
         while out.len() < columns {
             let last = *out.last().unwrap_or(&0.0);
             out.push(last);
         }
-        return out;
-    }
-    let mut out = Vec::with_capacity(columns);
-    for column in 0..columns {
-        let start = column * peaks.len() / columns;
-        let end = ((column + 1) * peaks.len() / columns).max(start + 1).min(peaks.len());
-        let max = peaks[start..end].iter().copied().max().unwrap_or(0);
-        out.push(max as f32 / 255.0);
+        out
+    } else {
+        let mut out = Vec::with_capacity(columns);
+        for column in 0..columns {
+            let start = column * peaks.len() / columns;
+            let end = ((column + 1) * peaks.len() / columns)
+                .max(start + 1)
+                .min(peaks.len());
+            let mean =
+                peaks[start..end].iter().map(|p| *p as f32).sum::<f32>() / (end - start) as f32;
+            out.push(mean / 255.0);
+        }
+        out
+    };
+    if let Some(&max) = out.iter().max_by(|a, b| f32::total_cmp(a, b)) {
+        if max > 0.0 {
+            for value in &mut out {
+                *value /= max;
+            }
+        }
     }
     out
 }
@@ -346,17 +397,12 @@ fn run_decode(
                 if use_bucketizer {
                     bucketizer.push_bytes(bytes);
                 } else {
-                    // Provisional: group into per-second maxima.
+                    // Provisional: group into per-second RMS values.
                     let count = bytes.len() / 4;
                     for i in 0..count {
-                        let sample = f32_from_le_bytes(&bytes[i * 4..i * 4 + 4]).abs().clamp(0.0, 1.0);
-                        second_samples.push(sample);
+                        second_samples.push(f32_from_le_bytes(&bytes[i * 4..i * 4 + 4]));
                         if second_samples.len() as u64 >= SAMPLE_RATE {
-                            let max = second_samples
-                                .iter()
-                                .copied()
-                                .fold(0.0f32, f32::max);
-                            per_second.push(max);
+                            per_second.push(rms(&second_samples));
                             second_samples.clear();
                         }
                     }
@@ -383,13 +429,12 @@ fn run_decode(
         bucketizer.finish()
     } else {
         if !second_samples.is_empty() {
-            let max = second_samples.iter().copied().fold(0.0f32, f32::max);
-            per_second.push(max);
+            per_second.push(rms(&second_samples));
         }
         if per_second.is_empty() {
             vec![0u8; BUCKET_COUNT]
         } else {
-            // Max-pool/upsample the per-second maxima to BUCKET_COUNT.
+            // Upsample the per-second RMS values to BUCKET_COUNT.
             let seconds = per_second.len();
             let mut out = vec![0u8; BUCKET_COUNT];
             for bucket in 0..BUCKET_COUNT {
@@ -397,8 +442,8 @@ fn run_decode(
                 let end = ((bucket + 1) * seconds / BUCKET_COUNT)
                     .max(start + 1)
                     .min(seconds);
-                let max = per_second[start..end].iter().copied().fold(0.0f32, f32::max);
-                out[bucket] = quantize(max);
+                let mean = per_second[start..end].iter().sum::<f32>() / (end - start) as f32;
+                out[bucket] = quantize(mean);
             }
             out
         }
@@ -449,10 +494,18 @@ mod tests {
     }
 
     #[test]
-    fn bucket_folding_takes_the_max_per_bucket() {
+    fn bucket_folding_takes_the_rms_per_bucket() {
         // 8 samples over 4 buckets: [0, .5, 1, .25] per bucket
         let peaks = fold_samples(&[0.0, 0.5, 1.0, 0.25, 0.0, 0.1, 0.9, 0.0], 8, 4);
-        assert_eq!(peaks, vec![quantize(0.5), quantize(1.0), quantize(0.1), quantize(0.9)]);
+        assert_eq!(
+            peaks,
+            vec![
+                quantize(rms(&[0.0, 0.5])),
+                quantize(rms(&[1.0, 0.25])),
+                quantize(rms(&[0.0, 0.1])),
+                quantize(rms(&[0.9, 0.0])),
+            ]
+        );
     }
 
     #[test]
@@ -460,14 +513,27 @@ mod tests {
         let mut folder = Bucketizer::new(4, 2);
         folder.push(&[0.0, 0.25]);
         folder.push_bytes(&[0.0f32.to_le_bytes(), 1.0f32.to_le_bytes()].concat());
-        assert_eq!(folder.finish(), vec![quantize(0.25), quantize(1.0)]);
+        assert_eq!(
+            folder.finish(),
+            vec![quantize(rms(&[0.0, 0.25])), quantize(rms(&[0.0, 1.0]))]
+        );
     }
 
     #[test]
-    fn downsampling_takes_the_max_per_column() {
+    fn a_single_loud_sample_no_longer_masks_a_quiet_bucket() {
+        // A lone 1.0 in an 8-sample bucket is RMS 0.35, not 1.0.
+        let loud = fold_samples(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 8, 1);
+        assert_eq!(loud, vec![quantize(0.3535534)]);
+    }
+
+    #[test]
+    fn columns_average_instead_of_max_and_normalise_to_the_loudest() {
         let peaks = [0u8, 100, 200, 50, 10, 20];
         let columns = peaks_to_columns(&peaks, 3);
-        assert_eq!(columns, vec![100.0 / 255.0, 200.0 / 255.0, 20.0 / 255.0]);
+        // Means 50, 125, 15 -> normalised to max 125.
+        assert!((columns[0] - 50.0 / 125.0).abs() < 1e-6, "{columns:?}");
+        assert!((columns[1] - 1.0).abs() < 1e-6, "{columns:?}");
+        assert!((columns[2] - 15.0 / 125.0).abs() < 1e-6, "{columns:?}");
     }
 
     #[test]
