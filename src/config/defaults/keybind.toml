@@ -10,27 +10,37 @@ preset = "vim"
 [keys]
 # Sequence = action. A sequence of more than one key is written with spaces
 # and quoted: "T e" = "timestamp-unclearends". An empty action unbinds a
-# normal-mode preset sequence. Numeric counts work before a motion: `3h` jumps
-# back three configured steps.
+# normal-mode preset sequence. Numeric counts start at 5-9: `5j` moves five
+# rows, while `1`-`4` go straight to the global tabs (lexi-tui).
 space = "play-pause"
 s = "stop"
-h = "jump-back"
-l = "jump-forward"
 H = "long-jump-back"
 L = "long-jump-forward"
 t = "timestamp-standard"
 u = "timestamp-unclear"
 r = "reset-speed"
-"+" = "speed-up"
-"-" = "speed-down"
+"+" = "volume-up"
+"-" = "volume-down"
 "0" = "seek-start"
 "$" = "seek-end"
 
-# The vim preset also provides these prefixes, discoverable in the which-key
-# bar:
+# The vim preset follows lexi-tui's key_normal, discoverable in the which-key
+# bar and the `?` overlay:
+#   j / k, up / down, n / N      move the cursor (nav)
+#   h / l, left / right          previous / next sub-tab or global tab
+#   g g / G                      first / last row
+#   g t / g T                    next / previous global tab
+#   1 / 2 / 3 / 4                Transcription / Files / Settings / About
+#   F1 / F2                    show/hide Status / Recent
+#   [ / ]                        previous / next queued file
+#   < / >                        slower / faster
+#   o                            toggle loop
+#   e                            cycle equaliser preset
+#   c                            collapse the focused pane
+#   Q                            add the current file to the queue
 #   T e / T 1 / T 2 / T 3 / T b / T c / T t / T o   timestamp kinds
 #   z s / z e / z i / z c                            loop start, end, instant, clear
-#   i / v / : / /                                    insert, visual, command, search
+#   i / a / v / : / /            insert, visual, command, search
 
 [pedal]
 # evdev key name = action. The defaults mirror the reference's PEDAL_1,

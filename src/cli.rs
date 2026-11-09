@@ -116,6 +116,12 @@ pub struct TuiArgs {
     /// mpv binary to run (default: `mpv`).
     #[arg(long, value_name = "PATH")]
     pub mpv: Option<PathBuf>,
+
+    /// Directory the file browser starts in when no file is open (the
+    /// LibreOffice `StenoraStart` macro passes the Writer document's folder).
+    /// Falls back to `$STENORA_START_DIR`, the working directory, then `$HOME`.
+    #[arg(long, value_name = "DIR")]
+    pub start_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -606,12 +612,17 @@ pub fn run_tui(args: TuiArgs) -> Result<(), CliError> {
         ..
     } = runtime;
     let (keymap, keymap_issues) = keymap_for(&config);
+    let start_dir = args
+        .start_dir
+        .clone()
+        .or_else(|| std::env::var_os("STENORA_START_DIR").map(PathBuf::from));
     let options = TuiOptions {
         theme: (&config.tui.colours).into(),
         layout: config.tui.layout,
         keymap,
         defaults: action_defaults(&config),
         notices: keymap_issues.iter().map(ToString::to_string).collect(),
+        start_dir,
     };
     tui::run(&mut engine, protocol.as_mut(), file, options).map_err(CliError::Tui)
 }

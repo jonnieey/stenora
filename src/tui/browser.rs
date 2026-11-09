@@ -50,10 +50,22 @@ impl FileBrowser {
 
     /// Open at the parent of the current file, or the home directory.
     pub fn for_current_file(file: Option<&Path>) -> Self {
+        Self::for_current_file_starting_at(file, None)
+    }
+
+    /// Open at the parent of the current file, else `start_dir` (the
+    /// Writer document's folder when launched via LibreOffice's `StenoraStart`),
+    /// else the working directory, else the home directory.
+    pub fn for_current_file_starting_at(
+        file: Option<&Path>,
+        start_dir: Option<&Path>,
+    ) -> Self {
         let directory = file
             .and_then(Path::parent)
             .filter(|parent| parent.is_dir())
             .map(Path::to_path_buf)
+            .or_else(|| start_dir.filter(|dir| dir.is_dir()).map(Path::to_path_buf))
+            .or_else(|| std::env::current_dir().ok().filter(|dir| dir.is_dir()))
             .or_else(home_directory)
             .unwrap_or_else(|| PathBuf::from("."));
         Self::new(directory)

@@ -225,16 +225,19 @@ selection; the status line shows `mouse off`.
 
 ## Silences
 
-`silence-detect` runs ffmpeg's `volumedetect` to find the file's mean volume,
-then `silencedetect` at `mean - silence.db_modifier` dB. Each gap is stored per
+`silence-detect [MIN_SECONDS DB_MODIFIER]` runs ffmpeg's `volumedetect` to find the file's mean volume,
+then `silencedetect` at `mean - db_modifier` dB with minimum `min_seconds`.
+When omitted, the values come from `config.toml` (`silence.min_duration_seconds`
+2–120 and `silence.db_modifier` −8–5, mirroring the reference `TestSilence`
+dialog). Each gap is stored per
 job in the legacy `silence` table with its start, end, jump point and duration.
 As in the reference, a start is moved one second forward and an end one second
 back so words at either edge are not cut, and re-running detection replaces the
 previous rows instead of appending.
 
-`silence-prev`/`silence-next` (the reference's F8/F9) seek to the guarded point
-just before the previous or next registered gap; `silence-goto N` seeks to the
-start of one row in the list. `silence-jump on` makes
+`silence-prev`/`silence-next` (the reference's F8/F9) and `silence-goto N`
+seek to the registered start of the previous, next, or indexed gap — at or
+just inside it, since the start already carries the one-second forward guard. `silence-jump on` makes
 playback skip a registered gap automatically when it reaches the gap's start;
 it refuses to turn on when no silences are registered. `silences` lists what is
 registered. A file with no rows reports that clearly instead of failing.

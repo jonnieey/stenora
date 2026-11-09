@@ -108,7 +108,7 @@ fn first_run_creates_three_files_and_show_labels_defaults() {
         "keys.space = \"play-pause\" [default]",
         "pedal.BTN_1 = \"play-pause\" [default]",
         "macros.hotkeys = [\"None\", \"None\", \"None\"] [default]",
-        "colours.accent = \"yellow\" [default]",
+        "colours.accent = \"#bb9af7\" [default]",
         "layout.mouse = true [default]",
     ] {
         assert!(

@@ -1595,8 +1595,8 @@ mod tests {
             ["None", "None", "None"]
         );
 
-        assert_eq!(loaded.config.tui.colours.accent, "yellow");
-        assert_eq!(loaded.config.tui.colours.panel, "goldenrod");
+        assert_eq!(loaded.config.tui.colours.accent, "#bb9af7");
+        assert_eq!(loaded.config.tui.colours.panel, "#3b4261");
         assert_eq!(loaded.config.tui.layout.log_height, 8);
         assert!(loaded.config.tui.layout.mouse);
         assert!(loaded.report.is_clean(), "{:?}", loaded.report.issues);
@@ -1634,7 +1634,7 @@ mod tests {
 
         let tui = std::fs::read_to_string(&paths.tui_file).expect("read tui");
         assert!(tui.contains("extra = 1"));
-        assert!(tui.contains("accent = \"yellow\""));
+        assert!(tui.contains("accent = \"#bb9af7\""));
     }
 
     #[test]
