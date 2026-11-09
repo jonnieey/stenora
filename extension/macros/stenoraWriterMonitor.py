@@ -6,13 +6,13 @@
 #
 # Monitored logging and text shortcuts inside Writer (ADR-0005).
 #
-# This macro is an addition to footswitch3.oxt. The 55 shipped macros and
+# This macro is an addition to the shipped extension. The 55 shipped macros and
 # their accelerator/add-on definitions are untouched: the key handler here
 # replaces the X11 RECORD/XTEST path with the same XKeyHandler pattern the
 # shipped fsTracker macro already uses.
 #
 # Start/stop with a hotkey assigned to
-#   vnd.sun.star.script:footswitch3.oxt|macros|fsWriterMonitor.py$fs_WriterMonitor?language=Python&location=user:uno_packages
+#   vnd.sun.star.script:stenora.oxt|macros|stenoraWriterMonitor.py$stenora_WriterMonitor?language=Python&location=user:uno_packages
 # or Tools > Macros > Run Macro.
 
 import os
@@ -44,7 +44,7 @@ WORD_END = {".", "!", "?", "Enter", "Return", "Tab", "period", "exclam", "questi
 _STATE = None
 
 
-def fs_WriterMonitor(*args):
+def stenora_WriterMonitor(*args):
     global _STATE
     if _STATE is not None:
         _stop()
@@ -179,7 +179,7 @@ class WriterKeyHandler(unohelper.Base, XKeyHandler):
                 if target:
                     command = (
                         "lowriter --nologo "
-                        "'vnd.sun.star.script:footswitch3.oxt|macros|%s"
+                        "'vnd.sun.star.script:stenora.oxt|macros|%s"
                         "?language=Python&location=user:uno_packages'"
                     ) % target
                     Popen(command, shell=True)
@@ -294,4 +294,4 @@ def _message(text, title, kind):
         pass
 
 
-g_exportedScripts = (fs_WriterMonitor,)
+g_exportedScripts = (stenora_WriterMonitor,)

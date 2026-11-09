@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Overlay Stenora's new monitoring macros onto a shipped footswitch3.oxt.
+"""Overlay Stenora's new monitoring macros onto the shipped extension (.oxt).
 
 The original 55 macros and every accelerator/add-on definition stay
 byte-identical. Only the two new files in `macros/` are added.
@@ -8,8 +8,8 @@ Usage:
     python3 extension/build_extension.py BASE.oxt OUT.oxt
 
 The base extension is not committed to this repository (the Python reference
-is intentionally reference-only); pass the `footswitch3.oxt` from your
-Footswitch3 installation or release archive.
+is intentionally reference-only); pass the shipped `.oxt` from your
+legacy installation or release archive.
 """
 
 import pathlib

@@ -109,7 +109,7 @@ fn database_without_finished_jobs() -> (TempDir, SqliteJobStore) {
         .execute_batch(include_str!("../../fixtures/db/seed.sql"))
         .expect("seed");
     connection
-        .execute("DELETE FROM Fs3 WHERE Status = 2", [])
+        .execute("DELETE FROM Stenora WHERE Status = 2", [])
         .expect("remove finished jobs");
     drop(connection);
     let data = SqliteJobStore::open(&path).expect("writer data");
@@ -245,7 +245,7 @@ fn runtime_from_case(case: &Value) -> RuntimeState {
 
 fn corpus_settings() -> ProtocolSettings {
     ProtocolSettings {
-        shortcuts_file: "/example/fs3/shortcuts.txt".to_string(),
+        shortcuts_file: "/example/stenora/shortcuts.txt".to_string(),
         ..ProtocolSettings::default()
     }
 }
@@ -893,7 +893,7 @@ fn load_reports_the_three_reference_outcomes() {
     );
     assert_eq!(
         missing.reply.as_deref(),
-        Some(b"Fs3 - No linked audio found for this Document\n".as_slice())
+        Some(b"Stenora - No linked audio found for this Document\n".as_slice())
     );
 
     let no_line = handle_full(
@@ -1177,7 +1177,7 @@ fn shortcuts_report_session_state_and_the_last_expansion() {
     );
     assert_eq!(
         enabled.reply.as_deref(),
-        Some(b"/example/fs3/shortcuts.txt\nFalse\n".as_slice())
+        Some(b"/example/stenora/shortcuts.txt\nFalse\n".as_slice())
     );
 
     runtime.monitor_running = true;
@@ -1193,7 +1193,7 @@ fn shortcuts_report_session_state_and_the_last_expansion() {
         )
         .reply
         .as_deref(),
-        Some(b"/example/fs3/shortcuts.txt\nTrue\n".as_slice())
+        Some(b"/example/stenora/shortcuts.txt\nTrue\n".as_slice())
     );
 
     assert!(handle_full(

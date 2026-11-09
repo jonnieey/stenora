@@ -134,7 +134,7 @@ fn first_run_creates_three_files_and_show_labels_defaults() {
     );
 
     // The legacy ConfigObj file is neither read nor created.
-    assert!(!home.dir.path().join("fs3.cfg").exists());
+    assert!(!home.dir.path().join("stenora.cfg").exists());
 }
 
 #[test]
@@ -188,16 +188,16 @@ fn a_file_value_equal_to_the_default_is_still_labelled_file() {
 #[test]
 fn legacy_configobj_is_neither_read_nor_required() {
     let home = Home::new();
-    std::fs::create_dir_all(home.dir.path().join("fs3")).expect("legacy home dir");
+    std::fs::create_dir_all(home.dir.path().join("stenora")).expect("legacy home dir");
     std::fs::write(
-        home.dir.path().join("fs3").join("fs3.cfg"),
+        home.dir.path().join("stenora").join("stenora.cfg"),
         "[control]\nJUMP_LENGTH = 99\n",
     )
     .expect("legacy config");
-    std::fs::create_dir_all(home.dir.path().join(".config").join("fs3"))
+    std::fs::create_dir_all(home.dir.path().join(".config").join("stenora"))
         .expect("legacy config dir");
     std::fs::write(
-        home.dir.path().join(".config").join("fs3").join("fs3.cfg"),
+        home.dir.path().join(".config").join("stenora").join("stenora.cfg"),
         "[control]\nJUMP_LENGTH = 99\n",
     )
     .expect("legacy config");
@@ -214,7 +214,7 @@ fn legacy_configobj_is_neither_read_nor_required() {
         "no legacy value should leak into the report, got:\n{text}"
     );
     assert!(
-        !home.config_dir().join("fs3.cfg").exists(),
+        !home.config_dir().join("stenora.cfg").exists(),
         "Stenora must not create a legacy ConfigObj file"
     );
 }

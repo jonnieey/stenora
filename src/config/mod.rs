@@ -4,8 +4,8 @@
 //! `keybind.toml` (key sequences, pedal bindings and macro hotkeys) and
 //! `tui.toml` (theme and layout). Each is created on first run as a commented
 //! skeleton; the shipped template in `src/config/defaults/` supplies every
-//! default. Those templates carry the Footswitch3 8.6.0 in-code fallbacks, not
-//! the stale packaged `fs3.cfg`.
+//! default. Those templates carry the legacy 8.6.0 in-code fallbacks, not
+//! the stale packaged reference configuration file.
 //!
 //! A missing key falls back to the template value and is reported as
 //! `[default]` by `stenora config show`. Unknown keys are warnings, not

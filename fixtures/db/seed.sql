@@ -9,7 +9,7 @@
 --   sqlite3 example.db < seed.sql
 -- The defaults the reference inserts at first run are reproduced (the three
 -- base TimeStampStyles and the placeholder Invoices row), plus one fictional
--- client and two jobs to exercise the Fs3/Silence/Notes surface.
+-- client and two jobs to exercise the Stenora/Silence/Notes surface.
 
 BEGIN;
 
@@ -43,7 +43,7 @@ VALUES
 
 -- Two fictional jobs. Status: 1 = in progress. AudioFile uses invented paths.
 -- Time_stamp is the legacy dead column and stays 0.
-INSERT INTO Fs3
+INSERT INTO Stenora
     (AudioFile, Start_date, Last_date, Run_time, Work_time, Pause,
      Jump_fwd, Jump_bwd, Time_stamp, Level, Client_id, Rate, Status,
      InvoiceNo, Timecode_diff, Eq_setting, Volume, Style_id, Document)

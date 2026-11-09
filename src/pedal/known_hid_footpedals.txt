@@ -1,6 +1,6 @@
 # Known USB foot pedals.
 #
-# Vendored from the Footswitch3 distribution's known_hid_footpedals.txt so a
+# Vendored from the reference distribution's known_hid_footpedals.txt so a
 # release build does not depend on the reference-only files. The format is
 # `vendor:product,Name`; blank lines and lines starting with `#` are comments.
 # Add a device by appending a line with its `lsusb` vendor:product id.

@@ -8,8 +8,8 @@ Python reference sources, not written by hand and not ported from memory.
 
 | Version | File | sha256 |
 | --- | --- | --- |
-| Footswitch3 8.1.0 (daily-driver baseline) | `fs3.py` | `5117a9ccbbfd06772f7b7a553c41b1e48360ee8da46b30e6ec809c7bc4b78557` |
-| Footswitch3 8.6.0 (shipped in the Debian distribution) | `FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py` | `831da70bed50b938cea69d734d95479b6a26bcb764cf7b49d387eb66f89619a2` |
+| reference 8.1.0 (daily-driver baseline) | `reference.py` | `5117a9ccbbfd06772f7b7a553c41b1e48360ee8da46b30e6ec809c7bc4b78557` |
+| reference 8.6.0 (shipped in the Debian distribution) | `reference/usr/share/stenora/reference.py` | `831da70bed50b938cea69d734d95479b6a26bcb764cf7b49d387eb66f89619a2` |
 
 Both versions' `macro_calc_Timestamp` are byte-identical apart from trailing
 whitespace (verified by extracting both with the Python `ast` module and

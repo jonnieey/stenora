@@ -1,4 +1,4 @@
-# Shipped equaliser presets, converted from the Footswitch3 distribution.
+# Shipped equaliser presets, converted from the reference distribution.
 #
 # Each `gains` array holds the 15 band gains in dB, in the order of
 # `eq::BANDS` (50 Hz to 20 kHz). The originals were LADSPA `mbeq` presets;

@@ -1,11 +1,11 @@
 # Reference traps worth committing to memory
 
-Things in the Footswitch3 reference that look meaningful but are not, or look
+Things in the legacy transcription driver reference that look meaningful but are not, or look
 wrong but are deliberate. Recorded so nobody rediscovers them mid-ticket.
 
-## `Fs3.Time_stamp` — the dead column
+## `Stenora.Time_stamp` — the dead column
 
-- The `Fs3` table has a `Time_stamp INT` column that is **never incremented
+- The `Stenora` table has a `Time_stamp INT` column that is **never incremented
   anywhere in the reference code** (both 8.1.0 and 8.6.0).
 - The main loop writes run time into `self.database['Time_stamp'] = 0` and
   never reads it back for logic; it is retained purely so an old database
@@ -15,7 +15,7 @@ wrong but are deliberate. Recorded so nobody rediscovers them mid-ticket.
   last-position memory (the recent list) is the replacement.
 - The fixture seeds `Time_stamp = 0` throughout to model this.
 
-## The packaged `fs3.cfg` is stale
+## The packaged reference configuration is stale
 
 - The configuration file shipped in the distribution predates several code
   generations: it contains keys the code never reads, and values of the wrong
@@ -25,7 +25,7 @@ wrong but are deliberate. Recorded so nobody rediscovers them mid-ticket.
   friends are the workarounds sprinkled through the reference.
 - **Rule:** Stenora's defaults come from the reference's in-code fallback
   chain (the values the code uses when a key is missing), never from the
-  packaged `fs3.cfg`, and `ConfigObj` compatibility is explicitly not
+  packaged reference configuration, and `ConfigObj` compatibility is explicitly not
   required. Configuration is three purpose-specific TOML files with
   unknown keys producing warnings instead of parse errors.
 
@@ -71,7 +71,7 @@ wrong but are deliberate. Recorded so nobody rediscovers them mid-ticket.
 
 ## Trigger names are referenced by string
 
-- Trigger names (`main.Fs3RecentT1`, …) are created with `IF NOT EXISTS`
+- Trigger names (`main.StenoraRecentT1`, …) are created with `IF NOT EXISTS`
   and never versioned or migrated. If the schema later gains migrations,
   drop-and-recreate of triggers must be part of them, in
   `PRAGMA user_version` order.

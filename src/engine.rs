@@ -2251,7 +2251,7 @@ fn normalize_media(path: &Path) -> String {
 }
 
 /// Canonicalise an existing file so a queued relative path matches the
-/// canonical path playback records in `Fs3`.
+/// canonical path playback records in `Stenora`.
 fn canonical_or_original(path: &Path) -> PathBuf {
     match path.canonicalize() {
         Ok(canonical) if canonical.is_file() => canonical,

@@ -5,7 +5,7 @@
 
 ## Context
 
-Footswitch3's monitored logging and text expansion capture keystrokes with the
+The legacy app's monitored logging and text expansion capture keystrokes with the
 X11 RECORD extension plus XTEST synthetic keystrokes, and match the target
 window by title. That ties the feature to X11, to session focus state, and to
 the exact window title scheme — broken on Wayland, Windows, macOS, and fragile
@@ -32,7 +32,7 @@ Key capture happens **inside the LibreOffice extension**, via the same
 - No X11 RECORD, no XTest, no window-title matching, no synthetic keystrokes —
   on any platform.
 
-The `footswitch3.oxt` may be amended by adding monitoring macros, but the
+The `stenora.oxt` may be amended by adding monitoring macros, but the
 existing 55 macros and their accelerator/add-on definitions stay untouched.
 
 ## Consequences

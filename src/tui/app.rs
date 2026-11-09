@@ -331,7 +331,7 @@ pub struct App {
     /// (`j`/`k` scroll the suggestions, `i` returns to insert, `esc` closes).
     pub palette_normal: bool,
     /// Directory the browser starts in when no file is open. Set from
-    /// `--start-dir` / `STENORA_START_DIR` (the LibreOffice `FsStart` macro
+    /// `--start-dir` / `STENORA_START_DIR` (the LibreOffice `StenoraStart` macro
     /// passes the Writer document's folder), falling back to the process
     /// working directory and then `$HOME`.
     pub start_dir: Option<PathBuf>,

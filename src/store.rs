@@ -37,11 +37,11 @@ const SCHEMA_V4: &str = include_str!("schema_v4.sql");
 /// Columns the reference adds with `ALTER TABLE` on older databases. A fresh
 /// database already has them; this keeps a 6.0/8.0-era file readable.
 const LEGACY_COLUMNS: &[(&str, &str, &str)] = &[
-    ("Fs3", "Timecode_diff", "INT DEFAULT 0"),
-    ("Fs3", "Eq_setting", "TEXT DEFAULT ''"),
-    ("Fs3", "Volume", "INT DEFAULT 0"),
-    ("Fs3", "Style_id", "INT DEFAULT 0"),
-    ("Fs3", "Document", "TEXT DEFAULT ''"),
+    ("Stenora", "Timecode_diff", "INT DEFAULT 0"),
+    ("Stenora", "Eq_setting", "TEXT DEFAULT ''"),
+    ("Stenora", "Volume", "INT DEFAULT 0"),
+    ("Stenora", "Style_id", "INT DEFAULT 0"),
+    ("Stenora", "Document", "TEXT DEFAULT ''"),
     ("Clients", "Doc_format", "TEXT DEFAULT ''"),
     ("TimeStampStyles", "Precision", "int"),
     ("Notes", "Deadline", "INT DEFAULT 0"),
@@ -135,21 +135,21 @@ impl StyleStore for SqliteStyleStore {
     }
 }
 
-/// A read-write store for `Fs3` and `Recent`.
+/// A read-write store for `Stenora` and `Recent`.
 #[derive(Debug)]
 pub struct SqliteJobStore {
     conn: Connection,
 }
 
 impl SqliteJobStore {
-    /// The spelling of a file's `Fs3` key. New silences use the same one, so
+    /// The spelling of a file's `Stenora` key. New silences use the same one, so
     /// a legacy `file://` database keeps all its per-file rows together.
     fn stored_job_key(&self, path: &Path) -> Result<String, StoreError> {
         let (key, uri) = key_variants(path);
         let mut statement = self
             .conn
             .prepare_cached(
-                "SELECT AudioFile FROM Fs3 WHERE AudioFile = ?1 OR AudioFile = ?2 LIMIT 1",
+                "SELECT AudioFile FROM Stenora WHERE AudioFile = ?1 OR AudioFile = ?2 LIMIT 1",
             )
             .map_err(Self::error)?;
         let stored = statement
@@ -221,7 +221,7 @@ impl SqliteJobStore {
     pub fn list_jobs(&self) -> Result<Vec<Job>, StoreError> {
         let mut statement = self
             .conn
-            .prepare("SELECT * FROM Fs3 ORDER BY AudioFile")
+            .prepare("SELECT * FROM Stenora ORDER BY AudioFile")
             .map_err(Self::error)?;
         let columns = JobColumns::from_statement(&statement);
         let rows = statement
@@ -237,7 +237,7 @@ impl JobStore for SqliteJobStore {
     fn job(&self, path: &Path) -> Result<Option<Job>, StoreError> {
         let mut statement = self
             .conn
-            .prepare_cached("SELECT * FROM Fs3 WHERE AudioFile = ?1 OR AudioFile = ?2")
+            .prepare_cached("SELECT * FROM Stenora WHERE AudioFile = ?1 OR AudioFile = ?2")
             .map_err(Self::error)?;
         let columns = JobColumns::from_statement(&statement);
         let (key, uri) = key_variants(path);
@@ -254,7 +254,7 @@ impl JobStore for SqliteJobStore {
         let updated = self
             .conn
             .execute(
-                "UPDATE Fs3 SET Last_date = strftime('%Y%m%d','now','localtime'), \
+                "UPDATE Stenora SET Last_date = strftime('%Y%m%d','now','localtime'), \
                                 Run_time = ?1, Work_time = ?2, Pause = ?3, Jump_fwd = ?4, \
                                 Jump_bwd = ?5, Time_stamp = ?6, Level = ?7, Client_id = ?8, \
                                 Rate = ?9, Status = ?10, InvoiceNo = ?11, Timecode_diff = ?12, \
@@ -286,7 +286,7 @@ impl JobStore for SqliteJobStore {
         if updated == 0 {
             self.conn
                 .execute(
-                    "INSERT INTO Fs3 \
+                    "INSERT INTO Stenora \
                         (AudioFile, Start_date, Last_date, Run_time, Work_time, Pause, \
                          Jump_fwd, Jump_bwd, Time_stamp, Level, Client_id, Rate, Status, \
                          InvoiceNo, Timecode_diff, Eq_setting, Volume, Style_id, Document) \
@@ -443,13 +443,13 @@ impl JobStore for SqliteJobStore {
 
     fn queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
         // Queue rows written by the reference may use either spelling for the
-        // same file. Match the `Fs3` row across both, as the rest of the store
+        // same file. Match the `Stenora` row across both, as the rest of the store
         // does, so a queued file that has been played still shows its status.
         let mut statement = self
             .conn
             .prepare_cached(
                 "SELECT q.Filename, \
-                        (SELECT f.Status FROM Fs3 f \
+                        (SELECT f.Status FROM Stenora f \
                           WHERE f.AudioFile = q.Filename \
                              OR f.AudioFile = CASE \
                                   WHEN q.Filename LIKE 'file://%' \
@@ -528,7 +528,7 @@ impl JobStore for SqliteJobStore {
         let deleted = self
             .conn
             .execute(
-                "DELETE FROM Fs3 WHERE AudioFile = ?1 OR AudioFile = ?2",
+                "DELETE FROM Stenora WHERE AudioFile = ?1 OR AudioFile = ?2",
                 rusqlite::params![key, uri],
             )
             .map_err(Self::error)?;
@@ -688,7 +688,7 @@ impl WriterData for SqliteJobStore {
     fn audio_for_document(&self, document: &str) -> Result<Option<PathBuf>, StoreError> {
         let mut statement = self
             .conn
-            .prepare_cached("SELECT AudioFile FROM Fs3 WHERE Document LIKE ?1 LIMIT 1")
+            .prepare_cached("SELECT AudioFile FROM Stenora WHERE Document LIKE ?1 LIMIT 1")
             .map_err(Self::error)?;
         let needle = format!("%{document}%");
         statement
@@ -732,7 +732,7 @@ impl WriterData for SqliteJobStore {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT AudioFile, Start_date, Run_time, Rate FROM Fs3 \
+                "SELECT AudioFile, Start_date, Run_time, Rate FROM Stenora \
                  WHERE Client_id = ?1 AND Status = 2",
             )
             .map_err(Self::error)?;
@@ -916,7 +916,7 @@ fn parse_clock_seconds(text: &str) -> Option<f64> {
     }
 }
 
-/// Column positions found in the `Fs3` query, tolerant of old databases that
+/// Column positions found in the `Stenora` query, tolerant of old databases that
 /// predate some of the columns. Missing columns read as zero/empty.
 #[derive(Debug, Clone, Copy)]
 struct JobColumns {
@@ -1195,8 +1195,8 @@ mod tests {
         assert_eq!(fresh.len(), legacy.len() + 2);
 
         let mut expected_triggers = trigger_names(&fixture);
-        expected_triggers.push("Fs3WordsT1".to_string());
-        expected_triggers.push("Fs3PeaksT1".to_string());
+        expected_triggers.push("StenoraWordsT1".to_string());
+        expected_triggers.push("StenoraPeaksT1".to_string());
         expected_triggers.sort();
         assert_eq!(trigger_names(&store.conn), expected_triggers);
     }
@@ -1207,12 +1207,12 @@ mod tests {
         let legacy = Connection::open(&path).expect("legacy db");
         legacy
             .execute_batch(
-                "CREATE TABLE Fs3 (AudioFile CHAR(150) PRIMARY KEY NOT NULL, \
+                "CREATE TABLE Stenora (AudioFile CHAR(150) PRIMARY KEY NOT NULL, \
                                    Start_date INT DEFAULT CURRENT_DATE, Last_date INT DEFAULT CURRENT_DATE, \
                                    Run_time INT, Work_time NUMERIC, Pause INT, Jump_fwd INT, Jump_bwd INT, \
                                    Time_stamp INT, Level NUMERIC, Client_id INT, Rate INT DEFAULT 0, \
                                    Status INT DEFAULT 0, InvoiceNo INT DEFAULT 0); \
-                 INSERT INTO Fs3 (AudioFile, Start_date, Last_date, Run_time, Work_time, Pause, \
+                 INSERT INTO Stenora (AudioFile, Start_date, Last_date, Run_time, Work_time, Pause, \
                                   Jump_fwd, Jump_bwd, Time_stamp, Level, Client_id, Rate, Status, InvoiceNo) \
                  VALUES ('/old/job.mp3', 20240115, 20240122, 100, 20.5, 3, 4, 5, 0, 0.1, 2, 1, 2, 0);",
             )
@@ -1273,7 +1273,7 @@ mod tests {
 
         let rows: i64 = store
             .conn
-            .query_row("SELECT count(*) FROM Fs3", [], |row| row.get(0))
+            .query_row("SELECT count(*) FROM Stenora", [], |row| row.get(0))
             .expect("count");
         assert_eq!(rows, 1);
         let reread = store
@@ -1292,7 +1292,7 @@ mod tests {
         store
             .conn
             .execute_batch(
-                "INSERT INTO Fs3 (AudioFile, Run_time, Status) \
+                "INSERT INTO Stenora (AudioFile, Run_time, Status) \
                  VALUES ('file:///media/tone.flac', 10, 0); \
                  INSERT INTO Recent (Filename, TimeStamp, Icon) \
                  VALUES ('file:///media/tone.flac', '00:00', 'audio');",
@@ -1308,7 +1308,7 @@ mod tests {
         store.save_job(&job).expect("update legacy row");
         let rows: i64 = store
             .conn
-            .query_row("SELECT count(*) FROM Fs3", [], |row| row.get(0))
+            .query_row("SELECT count(*) FROM Stenora", [], |row| row.get(0))
             .expect("count");
         assert_eq!(
             rows, 1,
@@ -1316,7 +1316,7 @@ mod tests {
         );
         let stored_key: String = store
             .conn
-            .query_row("SELECT AudioFile FROM Fs3", [], |row| row.get(0))
+            .query_row("SELECT AudioFile FROM Stenora", [], |row| row.get(0))
             .expect("key");
         assert_eq!(stored_key, "file:///media/tone.flac");
 
@@ -1420,7 +1420,7 @@ mod tests {
         let mut store = SqliteJobStore::open(&path).expect("open");
         store
             .conn
-            .execute_batch("INSERT INTO Fs3 (AudioFile) VALUES ('file:///media/tone.flac');")
+            .execute_batch("INSERT INTO Stenora (AudioFile) VALUES ('file:///media/tone.flac');")
             .expect("job");
 
         store
@@ -1509,9 +1509,9 @@ mod tests {
         let legacy = Connection::open(&path).expect("legacy db");
         legacy
             .execute_batch(
-                "CREATE TABLE Fs3 (AudioFile CHAR(150) PRIMARY KEY NOT NULL, \
+                "CREATE TABLE Stenora (AudioFile CHAR(150) PRIMARY KEY NOT NULL, \
                                    Run_time INT, Status INT); \
-                 INSERT INTO Fs3 (AudioFile, Run_time, Status) \
+                 INSERT INTO Stenora (AudioFile, Run_time, Status) \
                  VALUES ('/old/job.mp3', 7, 1);",
             )
             .expect("legacy rows");
@@ -1661,7 +1661,7 @@ mod tests {
         store
             .conn
             .execute_batch(
-                "INSERT INTO Fs3 (AudioFile, Run_time, Status) \
+                "INSERT INTO Stenora (AudioFile, Run_time, Status) \
                  VALUES ('file:///media/tone.flac', 10, 1); \
                  INSERT INTO Queue (Filename) VALUES ('file:///media/tone.flac');",
             )

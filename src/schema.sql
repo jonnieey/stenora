@@ -1,6 +1,6 @@
 -- Runtime schema, version 1 (the legacy 8.6.0 layout).
 --
--- This is the steady-state Footswitch3 8.6.0 layout: legacy table and column
+-- This is the steady-state legacy 8.6.0 layout: legacy table and column
 -- names, the 8.2.0 menu-rebuild telemetry tables, and the cascade triggers.
 -- It must stay identical to `fixtures/db/schema.sql` at the table/column level;
 -- `store::tests::a_fresh_database_matches_the_legacy_fixture` enforces that.
@@ -9,7 +9,7 @@
 -- 2 migration (`schema_v2.sql`). `PRAGMA user_version` is set by the migration
 -- runner in `store.rs`.
 
-CREATE TABLE IF NOT EXISTS Fs3 (
+CREATE TABLE IF NOT EXISTS Stenora (
     AudioFile CHAR(150) PRIMARY KEY NOT NULL,
     Start_date INT DEFAULT CURRENT_DATE,
     Last_date INT DEFAULT CURRENT_DATE,
@@ -152,22 +152,22 @@ CREATE TABLE IF NOT EXISTS encrypted (
     Key TEXT
 );
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3RecentT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraRecentT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from Recent where Filename=OLD.AudioFile; END;
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3QueueT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraQueueT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from Queue where Filename=OLD.AudioFile; END;
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3NotesT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraNotesT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from Notes where AudioFile=OLD.AudioFile; END;
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3silenceT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenorasilenceT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from silence where AudioFile=OLD.AudioFile; END;
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3encryptedT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraencryptedT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from encrypted where AudioFile=OLD.AudioFile; END;
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3BookmarkT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraBookmarkT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from Bookmark where Filename=OLD.AudioFile; END;
 
 CREATE TRIGGER IF NOT EXISTS "main"."RecentUpdT1" AFTER DELETE ON "Recent"

@@ -1,7 +1,6 @@
 # Stenora
 
-Stenora is a single, cross-platform Rust binary that replaces the Footswitch3
-transcription driver while keeping the workflow: keyboard-first TUI, USB foot
+Stenora is a single, cross-platform Rust binary that replaces the legacy transcription driver while keeping the workflow: keyboard-first TUI, USB foot
 pedal control, byte-compatible LibreOffice extension protocol, and the
 timestamp conventions the existing documents rely on.
 
@@ -29,8 +28,8 @@ can be verified against them rather than against memory.
 | `fixtures/media/` | Synthetic tone corpus for the feature-gated real-playback tests |
 | `docs/adr/` | Architecture decision records |
 | `docs/notes/` | Reference notes: 8.1.0 → 8.6.0 delta, reference traps, golden-table provenance, `ts` command, playback latency, equaliser conversion |
-| `LICENSE` | GNU GPL v3 or later (inherited from Footswitch3) |
-| `copyright` | The inherited Footswitch3 copyright notice and provenance note |
+| `LICENSE` | GNU GPL v3 or later (inherited from the legacy transcription driver) |
+| `copyright` | The inherited copyright notice and provenance note |
 
 ## Checking a timestamp
 
@@ -69,7 +68,7 @@ configuration directory (Linux: `$XDG_CONFIG_HOME/stenora` or
 | `tui.toml` | Theme, colours and layout |
 
 All three are created on first run as commented skeletons. Defaults are the
-Footswitch3 8.6.0 in-code fallbacks, not the stale packaged `fs3.cfg`; the
+the legacy 8.6.0 in-code fallbacks, not the stale packaged reference configuration file; the
 legacy ConfigObj file is never read. The database defaults to `stenora.db` in
 the per-OS data directory and can be changed with `database.path`.
 
@@ -281,7 +280,7 @@ audio.
 
 While a session runs, Stenora listens on the configured
 `[protocol] server`/`port` (default loopback `localhost:5005`) for the shipped
-`footswitch3.oxt` macros. It accepts one request per connection, reads at most
+`stenora.oxt` macros. It accepts one request per connection, reads at most
 512 bytes, and closes after the reply, matching the reference.
 
 Implemented in this phase (ticket 08):
@@ -310,18 +309,18 @@ Key capture lives in the LibreOffice extension, not in Stenora (ADR-0005).
 The two added macros in `extension/macros/` install the same
 `com.sun.star.awt.XKeyHandler` the shipped tracker already uses:
 
-- `fsWriterMonitor` accumulates sentences, sends each finished sentence with
+- `stenoraWriterMonitor` accumulates sentences, sends each finished sentence with
   the `sentence` command (Stenora stores it in `Words` with the audio position
   at that moment), expands abbreviations in the document from `shortcuts.txt`,
   and fires a timestamp for a configured tracked character.
-- `fsSentenceSearch` asks the session for logged sentences, lists them, and
+- `stenoraSentenceSearch` asks the session for logged sentences, lists them, and
   sends an ordinary `seek<N>` when a row is chosen.
 
 Stenora never captures keys itself: `monitor`, `shortcuts`, `trackon` and
 `trackoff` only record state and emit a status notice, and the extension reads
 its configuration through `get_monitoring`. A session runs normally when the
 extension is not installed. See `extension/README.md` for packaging the two
-new macros onto the unchanged `footswitch3.oxt`.
+new macros onto the base `stenora.oxt`.
 
 ## Foot pedal
 
@@ -349,7 +348,7 @@ messages.
 
 ## Job records and the database
 
-Opening a file creates or updates its row in the legacy `Fs3` table. Start and
+Opening a file creates or updates its row in the legacy `Stenora` table. Start and
 last dates use the local day; the file length becomes `Run_time`; pauses,
 forward jumps, backward jumps and work time are accumulated in every session.
 A new job is `loaded` (status 0) until its first play, then `in progress`
@@ -376,7 +375,7 @@ stenora db list --database /path/to/old.db
 an absent row is a normal answer, not a database failure.
 
 The database lives at `database.path`, defaulting to `stenora.db` in the
-per-OS data directory. A fresh database is created with the Footswitch3 8.6.0
+per-OS data directory. A fresh database is created with the legacy 8.6.0
 table and column names and `PRAGMA user_version = 2`. A playback session
 pointed at an older database upgrades it in place (the reference's historical
 `ALTER TABLE` columns); `db list`, `db show` and `ts` open an existing database
@@ -399,7 +398,7 @@ stenora queue remove interview-001.flac
 stenora queue clear
 ```
 
-`queue add` stores the file in the same `file://`/plain-path spelling its `Fs3`
+`queue add` stores the file in the same `file://`/plain-path spelling its `Stenora`
 row uses, so an entry that has been played shows `in-progress`, `finished` or
 `invoiced`; an entry with no job row shows `unplayed`. Adding the same file
 twice is a no-op, and the queue is capped at the reference's 98 entries. The
@@ -449,7 +448,7 @@ latency budgets recorded in `docs/notes/playback-latency.md`.
 ## Licence
 
 GPL-3.0-or-later, file `LICENSE` in the repository root, inherited from
-Footswitch3. This repository contains no copied source code from Footswitch3;
+the legacy transcription driver. This repository contains no copied source code from the legacy transcription driver;
 the Python sources stay reference-only and uncommitted. Implementations are
 behaviourally derived — the timestamp formatter, for example, reproduces the
 reference's exact output, pinned by a golden table generated by executing the

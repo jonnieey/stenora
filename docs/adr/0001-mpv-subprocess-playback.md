@@ -5,7 +5,7 @@
 
 ## Context
 
-Footswitch3 plays audio/video through GStreamer (`imagesink.set_window_handle`)
+The legacy app plays audio/video through GStreamer (`imagesink.set_window_handle`)
 on Linux/X11 only. The rewrite needs accurate seeks (absolute+exact), variable
 speed with pitch correction, broad format coverage and cross-platform support.
 Two routes were available: link `libmpv`, or drive an `mpv` subprocess over its

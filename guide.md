@@ -6,7 +6,7 @@ search-and-seek, shortcut expansion, key tracking, focus changes, and the
 no-extension case.
 
 The reference Python implementation and its `.oxt` are intentionally **not**
-committed to this repository. You need an existing `footswitch3.oxt` to
+committed to this repository. You need an existing `stenora.oxt` to
 overlay; the build script copies every original entry unchanged.
 
 ## 1. Prerequisites
@@ -86,31 +86,31 @@ The extension reads this file directly; Stenora only reports its path.
 
 ## 4. Build and install the amended extension
 
-Use the `.oxt` from your existing Footswitch3 installation (or your release
+Use the `.oxt` from your existing legacy installation (or your release
 archive). Do **not** overwrite it in place:
 
 ```sh
 python3 extension/build_extension.py \
-  /usr/share/footswitch3/footswitch3.oxt \
-  /tmp/footswitch3-stenora-test.oxt
+  /path/to/base.oxt \
+  /tmp/stenora-test.oxt
 ```
 
-The script adds only `macros/fsWriterMonitor.py` and
-`macros/fsSentenceSearch.py`. The shipped 55 macros, accelerators and add-on
+The script adds only `macros/stenoraWriterMonitor.py` and
+`macros/stenoraSentenceSearch.py`. The shipped 55 macros, accelerators and add-on
 definitions are copied byte-for-byte.
 
 Install it:
 
 1. Open LibreOffice Writer.
 2. **Tools → Extension Manager → Add…**
-3. Select `/tmp/footswitch3-stenora-test.oxt`.
+3. Select `/tmp/stenora-test.oxt`.
 4. Restart LibreOffice when prompted.
 
 Confirm the new macros are visible under
-**Tools → Macros → Organize Macros → Python → footswitch3.oxt → macros**:
+**Tools → Macros → Organize Macros → Python → stenora.oxt → macros**:
 
-- `fsWriterMonitor`
-- `fsSentenceSearch`
+- `stenoraWriterMonitor`
+- `stenoraSentenceSearch`
 
 If they are not there, verify that Python macros are enabled and that the
 extension installed for the current user profile.
@@ -143,8 +143,8 @@ protocol; stop the other process or change `[protocol] port` in
 ## 6. Start monitored logging
 
 In Writer, run
-**Tools → Macros → Run Macro → footswitch3.oxt → macros → fsWriterMonitor →
-fs_WriterMonitor**.
+**Tools → Macros → Run Macro → stenora.oxt → macros → stenoraWriterMonitor →
+stenora_WriterMonitor**.
 
 Expected: a message says monitored logging is ON and how many shortcuts
 loaded. The Stenora status area should show `get_monitoring`, then notices
@@ -186,14 +186,14 @@ sqlite3 ~/.local/share/stenora/stenora.db "SELECT count(*) FROM Words;"
 ```
 
 Also test deletion: create a job record for the audio, then delete it with
-`stenora db delete /path/to/interview.flac`. The `Fs3WordsT1` trigger should
+`stenora db delete /path/to/interview.flac`. The `StenoraWordsT1` trigger should
 remove that file's `Words` rows.
 
 ## 8. Test search and seek
 
 1. Pause playback at a position well past the sentence you want to find.
-2. Run **Tools → Macros → Run Macro → footswitch3.oxt → macros →
-   fsSentenceSearch → fs_SentenceSearch**.
+2. Run **Tools → Macros → Run Macro → stenora.oxt → macros →
+   stenoraSentenceSearch → stenora_SentenceSearch**.
 3. Type a word from a logged sentence, or leave the selected text in the box,
    and press **Search**.
 4. Select a result.
@@ -249,7 +249,7 @@ Closing the original document disposes its controller and the handler with it.
 
 ## 12. Test stopping monitoring
 
-Run `fs_WriterMonitor` again, or press Shift+Ctrl+Alt+K.
+Run `stenora_WriterMonitor` again, or press Shift+Ctrl+Alt+K.
 
 Expected:
 
@@ -295,7 +295,7 @@ area also shows the last extension request (`get_monitoring`, `sentence`,
 ## 15. Cleanup
 
 - Stop the session with `q` / `quit`.
-- Remove `/tmp/footswitch3-stenora-test.oxt`.
+- Remove `/tmp/stenora-test.oxt`.
 - Disable the test extension in the Extension Manager if you do not want it.
 - Back up or remove the test database at
   `~/.local/share/stenora/stenora.db`.

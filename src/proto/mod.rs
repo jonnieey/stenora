@@ -459,7 +459,7 @@ fn load(data: &str, context: &RequestContext<'_>) -> Result<RequestOutcome, Prot
 
     let Some(audio) = audio else {
         return Ok(RequestOutcome::text(
-            "Fs3 - No linked audio found for this Document\n",
+            "Stenora - No linked audio found for this Document\n",
         ));
     };
     if context.snapshot.media_path.as_deref() == Some(audio.to_string_lossy().as_ref()) {

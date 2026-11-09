@@ -6,7 +6,8 @@ __pycache__/
 # Rust
 target/
 
-# Reference only — the original Footswitch3 implementation and distribution
+# Reference only — the original reference implementation and distribution
+# (kept locally, not committed; these two entries name those local files)
 fs3.py
 FS3_NON_DEBIAN/
 

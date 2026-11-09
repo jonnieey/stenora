@@ -18,5 +18,5 @@ CREATE TABLE IF NOT EXISTS Words (
 
 CREATE INDEX IF NOT EXISTS Words_filename ON Words (filename);
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3WordsT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraWordsT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from Words where filename=OLD.AudioFile; END;

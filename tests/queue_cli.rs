@@ -192,7 +192,7 @@ fn deleting_a_job_removes_its_queue_entry() {
 
     let connection = Connection::open(&database).expect("open");
     let jobs: i64 = connection
-        .query_row("SELECT count(*) FROM Fs3", [], |row| row.get(0))
+        .query_row("SELECT count(*) FROM Stenora", [], |row| row.get(0))
         .expect("jobs");
     let queued: i64 = connection
         .query_row("SELECT count(*) FROM Queue", [], |row| row.get(0))

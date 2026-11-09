@@ -51,10 +51,10 @@ impl ClientRecord {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FinishedJob {
     pub audio_file: PathBuf,
-    /// `Fs3.Start_date`, normally `YYYYMMDD`.
+    /// `Stenora.Start_date`, normally `YYYYMMDD`.
     pub start_date: String,
     pub run_time: i64,
-    /// `Fs3.Rate`, in hundredths.
+    /// `Stenora.Rate`, in hundredths.
     pub rate: i64,
 }
 
@@ -69,7 +69,7 @@ pub struct InvoiceInfo {
 
 /// Reads and writes the tables the Writer macros use directly.
 pub trait WriterData {
-    /// `SELECT AudioFile FROM Fs3 WHERE Document LIKE '%name%'`.
+    /// `SELECT AudioFile FROM Stenora WHERE Document LIKE '%name%'`.
     fn audio_for_document(&self, document: &str) -> Result<Option<PathBuf>, StoreError>;
 
     /// The selected client's block, or `None` when the id is unknown.

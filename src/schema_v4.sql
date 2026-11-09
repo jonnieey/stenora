@@ -14,5 +14,5 @@ CREATE TABLE IF NOT EXISTS Peaks (
     data BLOB
 );
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3PeaksT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraPeaksT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from Peaks where AudioFile=OLD.AudioFile; END;

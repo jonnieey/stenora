@@ -6,7 +6,7 @@
 #
 # Search the monitored sentences for the loaded audio and jump to one.
 #
-# Addition to footswitch3.oxt; the shipped fsMonitorSearch macro and its
+# Addition to the shipped extension; the shipped fsMonitorSearch macro and its
 # add-on definition stay untouched. This version asks Stenora for the rows
 # instead of opening fsMonitor.db, because the data now lives in the main
 # database (ADR-0005).
@@ -20,7 +20,7 @@ from com.sun.star.awt import XActionListener, XItemListener, XKeyListener, Key
 from com.sun.star.awt import FontDescriptor as FD
 
 
-def fs_SentenceSearch(*args):
+def stenora_SentenceSearch(*args):
     dialog = SentenceSearch()
     if dialog.media_path:
         dialog.show()
@@ -280,4 +280,4 @@ def _tcp_port():
     return int(os.environ.get("STENORA_PORT", "5005"))
 
 
-g_exportedScripts = (fs_SentenceSearch,)
+g_exportedScripts = (stenora_SentenceSearch,)

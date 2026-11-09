@@ -1,6 +1,6 @@
 //! Persistent job records and the recent-file list.
 //!
-//! The names and meanings follow the legacy transcription driver schema (`Fs3`, `Recent`), so
+//! The names and meanings follow the legacy transcription driver schema (`Stenora`, `Recent`), so
 //! old databases stay readable and the `stenora db` commands can inspect them.
 //! Only the fields Stenora actually maintains are modelled; the legacy
 //! `Time_stamp` column is carried through unchanged because it is dead in the
@@ -38,7 +38,7 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// The reference's `Fs3.Status` values.
+/// The reference's `Stenora.Status` values.
 ///
 /// Status only ever moves forward in the reference: a new record is `0`, the
 /// first play makes it `1`, the user marks it `2`, and invoicing makes it `3`.
@@ -110,7 +110,7 @@ impl JobStatus {
     }
 }
 
-/// One row of the legacy `Fs3` table.
+/// One row of the legacy `Stenora` table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
     /// `AudioFile`, the primary key.
@@ -275,7 +275,7 @@ pub const MAX_QUEUE_ENTRIES: usize = 98;
 
 /// One row of the legacy `Queue` table, joined with its job status.
 ///
-/// The reference joins `Queue` to `Fs3` and marks an entry that has no job row
+/// The reference joins `Queue` to `Stenora` and marks an entry that has no job row
 /// as unplayed. `status` is `None` for such an entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QueueEntry {

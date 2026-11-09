@@ -5,7 +5,7 @@
 
 ## Context
 
-The Footswitch3 UI is a mouse- and menu-heavy wxPython window: one hand on a
+The legacy UI is a mouse- and menu-heavy wxPython window: one hand on a
 pedal, two on a keyboard, and menus/dialogs interrupt the transcription loop.
 Stenora's primary surface is a keyboard-first, vim-modal interface; a
 keyboard-driven mouse layer is optional. The interface must render on Linux
@@ -32,7 +32,7 @@ The TUI is built on [ratatui](https://ratatui.rs/) with
 
 - The whole interface is scriptable and testable headlessly.
 - No dependency on wx, GTK, X11 or a display server — the X11 stack that made
-  Footswitch3 Linux-only is not present.
+  the legacy Linux-only restriction is not present.
 - Running under tmux/screen over SSH is supported for free.
 - The TUI is a terminal application: window focus following, rich widgets or
   IME handling are limited to what the terminal offers. Accepted.

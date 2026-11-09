@@ -1,7 +1,7 @@
 -- Synthetic Stenora database fixture — schema.
 --
--- Legacy table and column names, matching the Footswitch3 reference database
--- as shipped in the 8.6.0 distribution (footswitch3 Debian package, build of
+-- Legacy table and column names, matching the reference database
+-- as shipped in the 8.6.0 distribution (reference Debian package, build of
 -- 2023-03). This file is derived from the reference CREATE TABLE / CREATE
 -- TRIGGER statements with no data copied; no personal data appears anywhere in
 -- this fixture.
@@ -9,13 +9,13 @@
 -- Differences from the reference DDL, all deliberate:
 --   * Directories table retained as is; Invoices.Inv_addr4 (no type in the
 --     reference DDL) is normalised to TEXT. Column name unchanged.
---   * TimeStampStyles.Precision and the Fs3 Timecode_diff / Eq_setting /
+--   * TimeStampStyles.Precision and the Stenora Timecode_diff / Eq_setting /
 --     Volume / Style_id / Document columns and Clients.Doc_format appear
 --     inline in the CREATE TABLEs, i.e. this file describes the steady-state
 --     layout of an 8.6.0 database after its historical ALTER TABLE
 --     migrations, not the incremental 6.0.0/8.0.0 upgrade path.
 --   * NOT NULL / DEFAULT clauses are preserved exactly as the reference
---     declares them (including quirks such as Fs3.Start_date having
+--     declares them (including quirks such as Stenora.Start_date having
 --     DEFAULT CURRENT_DATE but being typed INT).
 --   * RecentUpd / QueueUpd / Bookmark exist in 8.6.0 (8.2.0+) and are kept,
 --     because real 8.6.0 databases carry them. Their triggers use
@@ -32,7 +32,7 @@
 PRAGMA foreign_keys = OFF;
 BEGIN;
 
-CREATE TABLE IF NOT EXISTS Fs3 (
+CREATE TABLE IF NOT EXISTS Stenora (
     AudioFile CHAR(150) PRIMARY KEY NOT NULL,
     Start_date INT DEFAULT CURRENT_DATE,
     Last_date INT DEFAULT CURRENT_DATE,
@@ -180,22 +180,22 @@ CREATE TABLE IF NOT EXISTS encrypted (
 );
 
 -- Cascade triggers, exactly as the reference defines them.
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3RecentT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraRecentT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from Recent where Filename=OLD.AudioFile; END;
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3QueueT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraQueueT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from Queue where Filename=OLD.AudioFile; END;
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3NotesT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraNotesT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from Notes where AudioFile=OLD.AudioFile; END;
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3silenceT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenorasilenceT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from silence where AudioFile=OLD.AudioFile; END;
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3encryptedT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraencryptedT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from encrypted where AudioFile=OLD.AudioFile; END;
 
-CREATE TRIGGER IF NOT EXISTS "main"."Fs3BookmarkT1" AFTER DELETE ON "Fs3"
+CREATE TRIGGER IF NOT EXISTS "main"."StenoraBookmarkT1" AFTER DELETE ON "Stenora"
 FOR EACH ROW BEGIN delete from Bookmark where Filename=OLD.AudioFile; END;
 
 CREATE TRIGGER IF NOT EXISTS "main"."RecentUpdT1" AFTER DELETE ON "Recent"

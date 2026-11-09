@@ -40,7 +40,7 @@ pub const MAX_GAIN_DB: f64 = 30.0;
 /// for a missing preset name.
 pub const DEFAULT_PRESET: &str = "Default";
 
-/// The shipped presets, converted from the distribution's `fs3equaliser/*.pre`.
+/// The shipped presets, converted from the distribution's `stenoraequaliser/*.pre`.
 const SHIPPED_PRESETS: &str = include_str!("../assets/eq/presets.toml");
 
 /// One named set of 15 band gains.
@@ -267,7 +267,7 @@ impl Default for NotchFilter {
 pub struct EqualizerSettings {
     /// The preset the gains came from, or the last requested preset after a
     /// fallback. This is what the status line shows and what is stored in
-    /// `Fs3.Eq_setting`.
+    /// `Stenora.Eq_setting`.
     pub preset: String,
     pub gains: [f64; 15],
     /// Whether the 15 bands are in the chain. The filters are independent.
@@ -330,7 +330,7 @@ impl EqualizerSettings {
         missing.then(|| missing_notice(name, &preset.name))
     }
 
-    /// Decode the value stored in `Fs3.Eq_setting`.
+    /// Decode the value stored in `Stenora.Eq_setting`.
     ///
     /// The reference stored a plain preset name. Stenora keeps that form when
     /// the live settings still match the preset and configuration, and appends
@@ -377,7 +377,7 @@ impl EqualizerSettings {
         (settings, notice)
     }
 
-    /// Encode the live settings for `Fs3.Eq_setting`.
+    /// Encode the live settings for `Stenora.Eq_setting`.
     ///
     /// The plain preset name is kept when nothing has been changed, so a row
     /// written by Stenora is still readable as a preset name.

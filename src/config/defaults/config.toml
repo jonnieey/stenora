@@ -1,7 +1,7 @@
 # Stenora behaviour, paths and session defaults.
 #
-# The values below are the Footswitch3 8.6.0 in-code fallbacks (the values the
-# reference uses when a key is missing), not the stale packaged fs3.cfg.
+# The values below are the legacy 8.6.0 in-code fallbacks (the values the
+# reference uses when a key is missing), not the stale packaged reference configuration file.
 # Unknown keys are kept when this file is rewritten.
 
 [database]

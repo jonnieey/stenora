@@ -1,14 +1,14 @@
 # Stenora LibreOffice extension additions
 
-The shipped `footswitch3.oxt` stays the compatibility contract: its 55 macros,
+The shipped `.oxt` stays the compatibility contract: its 55 macros,
 accelerators and add-on definitions are not touched. These two new macros move
 monitored logging and text shortcuts into Writer (ADR-0005), so key capture no
 longer needs X11 RECORD, XTEST or window-title matching.
 
 | Macro | Purpose |
 | --- | --- |
-| `macros/fsWriterMonitor.py$fs_WriterMonitor` | Start/stop monitored logging and key tracking with an `XKeyHandler`, send finished sentences to the session, expand shortcuts in the document, and fire a timestamp for a configured tracked key. |
-| `macros/fsSentenceSearch.py$fs_SentenceSearch` | Search the loaded file's logged sentences through the session and seek to a selected row. |
+| `macros/stenoraWriterMonitor.py$stenora_WriterMonitor` | Start/stop monitored logging and key tracking with an `XKeyHandler`, send finished sentences to the session, expand shortcuts in the document, and fire a timestamp for a configured tracked key. |
+| `macros/stenoraSentenceSearch.py$stenora_SentenceSearch` | Search the loaded file's logged sentences through the session and seek to a selected row. |
 
 ## Packaging
 
@@ -16,7 +16,7 @@ The base extension is reference-only and is not in this repository. Overlay
 the new macros onto a copy of the shipped file:
 
 ```sh
-python3 extension/build_extension.py /path/to/footswitch3.oxt footswitch3.oxt
+python3 extension/build_extension.py /path/to/base.oxt stenora-test.oxt
 ```
 
 The script copies every original zip entry unchanged and only adds the files
@@ -26,9 +26,9 @@ in `macros/`.
 
 Assign hotkeys to either macro from **Tools → Customize → Keyboard**, or run
 them from **Tools → Macros → Run Macro** under
-`My Macros → footswitch3.oxt → macros`.
+`My Macros → stenora.oxt → macros` (the extension id is `stenora.oxt`).
 
-`fs_WriterMonitor` is a toggle. Starting it installs the key handler, sends
+`stenora_WriterMonitor` is a toggle. Starting it installs the key handler, sends
 `monitor`/`trackon` to the session when those flags are not already on, and
 loads the shortcuts file path reported by `get_monitoring`. Finishing a
 sentence (`.`, `!`, `?`, Enter or Tab) sends it with the `sentence` command;

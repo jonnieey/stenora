@@ -1,12 +1,12 @@
 # Equaliser and filters
 
-Stenora replaces Footswitch3's GStreamer/LADSPA audio chain with one mpv `af`
+Stenora replaces the legacy app's GStreamer/LADSPA audio chain with one mpv `af`
 chain. The 15 bands use ffmpeg's `equalizer` biquad and the three filters use
 `lowpass`, `highpass` and `bandreject` through mpv's `lavfi` bridge.
 
 ## The presets
 
-The distribution's `fs3equaliser/*.pre` files are converted into
+The distribution's `stenoraequaliser/*.pre` files are converted into
 `assets/eq/presets.toml`, one `[[preset]]` table per file, with the 15 gains in
 the same order as the reference:
 
@@ -26,7 +26,7 @@ gains = [-3.0, -3.0, 0.0, 0.0, 1.0, 1.5, 1.5, 1.0, 0.0, 0.0, 0.0, -1.0, -1.0, -2
 ```
 
 A legacy comma-separated `<name>.pre` file in the same directory is accepted
-too, so a personal Footswitch3 preset keeps working. A user preset overrides a
+too, so a personal legacy-format preset keeps working. A user preset overrides a
 shipped preset of the same name. A malformed file is reported as a warning and
 skipped. A requested preset that does not exist degrades to `Default` with a
 notice; the session never fails.
@@ -39,7 +39,7 @@ line numbers bands 1–15 in the frequency order above.
 
 ## Per-job power
 
-The active preset is stored in the existing `Fs3.Eq_setting` column. A plain
+The active preset is stored in the existing `Stenora.Eq_setting` column. A plain
 preset name keeps the reference's format. When the live settings differ from
 the preset and configuration, the changed fields are appended:
 

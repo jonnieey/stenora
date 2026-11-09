@@ -5,7 +5,7 @@
 
 ## Context
 
-Footswitch3 ships as a dozen system packages plus a LibreOffice extension,
+The legacy app ships as a dozen system packages plus a LibreOffice extension,
 Python dependencies and system tools — a heavy install surface. Stenora's
 premise is a single, self-contained binary that carries the CLI, the TUI and
 the LibreOffice protocol listener, with mpv and ffmpeg as documented runtime
@@ -21,7 +21,7 @@ Stenora is one Cargo package producing one binary, `stenora`.
   invocation; the IPC socket name is process-specific.
 - Distribution via `cargo-dist`; release archives carry the binary, the
   licence (`LICENSE`, `copyright`), third-party notices, the LibreOffice
-  extension (`footswitch3.oxt`), the udev/hwdb rules and the shell completions.
+  extension (`stenora.oxt`), the udev/hwdb rules and the shell completions.
 - Module structure stays a single Cargo package (`config`, `store`, `action`,
   `engine`, `player`, `pedal`, `proto`, `macros`, `tui`, `session`, `cli`);
   `action` is the domain verb vocabulary and `session` is the foreground

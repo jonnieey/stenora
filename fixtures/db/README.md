@@ -1,6 +1,6 @@
 # Synthetic database fixture
 
-A small, fictional Footswitch3-format database for exercising the legacy
+A small, fictional Stenora-format database for exercising the legacy
 schema without touching real data. It contains **no personal data**: every
 name, address, phone number, e-mail address, date and file path is invented.
 
@@ -21,13 +21,13 @@ sqlite3 example.db < seed.sql
 The steady-state layout of a real **8.6.0** database after its historical
 `ALTER TABLE` migrations — the reference shipped to users today, and the
 layout Stenora's store layer reads. Legacy table and column names are kept
-exactly (`Fs3`, `AudioFile`, `Work_time`, `Time_stamp`, …) so an old database
+exactly (`Stenora`, `AudioFile`, `Work_time`, `Time_stamp`, …) so an old database
 stays readable.
 
-Tables: `Fs3`, `Clients`, `Directories`, `Invoices`, `Recent`, `Queue`,
+Tables: `Stenora`, `Clients`, `Directories`, `Invoices`, `Recent`, `Queue`,
 `Bookmark`, `TimeStampStyles`, `AltPedals`, `Notes`, `silence`, `encrypted`,
 plus the 8.2.0 menu-rebuild telemetry tables `RecentUpd`/`QueueUpd` with their
-triggers. Delete-cascade triggers match the reference: removing an `Fs3` row
+triggers. Delete-cascade triggers match the reference: removing a `Stenora` row
 clears the matching `Recent`, `Queue`, `Notes`, `silence`, `encrypted` and
 `Bookmark` rows.
 
@@ -37,13 +37,13 @@ Notable contents of the seed:
   reference (see `docs/notes/reference-traps.md`).
 - One video job carries `Timecode_diff = 1500` to exercise the on-screen
   timecode offset path, and `Eq_setting = 'Bass.pre'`.
-- `Clients.Doc_format` and `Fs3.Style_id`/`Document` are present (8.6.0).
+- `Clients.Doc_format` and `Stenora.Style_id`/`Document` are present (8.6.0).
 
 ## Deliberate deviations from the reference DDL
 
 - `Invoices.Inv_addr4` (untyped in the reference) is declared `TEXT`; the
   column name is unchanged.
-- TimeStampStyles `Precision`, and the 6.0.0+/8.0.0+ `Fs3` columns, are inline
+- TimeStampStyles `Precision`, and the 6.0.0+/8.0.0+ `Stenora` columns, are inline
   in `CREATE TABLE` instead of behind `ALTER TABLE`.
 - The menu-rebuild triggers use single-quoted string literals where the
   reference ships double-quoted ones (a SQLite misfeature disabled in modern

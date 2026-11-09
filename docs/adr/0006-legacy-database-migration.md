@@ -6,7 +6,7 @@
 ## Context
 
 ADR-0004 creates Stenora's database fresh in the per-OS data directory and
-says the old Footswitch3 data is the user's to migrate manually. The product
+says the old legacy data is the user's to migrate manually. The product
 spec also allows `database.path` to point at an old database later, and the
 reference implementation upgrades an old file in place with
 `CREATE TABLE IF NOT EXISTS` plus `ALTER TABLE ADD COLUMN` on every start.

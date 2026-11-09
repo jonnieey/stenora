@@ -1,11 +1,11 @@
 {
  "meta": {
-  "description": "Replayable byte-level transcripts for the LibreOffice extension protocol on TCP 5005, derived by executing the 8.6.0 reference handler (OnTcpThreadEvent) with a mocked GStreamer/wx context. The 55 shipped macros in footswitch3.oxt are the clients; every request they emit and every handler branch they can reach is covered, plus no-media, position-zero, missing-style and unknown-request cases.",
+  "description": "Replayable byte-level transcripts for the LibreOffice extension protocol on TCP 5005, derived by executing the 8.6.0 reference handler (OnTcpThreadEvent) with a mocked GStreamer/wx context. The 55 shipped macros in stenora.oxt are the clients; every request they emit and every handler branch they can reach is covered, plus no-media, position-zero, missing-style and unknown-request cases.",
   "reference_sources": [
-   "Footswitch3 8.6.0 FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (sha256 831da70bed50b938cea69d734d95479b6a26bcb764cf7b49d387eb66f89619a2)",
-   "Footswitch3 8.6.0 FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt (sha256 9f829e66fecc065416f244dfa4b502d3ef09304bb4b72f609cb220672ee01e01)",
-   "Footswitch3 8.6.0 FS3_NON_DEBIAN/usr/share/footswitch3/speakers.txt (sha256 0ffb5dd6be8021cf81c9a36121e90863f2753215be2dd9b6e80d29104f344211; G_speakers source)",
-   "Footswitch3 8.1.0 fs3.py (sha256 5117a9ccbbfd06772f7b7a553c41b1e48360ee8da46b30e6ec809c7bc4b78557) - NOT the port target; handler deltas documented in docs/protocol.md §8"
+   "reference 8.6.0 reference/usr/share/stenora/reference.py (sha256 831da70bed50b938cea69d734d95479b6a26bcb764cf7b49d387eb66f89619a2)",
+   "reference 8.6.0 reference/usr/share/stenora/stenora.oxt (sha256 9f829e66fecc065416f244dfa4b502d3ef09304bb4b72f609cb220672ee01e01)",
+   "reference 8.6.0 reference/usr/share/stenora/speakers.txt (sha256 0ffb5dd6be8021cf81c9a36121e90863f2753215be2dd9b6e80d29104f344211; G_speakers source)",
+   "reference 8.1.0 reference.py (sha256 5117a9ccbbfd06772f7b7a553c41b1e48360ee8da46b30e6ec809c7bc4b78557) - NOT the port target; handler deltas documented in docs/protocol.md §8"
   ],
   "extraction_method": "OnTcpThreadEvent and its callees (macro_calc_Timestamp, calc_Timestamp, GetMasterAudioId, OnMacroInvoice, OnMacroInvoiceUpdate, OnMacroClient, GetInvoiceNo, GetPedalList, database_UpdDocument, GetAudioFromDocumentName) were extracted with ast.get_source_segment and executed against a mock GStreamer/wx/cursor. The mock cursor answers with the synthetic fixtures/db/seed.sql rows. The harness reproduces all 2016 cases in fixtures/timestamp-golden.json byte-for-byte before any transcript was recorded (1792 default-style + 224 custom-style rows, 0 mismatches).",
   "conventions": {
@@ -14,8 +14,8 @@
    "closed": "True when the server closed the connection after the request.",
    "error": "Python exception raised inside the reference handler, if any. The handler then never reaches its close() call.",
    "response_bytes": "Byte length of response (0 when response is null).",
-   "preconditions": "State the reference observes: position_ns (nanoseconds, -1 = nothing loaded / stopped), running_length_s (SECONDS), stopped_length_ms (milliseconds), timecode_diff_ms, currentlyplaying, gplayer_uri, document (stored Fs3.Document), style_id_override, client_id, shortcuts_enabled, monitor_listener, shortcut_chars/shortcut, no_finished_jobs.",
-   "derived_from": "The macro(s) that emit the request (file:line inside footswitch3.oxt macros/) and the reference handler branch."
+   "preconditions": "State the reference observes: position_ns (nanoseconds, -1 = nothing loaded / stopped), running_length_s (SECONDS), stopped_length_ms (milliseconds), timecode_diff_ms, currentlyplaying, gplayer_uri, document (stored Stenora.Document), style_id_override, client_id, shortcuts_enabled, monitor_listener, shortcut_chars/shortcut, no_finished_jobs.",
+   "derived_from": "The macro(s) that emit the request (file:line inside stenora.oxt macros/) and the reference handler branch."
   },
   "case_count": 80
  },
@@ -38,11 +38,11 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeStamp.py:79",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsAnnotationTimeStamp.py:61",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStatistics.py:87",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTableAutoTimeStamp.py:84",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_time branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeStamp.py:79",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsAnnotationTimeStamp.py:61",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsStatistics.py:87",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTableAutoTimeStamp.py:84",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_time branch)"
    ],
    "notes": "Position 120000 ms; Timestamp style 0 as seeded in fixtures/db/seed.sql.",
    "tags": [
@@ -73,8 +73,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsBookmark.py:66",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_timeB branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsBookmark.py:66",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_timeB branch)"
    ],
    "notes": "Bookmark variant; identical reply bytes to get_time, plus a desktop notification side effect.",
    "tags": [
@@ -101,8 +101,8 @@
     "timecode_diff_ms": 500
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeCode.py:76",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_timecode branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeCode.py:76",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_timecode branch)"
    ],
    "notes": "3599.5 s + 500 ms timecode_diff = 3600.0 s (one hour exactly); OSD offset applied before formatting.",
    "tags": [
@@ -129,8 +129,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsUnclear.py:78",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_unclear branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsUnclear.py:78",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_unclear branch)"
    ],
    "notes": "Unclear style 0 ([Unclear ...], Italic slant) as seeded.",
    "tags": [
@@ -156,8 +156,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsunclearend.py:74",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_unclearends branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsunclearend.py:74",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_unclearends branch)"
    ],
    "notes": "Unclearends resolves its client style via the Unclear column; style 0 as seeded.",
    "tags": [
@@ -188,8 +188,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user1 branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeUser.py:73",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_user1 branch)"
    ],
    "notes": "No User1 style row exists in the seed: the reference falls back to a generated default (prefix \"(User1 \") and raises a \"Time Stamp is missing\" notification.",
    "tags": [
@@ -221,8 +221,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user2 branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeUser.py:73",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_user2 branch)"
    ],
    "notes": "No User2 style row exists in the seed: the reference falls back to a generated default (prefix \"(User2 \") and raises a \"Time Stamp is missing\" notification.",
    "tags": [
@@ -254,8 +254,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user3 branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeUser.py:73",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_user3 branch)"
    ],
    "notes": "No User3 style row exists in the seed: the reference falls back to a generated default (prefix \"(User3 \") and raises a \"Time Stamp is missing\" notification.",
    "tags": [
@@ -284,8 +284,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStamps.py:218",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (timestamp branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsStamps.py:218",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (timestamp branch)"
    ],
    "notes": "Sets the timestamp style override to 0 (i.e. disabled) and applies it via OnStyleid.",
    "tags": [
@@ -312,8 +312,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStamps.py:218",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (timestamp branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsStamps.py:218",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (timestamp branch)"
    ],
    "notes": "Selects timestamp style id 3 (override) and applies it via OnStyleid.",
    "tags": [
@@ -339,11 +339,11 @@
     "style_id_override": 9
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeStamp.py:79",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsAnnotationTimeStamp.py:61",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStatistics.py:87",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTableAutoTimeStamp.py:84",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) macro_calc_Timestamp (override lookup found no row -> client/style-0 resolution, NO notification)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeStamp.py:79",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsAnnotationTimeStamp.py:61",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsStatistics.py:87",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTableAutoTimeStamp.py:84",
+    "reference/usr/share/stenora/reference.py (8.6.0) macro_calc_Timestamp (override lookup found no row -> client/style-0 resolution, NO notification)"
    ],
    "notes": "Precondition style_id_override=9, but no TimeStampStyles row for (Timestamp, 9): the override path finds nothing and falls back to the client/style-0 resolution silently — no \"Time Stamp is missing\" notification (contrast get_user1-missing-style, where the fallback DOES notify). Reply bytes are the style-0 bytes.",
    "tags": [
@@ -369,11 +369,11 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeStamp.py:79",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsAnnotationTimeStamp.py:61",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStatistics.py:87",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTableAutoTimeStamp.py:84",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_time branch: ptime > 0 guard)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeStamp.py:79",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsAnnotationTimeStamp.py:61",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsStatistics.py:87",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTableAutoTimeStamp.py:84",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_time branch: ptime > 0 guard)"
    ],
    "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
    "tags": [
@@ -399,8 +399,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsBookmark.py:66",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_timeB branch: ptime > 0 guard)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsBookmark.py:66",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_timeB branch: ptime > 0 guard)"
    ],
    "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
    "tags": [
@@ -426,8 +426,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeCode.py:76",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_timecode branch: ptime > 0 guard)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeCode.py:76",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_timecode branch: ptime > 0 guard)"
    ],
    "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
    "tags": [
@@ -453,8 +453,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsUnclear.py:78",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_unclear branch: ptime > 0 guard)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsUnclear.py:78",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_unclear branch: ptime > 0 guard)"
    ],
    "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
    "tags": [
@@ -480,8 +480,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsunclearend.py:74",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_unclearends branch: ptime > 0 guard)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsunclearend.py:74",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_unclearends branch: ptime > 0 guard)"
    ],
    "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
    "tags": [
@@ -507,8 +507,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user1 branch: ptime > 0 guard)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeUser.py:73",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_user1 branch: ptime > 0 guard)"
    ],
    "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
    "tags": [
@@ -534,8 +534,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user2 branch: ptime > 0 guard)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeUser.py:73",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_user2 branch: ptime > 0 guard)"
    ],
    "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
    "tags": [
@@ -561,8 +561,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeUser.py:73",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_user3 branch: ptime > 0 guard)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeUser.py:73",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_user3 branch: ptime > 0 guard)"
    ],
    "notes": "Position exactly zero: the reference sends no bytes and closes the connection. get_timeB etc. behave identically (guarded by the same ptime > 0 test).",
    "tags": [
@@ -586,11 +586,11 @@
     "stopped_length_ms": 0
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeStamp.py:79",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsAnnotationTimeStamp.py:61",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStatistics.py:87",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTableAutoTimeStamp.py:84",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_time branch: ptime < 0 and stopped_length == 0)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeStamp.py:79",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsAnnotationTimeStamp.py:61",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsStatistics.py:87",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTableAutoTimeStamp.py:84",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_time branch: ptime < 0 and stopped_length == 0)"
    ],
    "notes": "Nothing loaded and never stopped at a position: ptime stays negative, the ptime > 0 guard fails, no bytes are sent.",
    "tags": [
@@ -614,8 +614,8 @@
     "stopped_length_ms": 0
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeCode.py:76",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_timecode branch: ptime < 0 and stopped_length == 0)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeCode.py:76",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_timecode branch: ptime < 0 and stopped_length == 0)"
    ],
    "notes": "Nothing loaded and never stopped at a position: ptime stays negative, the ptime > 0 guard fails, no bytes are sent.",
    "tags": [
@@ -639,11 +639,11 @@
     "stopped_length_ms": 120000
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTimeStamp.py:79",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsAnnotationTimeStamp.py:61",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsStatistics.py:87",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTableAutoTimeStamp.py:84",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (stopped_length fallback)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTimeStamp.py:79",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsAnnotationTimeStamp.py:61",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsStatistics.py:87",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTableAutoTimeStamp.py:84",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (stopped_length fallback)"
    ],
    "notes": "Nothing loaded but a previous stopped position of 120000 ms is retained: the reply is produced from the stopped length.",
    "tags": [
@@ -670,8 +670,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFrameStamp.py:57",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_frameno branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsFrameStamp.py:57",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_frameno branch)"
    ],
    "notes": "videoFps == 0 falls back to 25; 120 s x 25 = frame 3000. Always replies, even at position zero.",
    "tags": [
@@ -696,8 +696,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFrameStamp.py:57",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_frameno branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsFrameStamp.py:57",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_frameno branch)"
    ],
    "notes": "Position zero is a valid reading: replies frame 0.",
    "tags": [
@@ -720,8 +720,8 @@
     "running_length_s": 3723
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_length branch)",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) calc_Timestamp"
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_length branch)",
+    "reference/usr/share/stenora/reference.py (8.6.0) calc_Timestamp"
    ],
    "notes": "No shipped macro emits get_length; the 8.6.0 handler answers with the file length. 3723 s -> 1 h 2 min 3 s.",
    "tags": [
@@ -743,8 +743,8 @@
     "running_length_s": 750
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) calc_Timestamp",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_length branch)"
+    "reference/usr/share/stenora/reference.py (8.6.0) calc_Timestamp",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_length branch)"
    ],
    "notes": "calc_Timestamp collapses to MM:SS below one hour.",
    "tags": [
@@ -771,8 +771,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPlayPause.py:41",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (pause branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsPlayPause.py:41",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (pause branch)"
    ],
    "notes": "QUIRK: ptime is milliseconds but is passed to calc_Timestamp, which reinterprets it as seconds. 120000 ms therefore prints as 33:20:00, not 00:02:00. Bytewise this is what the reference emits; the shipped macros never read the reply.",
    "tags": [
@@ -801,11 +801,11 @@
     "timecode_diff_ms": 0
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToTimestamp.py:303",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFindTimestamp.py:268",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToVariant.py:159",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitorSearch.py:357",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (seek branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsGoToTimestamp.py:303",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsFindTimestamp.py:268",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsGoToVariant.py:159",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsMonitorSearch.py:357",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (seek branch)"
    ],
    "notes": "seek takes whole SECONDS. OnSeek is invoked with 90 * 1e9 ns; nothing is replied.",
    "tags": [
@@ -833,11 +833,11 @@
     "timecode_diff_ms": 1500
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToTimestamp.py:303",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFindTimestamp.py:268",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToVariant.py:159",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitorSearch.py:357",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (seek branch: sk_time - timecode_diff/1000)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsGoToTimestamp.py:303",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsFindTimestamp.py:268",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsGoToVariant.py:159",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsMonitorSearch.py:357",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (seek branch: sk_time - timecode_diff/1000)"
    ],
    "notes": "OSD files: 1500 ms diff -> seek lands at 88 s (int() truncation of 88.5).",
    "tags": [
@@ -864,11 +864,11 @@
     "timecode_diff_ms": 0
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToTimestamp.py:303",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFindTimestamp.py:268",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToVariant.py:159",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitorSearch.py:357",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (seek branch: sk_time >= running_length)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsGoToTimestamp.py:303",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsFindTimestamp.py:268",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsGoToVariant.py:159",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsMonitorSearch.py:357",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (seek branch: sk_time >= running_length)"
    ],
    "notes": "Beyond the end (3723 s): no seek is issued and no reply is sent.",
    "tags": [
@@ -896,11 +896,11 @@
     "timecode_diff_ms": 1500
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToTimestamp.py:303",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFindTimestamp.py:268",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsGoToVariant.py:159",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitorSearch.py:357",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (seek branch: no lower bound on sk_time)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsGoToTimestamp.py:303",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsFindTimestamp.py:268",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsGoToVariant.py:159",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsMonitorSearch.py:357",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (seek branch: no lower bound on sk_time)"
    ],
    "notes": "QUIRK: int(0 - 1.5) = -1, which passes the < running_length test, so OnSeek is called with -1e9 ns. The reference does not clamp negative seek times.",
    "tags": [
@@ -926,11 +926,11 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fssaveas.py:50",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fssaveother.py:51",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitorSearch.py:96",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (filename branch)",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) GetMasterAudioId"
+    "reference/usr/share/stenora/stenora.oxt!macros/fssaveas.py:50",
+    "reference/usr/share/stenora/stenora.oxt!macros/fssaveother.py:51",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsMonitorSearch.py:96",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (filename branch)",
+    "reference/usr/share/stenora/reference.py (8.6.0) GetMasterAudioId"
    ],
    "notes": "Reply is the master audio id (encrypted-file swap applies when the played file is a decrypted temp file) and the autosave format: client Doc_format if set, else the AUTOSAVEFORMAT fallback (\".odt\").",
    "tags": [
@@ -964,10 +964,10 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsDocumentLink.py:55",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/bookmarkchecker.py:107",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (link branch)",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) database_UpdDocument"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsDocumentLink.py:55",
+    "reference/usr/share/stenora/stenora.oxt!macros/bookmarkchecker.py:107",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (link branch)",
+    "reference/usr/share/stenora/reference.py (8.6.0) database_UpdDocument"
    ],
    "notes": "Second line is the URL-encoded document name; it is urllib.parse.unquote()d before being stored. Stats lines are only echoed in a desktop notification and are not persisted.",
    "tags": [
@@ -999,8 +999,8 @@
     "document": "Interview One - Example Client Ltd.odt"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsDocumentUnLink.py:36",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (link branch: Unlink sentinel)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsDocumentUnLink.py:36",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (link branch: Unlink sentinel)"
    ],
    "notes": "\"Unlink\" (after percent-decoding) clears the stored document name; the audio↔document pairing is forgotten.",
    "tags": [
@@ -1032,9 +1032,9 @@
     "document": ""
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsDocumentLink.py:55",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/bookmarkchecker.py:107",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (link branch: no lodata)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsDocumentLink.py:55",
+    "reference/usr/share/stenora/stenora.oxt!macros/bookmarkchecker.py:107",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (link branch: no lodata)"
    ],
    "notes": "No second line: the stored document name is left untouched, \"Ok\\n\" is still sent.",
    "tags": [
@@ -1068,9 +1068,9 @@
     "currentlyplaying": ""
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsDocumentLink.py:55",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/bookmarkchecker.py:107",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) database_UpdDocument (no media loaded)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsDocumentLink.py:55",
+    "reference/usr/share/stenora/stenora.oxt!macros/bookmarkchecker.py:107",
+    "reference/usr/share/stenora/reference.py (8.6.0) database_UpdDocument (no media loaded)"
    ],
    "notes": "Nothing loaded: database_UpdDocument refuses the update but the link reply is still \"Ok\\n\".",
    "tags": [
@@ -1104,11 +1104,11 @@
     "document": ""
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsload.py:60",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (load branch)",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) GetAudioFromDocumentName"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsload.py:60",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (load branch)",
+    "reference/usr/share/stenora/reference.py (8.6.0) GetAudioFromDocumentName"
    ],
-   "notes": "Decoded name is matched with LIKE %<name>% against Fs3.Document (substring match); on a hit the media is stopped and loaded and the reply names the loaded file. (The fixture stores bare titles, so a bare request matches; a full file:// URL would not be a substring of the stored title.)",
+   "notes": "Decoded name is matched with LIKE %<name>% against Stenora.Document (substring match); on a hit the media is stopped and loaded and the reply names the loaded file. (The fixture stores bare titles, so a bare request matches; a full file:// URL would not be a substring of the stored title.)",
    "tags": [
     "load"
    ]
@@ -1130,8 +1130,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsload.py:60",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (load branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsload.py:60",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (load branch)"
    ],
    "notes": "Linked audio found and already loaded: nothing is restarted; reply says so.",
    "tags": [
@@ -1141,7 +1141,7 @@
   {
    "name": "load-not-found",
    "request": "load\nNo%20Such%20Document.odt\n",
-   "response": "Fs3 - No linked audio found for this Document\n",
+   "response": "Stenora - No linked audio found for this Document\n",
    "response_bytes": 46,
    "closed": true,
    "error": null,
@@ -1155,10 +1155,10 @@
     "gplayer_uri": null
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsload.py:60",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (load branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsload.py:60",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (load branch)"
    ],
-   "notes": "No Fs3 row whose Document LIKE-matches the decoded name: nothing is loaded.",
+   "notes": "No Stenora row whose Document LIKE-matches the decoded name: nothing is loaded.",
    "tags": [
     "load"
    ]
@@ -1166,7 +1166,7 @@
   {
    "name": "load-full-url-does-not-match-bare-title",
    "request": "load\nfile:///home/example/docs/Interview%20One%20-%20Example%20Client%20Ltd.odt\n",
-   "response": "Fs3 - No linked audio found for this Document\n",
+   "response": "Stenora - No linked audio found for this Document\n",
    "response_bytes": 46,
    "closed": true,
    "error": null,
@@ -1180,8 +1180,8 @@
     "gplayer_uri": null
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsload.py:60",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (load branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsload.py:60",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (load branch)"
    ],
    "notes": "LIKE %<decoded name>% is a substring test: a full file:// URL is not a substring of the bare title stored in the fixture (real databases store the full URL, which is why the macro path works there). Recorded as-is from the seed data.",
    "tags": [
@@ -1206,8 +1206,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsload.py:60",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (load branch: load_result undefined)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsload.py:60",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (load branch: load_result undefined)"
    ],
    "notes": "QUIRK: without a second line load_result is never assigned, the handler raises UnboundLocalError and connection is never closed by the handler. The shipped macros never do this.",
    "tags": [
@@ -1233,9 +1233,9 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSpeaker.py:71",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPhrases.py:240",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (speaker branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsSpeaker.py:71",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsPhrases.py:240",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (speaker branch)"
    ],
    "notes": "Shipped speakers.txt row 0: Interviewer||True||1||True — timestamp wanted, style override 1 requested but missing, so the client/style-0 resolution applies; whole phrase styling appends \"Extend\".",
    "tags": [
@@ -1260,9 +1260,9 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSpeaker.py:71",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPhrases.py:240",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (speaker branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsSpeaker.py:71",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsPhrases.py:240",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (speaker branch)"
    ],
    "notes": "Participant 1||True||0||False — timestamp with no override (timestamp_no = 0).",
    "tags": [
@@ -1287,10 +1287,10 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSpeaker.py:71",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPhrases.py:240",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (speaker branch: remove timestamp)",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/speakers.txt (shipped; sha256 0ffb5dd6be8021cf81c9a36121e90863f2753215be2dd9b6e80d29104f344211) row index 5"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsSpeaker.py:71",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsPhrases.py:240",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (speaker branch: remove timestamp)",
+    "reference/usr/share/stenora/speakers.txt (shipped; sha256 0ffb5dd6be8021cf81c9a36121e90863f2753215be2dd9b6e80d29104f344211) row index 5"
    ],
    "notes": "Laughs||False||0||False (shipped speakers.txt, row index 5) — timestamp suppressed (attribute lines remain); message_style False, so no \"Extend\" is appended.",
    "tags": [
@@ -1315,8 +1315,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSpeaker.py:71",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (speaker branch: IndexError -> except)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsSpeaker.py:71",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (speaker branch: IndexError -> except)"
    ],
    "notes": "Index past the G_speakers list: the reference answers with \"Unknown Speaker\".",
    "tags": [
@@ -1348,10 +1348,10 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsInvoiceLinesCalc.py:63",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsInvoiceLinesDoc.py:65",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (invoice branch)",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnMacroInvoice"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsInvoiceLinesCalc.py:63",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsInvoiceLinesDoc.py:65",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (invoice branch)",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnMacroInvoice"
    ],
    "notes": "Client 1, Status=2 job panel-discussion.mp4: 5400 s -> 90 min (sec == 0, no round-up), Rate column 2. Invoices row as seeded (InvoiceNo 10000). Reply sent BEFORE the mark-as-invoiced confirmation dialog; mocked answer is NO, so no job rows are updated.",
    "tags": [
@@ -1383,9 +1383,9 @@
     "no_finished_jobs": true
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsInvoiceLinesCalc.py:63",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsInvoiceLinesDoc.py:65",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnMacroInvoice (no Status=2 rows -> returns None)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsInvoiceLinesCalc.py:63",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsInvoiceLinesDoc.py:65",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnMacroInvoice (no Status=2 rows -> returns None)"
    ],
    "notes": "No finished jobs: OnMacroInvoice returns None, nothing is sent, an error dialog is shown; the connection is closed.",
    "tags": [
@@ -1410,10 +1410,10 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsClientdataCalc.py:60",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsClientdataDoc.py:64",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (client branch)",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnMacroClient"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsClientdataCalc.py:60",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsClientdataDoc.py:64",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (client branch)",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnMacroClient"
    ],
    "notes": "Client 1 from fixtures/db/seed.sql; every line including the empty address line 4.",
    "tags": [
@@ -1445,9 +1445,9 @@
     "client_id": 999
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsClientdataCalc.py:60",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsClientdataDoc.py:64",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnMacroClient (fetchone -> None)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsClientdataCalc.py:60",
+    "reference/usr/share/stenora/stenora.oxt!macros/fsClientdataDoc.py:64",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnMacroClient (fetchone -> None)"
    ],
    "notes": "Unknown client id: nothing is sent and an error dialog is shown.",
    "tags": [
@@ -1473,9 +1473,9 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsInvoiceNo.py:72",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (invoicenumber branch)",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) GetInvoiceNo"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsInvoiceNo.py:72",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (invoicenumber branch)",
+    "reference/usr/share/stenora/reference.py (8.6.0) GetInvoiceNo"
    ],
    "notes": "Returns the CURRENT InvoiceNo and increments it (10000 -> 10001) as a side effect; the next invoicenumber reply would be \"10001\\n\".",
    "tags": [
@@ -1500,9 +1500,9 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPedals.py:70",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_pedals branch)",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) GetPedalList"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsPedals.py:70",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_pedals branch)",
+    "reference/usr/share/stenora/reference.py (8.6.0) GetPedalList"
    ],
    "notes": "Shipped default: HID_FILE_ID unset -> /dev/input/eventx -> \"No pedal defined\"; pedal indices 0/1/2/9 and all modifiers at 9 (*Pedal De-activated*).",
    "tags": [
@@ -1528,8 +1528,8 @@
     "shortcuts_enabled": 0
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcutList.py:67",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_shortcuts branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsShortcutList.py:67",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_shortcuts branch)"
    ],
    "notes": "Shortcuts disabled in config: two-line reply, \"Shortcuts Disabled\" and monitor state.",
    "tags": [
@@ -1539,7 +1539,7 @@
   {
    "name": "get_shortcuts-enabled-monitor-off",
    "request": "get_shortcuts\n",
-   "response": "/example/fs3/shortcuts.txt\nFalse\n",
+   "response": "/example/stenora/shortcuts.txt\nFalse\n",
    "response_bytes": 33,
    "closed": true,
    "error": null,
@@ -1556,10 +1556,10 @@
     "monitor_listener": false
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcutList.py:67",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_shortcuts branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsShortcutList.py:67",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_shortcuts branch)"
    ],
-   "notes": "Shortcuts enabled; monitor listener not running (res=False). shortcuts_file path reflects the configured conf_dir (/example/fs3 here).",
+   "notes": "Shortcuts enabled; monitor listener not running (res=False). shortcuts_file path reflects the configured conf_dir (/example/stenora here).",
    "tags": [
     "shortcuts"
    ]
@@ -1567,7 +1567,7 @@
   {
    "name": "get_shortcuts-enabled-monitor-on",
    "request": "get_shortcuts\n",
-   "response": "/example/fs3/shortcuts.txt\nTrue\n",
+   "response": "/example/stenora/shortcuts.txt\nTrue\n",
    "response_bytes": 32,
    "closed": true,
    "error": null,
@@ -1584,8 +1584,8 @@
     "monitor_listener": "object (monitor listener running)"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcutList.py:67",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_shortcuts branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsShortcutList.py:67",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_shortcuts branch)"
    ],
    "notes": "Shortcuts enabled; monitor listener running (res=True).",
    "tags": [
@@ -1612,8 +1612,8 @@
     "shortcut": "Question"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcut.py:62",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_Shortcut branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsShortcut.py:62",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_Shortcut branch)"
    ],
    "notes": "Reply is the last expanded abbreviation and its replacement, pipe-separated. (Precondition: a shortcut has fired; the reference keeps the values.)",
    "tags": [
@@ -1638,8 +1638,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcut.py:62",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (get_Shortcut branch)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsShortcut.py:62",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (get_Shortcut branch)"
    ],
    "notes": "QUIRK: shortcut_chars/shortcut are never initialised in __init__; before the first expansion the handler raises AttributeError and the connection is closed with no reply.",
    "tags": [
@@ -1667,8 +1667,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsJumpBack.py:41",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (back branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsJumpBack.py:41",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (back branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1695,8 +1695,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsJumpForward.py:41",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (forward branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsJumpForward.py:41",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (forward branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1723,8 +1723,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsFaster.py:37",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (faster branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsFaster.py:37",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (faster branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1751,8 +1751,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSlower.py:34",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (slower branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsSlower.py:34",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (slower branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1779,8 +1779,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsNormalSpeed.py:35",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (normal branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsNormalSpeed.py:35",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (normal branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1807,8 +1807,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsVoldown.py:37",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (voldown branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsVoldown.py:37",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (voldown branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1835,8 +1835,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsVolup.py:36",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (volup branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsVolup.py:36",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (volup branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1863,8 +1863,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsLoop.py:36",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (loop branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsLoop.py:36",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (loop branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1891,8 +1891,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsSpeed.py:36",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (speed branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsSpeed.py:36",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (speed branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1919,8 +1919,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsZoom.py:36",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (zoom branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsZoom.py:36",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (zoom branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1947,8 +1947,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMarkFinished.py:36",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (mark branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsMarkFinished.py:36",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (mark branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1973,8 +1973,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPedal.py:33",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (pedal1 branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsPedal.py:33",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (pedal1 branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -1999,8 +1999,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPedal.py:33",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (pedal2 branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsPedal.py:33",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (pedal2 branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -2025,8 +2025,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPedal.py:33",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (pedal3 branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsPedal.py:33",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (pedal3 branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -2051,8 +2051,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsPedal.py:33",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (pedal4 branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsPedal.py:33",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (pedal4 branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -2077,8 +2077,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTracker.py:89",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (trackon branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTracker.py:89",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (trackon branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -2103,8 +2103,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsTracker.py:112",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (trackoff branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsTracker.py:112",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (trackoff branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -2131,8 +2131,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsMonitor.py:38",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (monitor branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsMonitor.py:38",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (monitor branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -2168,8 +2168,8 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt!macros/fsShortcutOn.py:39",
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (shortcuts branch: no sendall)"
+    "reference/usr/share/stenora/stenora.oxt!macros/fsShortcutOn.py:39",
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (shortcuts branch: no sendall)"
    ],
    "notes": "Fire-and-forget: the reference performs the action, sends nothing, closes the connection.",
    "tags": [
@@ -2194,7 +2194,7 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (else branch)"
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (else branch)"
    ],
    "notes": "Everything unrecognised falls through to the else branch.",
    "tags": [
@@ -2219,7 +2219,7 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (else branch; extra lines ignored)"
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (else branch; extra lines ignored)"
    ],
    "notes": "A second line does not turn an unknown command into a known one.",
    "tags": [
@@ -2244,7 +2244,7 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (else branch)"
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (else branch)"
    ],
    "notes": "Command matching is exact equality, not prefix matching.",
    "tags": [
@@ -2269,7 +2269,7 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (data.splitlines unpack)"
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (data.splitlines unpack)"
    ],
    "notes": "QUIRK: an empty request makes data.splitlines() an empty list, the unpack raises ValueError and the connection is closed with no reply and never closed by the handler.",
    "tags": [
@@ -2295,7 +2295,7 @@
     "gplayer_uri": "/home/example/audio/interview-001.mp3"
    },
    "derived_from": [
-    "FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py (8.6.0) OnTcpThreadEvent (timestamp branch: int() before sendall)"
+    "reference/usr/share/stenora/reference.py (8.6.0) OnTcpThreadEvent (timestamp branch: int() before sendall)"
    ],
    "notes": "QUIRK: int(\"foo\") raises before sendall; no reply is sent and the handler never closes the connection. The shipped macros only send integer style ids.",
    "tags": [

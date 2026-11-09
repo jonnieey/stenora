@@ -5,11 +5,11 @@
 
 ## Context
 
-Footswitch3 historically stored settings in `~/fs3`, moved to
-`~/.config/fs3` in 8.2.0, kept its SQLite database in `~/fs3/`, and wrote the
+The legacy app historically stored settings in `~/stenora`, moved to
+`~/.config/stenora` in 8.2.0, kept its SQLite database in `~/stenora/`, and wrote the
 foot pedal socket and debug log into the same directory. The rewrite targets
 Linux first, then Windows and macOS, and must not read, import or depend on
-the user's existing Footswitch3 data.
+the user's existing legacy data.
 
 ## Decision
 
@@ -31,7 +31,7 @@ home-relative paths.
   location where one exists), level configurable.
 
 The database is created **fresh** on first run in the data directory. There is
-no automatic import of `~/fs3` or the old config directory; a configurable
+no automatic import of `~/stenora` or the old config directory; a configurable
 database path can point at an old database later. A playback session pointed
 at such a file upgrades it in place, while inspection commands stay read-only;
 see ADR-0006 for that split and its consequences.
@@ -42,7 +42,7 @@ or into the data directory — never under `/usr/share`.
 ## Consequences
 
 - Fresh installs are predictable on every supported OS and never disturb
-  Footswitch3's files.
+  the legacy app's files.
 - The foot pedal socket no longer lands in a user-visible directory.
 - One extra crate dependency and a documented table of locations in the
   install docs (release ticket).

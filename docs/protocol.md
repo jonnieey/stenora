@@ -1,7 +1,7 @@
 # LibreOffice extension ↔ session protocol
 
 **What this is:** the byte-level contract between the LibreOffice extension
-(`footswitch3.oxt`, 8.6.0) and the Footswitch3 session process, so Stenora
+(`stenora.oxt`, 8.6.0) and the legacy transcription driver session process, so Stenora
 can serve the 55 shipped macros **unchanged**. Derived mechanically —
 never from prose or memory — by extracting the reference handler with
 `ast.get_source_segment` and executing it against a mocked
@@ -9,7 +9,7 @@ GStreamer/wx/database context (see `fixtures/protocol/README.md`). Every
 expectation cites the macro (`macros/<file>:<line>`) and/or the reference
 branch it came from.
 
-**Port target:** Footswitch3 **8.6.0** (`FS3_NON_DEBIAN/.../fs3.py`, sha256
+**Port target:** the legacy transcription driver **8.6.0** (`reference/.../reference.py`, sha256
 `831da70bed50b938cea69d734d95479b6a26bcb764cf7b49d387eb66f89619a2`).
 The 8.1.0 deltas are listed in §8; nothing in this document is asserted
 about any other version. The Python sources are reference-only and are not
@@ -29,8 +29,8 @@ by executing the reference) is right and this document is stale.
 
 | Role | File | Notes |
 | --- | --- | --- |
-| Server handler | `FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py` (8.6.0) | `OnTcpThreadEvent` and its callees |
-| Extension clients | `FS3_NON_DEBIAN/usr/share/footswitch3/footswitch3.oxt` → `macros/*.py` | the 55 shipped macros; emit side of every request |
+| Server handler | `reference/usr/share/stenora/reference.py` (8.6.0) | `OnTcpThreadEvent` and its callees |
+| Extension clients | `reference/usr/share/stenora/stenora.oxt` → `macros/*.py` | the 55 shipped macros; emit side of every request |
 | Backing data | `fixtures/db/seed.sql` | mock cursor rows for derivations |
 | Byte oracle | `fixtures/timestamp-golden.json` | derivation harness validated 2016/2016 against it |
 
@@ -40,9 +40,9 @@ by executing the reference) is right and this document is stale.
 
 - **TCP, port 5005**, both directions by default. The session binds
   `(TCP_SERVER, TCP_PORT)` where both come from `[control]` in
-  `~/.config/fs3/fs3.cfg` with fallbacks `localhost` / `5005`
-  (`fs3.py:1254`, `:1256`, `fs3.py:1030-1032` fallback `5005`); `SO_REUSEADDR` is set
-  and the queue size is **1** (`fs3.py:1595-1608`). The extension reads the
+  `~/.config/stenora/stenora.cfg` with fallbacks `localhost` / `5005`
+  (`reference.py:1254`, `:1256`, `reference.py:1030-1032` fallback `5005`); `SO_REUSEADDR` is set
+  and the queue size is **1** (`reference.py:1595-1608`). The extension reads the
   same two keys with the same fallbacks (`macros/fs_config.py:8-9`).
 - **Loopback only by default.** Stenora keeps 5005 and loopback-only (spec,
   user story 53).
@@ -51,17 +51,17 @@ by executing the reference) is right and this document is stale.
   handle → (usually) reply → server closes. The client closes after reading
   (or immediately, for fire-and-forget commands).
 - **At most 512 bytes of the request are ever read** (`conn.recv(512)`,
-  `fs3.py:18933`). There is no read loop. A longer request is truncated
+  `reference.py:18933`). There is no read loop. A longer request is truncated
   silently — relevant only for `link` with full document statistics
   (§3, Quirk 9.11).
 - The server **decodes UTF-8 in a thread**; a decode failure raises, the
   handler never runs, and the connection is left open (§6.4).
-- **The whole request is `.strip()`ed** before parsing (`fs3.py:7321`),
+- **The whole request is `.strip()`ed** before parsing (`reference.py:7321`),
   then split on line boundaries (`splitlines`): **first line = command**,
   remaining lines = payload lines (`lodata`).
 - The handler runs inside the GUI process on a wx event; **after any
   completed handler the connection is closed** (`event.target.close()` at
-  the end of `OnTcpThreadEvent`, 8.6.0 `fs3.py:7622`). Timestamps stop
+  the end of `OnTcpThreadEvent`, 8.6.0 `reference.py:7622`). Timestamps stop
   working if the session process exits — this is the entire reason the
   extension needs the app open.
 - Client-side timeouts: most macros `settimeout(0.5)` and read with
@@ -82,12 +82,12 @@ three parameterised families:
 
 | Family | Match | Argument | Handler |
 | --- | --- | --- | --- |
-| `seek<N>` | `data[:4] == "seek"` | `int(data[4:])`, **seconds** | `fs3.py:7501` |
-| `timestamp<N>` | `data[:9] == "timestamp"` | `int(data[9:])` (style id, any sign) | `fs3.py:7587` |
-| `speaker<N>` | `data[:7] == "speaker"` | `int(data[7:])` (index into `G_speakers`) | `fs3.py:7524` |
+| `seek<N>` | `data[:4] == "seek"` | `int(data[4:])`, **seconds** | `reference.py:7501` |
+| `timestamp<N>` | `data[:9] == "timestamp"` | `int(data[9:])` (style id, any sign) | `reference.py:7587` |
+| `speaker<N>` | `data[:7] == "speaker"` | `int(data[7:])` (index into `G_speakers`) | `reference.py:7524` |
 
 Everything else fails every test and falls into the final `else`, which
-replies **`Invalid request\n`** (`fs3.py:7619`).
+replies **`Invalid request\n`** (`reference.py:7619`).
 
 Payload lines are ignored by every command **except `link` and `load`**.
 This is deliberate in 8.6.0 — 8.1.0 applied the document-name machinery to
@@ -102,16 +102,16 @@ The second line of the request is a **URL-encoded document name**, exactly
 as LibreOffice reports it from `currentDoc.getLocation()` (e.g.
 `file:///home/user/My%20Interview.odt`). The server decodes it with
 `urllib.parse.unquote` — **percent-decoding into UTF-8; `+` is a literal
-plus sign, not a space** (`fs3.py:7327`).
+plus sign, not a space** (`reference.py:7327`).
 
 - **Sentinel:** if the decoded name is exactly **`Unlink`**, the stored
   name is cleared (stored as `""`). It is not a filename; the macros send
   literal `link\nUnlink\n` (`macros/fsDocumentUnLink.py:36`). Case-sensitive.
-- **Storage:** the decoded string is stored verbatim in `Fs3.Document`
+- **Storage:** the decoded string is stored verbatim in `Stenora.Document`
   (8.6.0 steady state). A second decode never happens — double-encoded
   input is stored double-decoded only once.
-- **Lookup on `load`:** `SELECT AudioFile FROM Fs3 WHERE Document LIKE
-  '%<decoded>%'` (`fs3.py:500-510`) — a **substring** match. The decoded
+- **Lookup on `load`:** `SELECT AudioFile FROM Stenora WHERE Document LIKE
+  '%<decoded>%'` (`reference.py:500-510`) — a **substring** match. The decoded
   request line must appear inside the stored value. Real databases store
   the full URL (the macro sent it, the server stored it decoded), so real
   `load` requests match. The synthetic fixture stores bare titles
@@ -144,19 +144,19 @@ Mixed units are the single biggest trap in the reference.
 
 | Quantity | Unit | Derivation |
 | --- | --- | --- |
-| `running_length` | **seconds** | `int(Gplayer.query_duration(Gst.Format.TIME)[1] / Gst.SECOND)` (ns/1e9) — `fs3.py:2628` |
-| `stopped_length` | **milliseconds** | `running_length * 1000` at stop — `fs3.py:6401` |
-| `ptime` | **milliseconds**, possibly negative | `query_position / Gst.MSECOND` — `fs3.py:7358` |
-| `timecode_diff` | **milliseconds** | added to `ptime` for OSD timecode; divided by 1000 in `seek` — `fs3.py:7372`, `fs3.py:7504` |
-| `seek<N>` operand | **seconds** | `'seek'+str(secs)+'\n'` (macros); `sk_time * Gst.SECOND` to GStreamer — `fs3.py:7502-7507` |
-| `get_frameno` base | **seconds** (float) | `ns / Gst.SECOND`; `frame = int(round(sec * fps))` — `fs3.py:7421-7422` |
-| `calc_Timestamp` input | **seconds** | `int(ctime)`, `divmod(sec, 60)` — `fs3.py:6835` |
-| `macro_calc_Timestamp` input | **milliseconds** | `int(ctime / 1000)` — `fs3.py:6931` |
+| `running_length` | **seconds** | `int(Gplayer.query_duration(Gst.Format.TIME)[1] / Gst.SECOND)` (ns/1e9) — `reference.py:2628` |
+| `stopped_length` | **milliseconds** | `running_length * 1000` at stop — `reference.py:6401` |
+| `ptime` | **milliseconds**, possibly negative | `query_position / Gst.MSECOND` — `reference.py:7358` |
+| `timecode_diff` | **milliseconds** | added to `ptime` for OSD timecode; divided by 1000 in `seek` — `reference.py:7372`, `reference.py:7504` |
+| `seek<N>` operand | **seconds** | `'seek'+str(secs)+'\n'` (macros); `sk_time * Gst.SECOND` to GStreamer — `reference.py:7502-7507` |
+| `get_frameno` base | **seconds** (float) | `ns / Gst.SECOND`; `frame = int(round(sec * fps))` — `reference.py:7421-7422` |
+| `calc_Timestamp` input | **seconds** | `int(ctime)`, `divmod(sec, 60)` — `reference.py:6835` |
+| `macro_calc_Timestamp` input | **milliseconds** | `int(ctime / 1000)` — `reference.py:6931` |
 
 ## 5. Command reference — complete 8.6.0 set
 
 Reply notation: `<T>` = formatted timestamp; `stamp_string` = the multi-line
-styled-timestamp block built from `macro_calc_Timestamp` (`fs3.py:7004-7011`):
+styled-timestamp block built from `macro_calc_Timestamp` (`reference.py:7004-7011`):
 
 ```
 stamp_string = time_stamp "\n" Weight "\n" Slant "\n" Underline "\n"
@@ -232,7 +232,7 @@ client-style/style-0 path notifies.
 - **Request:** `get_unclearends\n` · **Emitted by:** `macros/fsunclearend.py:74`
 - **Reply:** as 5.4 with **Unclearends** resolution; the client lookup
   uses the **Unclear** column (`SELECT Unclear_style FROM Clients`) —
-  Unclearends is locked to the Unclear client style (`fs3.py:6860`),
+  Unclearends is locked to the Unclear client style (`reference.py:6860`),
   then the Unclearends `TimeStampStyles` row is selected. Missing → the
   generated default + notification uses type `Unclearends`
   (`(Unclearends …)`).
@@ -288,7 +288,7 @@ loaded exactly as the reference loads it.
   retained.
 - **Index out of range** (e.g. `speaker99`): `G_speakers[99]` raises
   `IndexError`, the reference catches it, and replies **`Unknown Speaker\n`**
-  (`fs3.py:7547`).
+  (`reference.py:7547`).
 - **Exact replies at 120 000 ms** (corpus cases; indices into the shipped `speakers.txt`):
 
 | Case | Request | Reply |
@@ -306,7 +306,7 @@ more `\n`) — see Quirk 9.7.
 
 - **Request:** `get_frameno\n` · **Emitted by:** `macros/fsFrameStamp.py:57`
 - **Reply:** **always** `<int>\n`; `fps = videoFps` or `25` when 0
-  (`fs3.py:7416-7423`); `frame = int(round(position_seconds * fps))`.
+  (`reference.py:7416-7423`); `frame = int(round(position_seconds * fps))`.
   At 120 s and default fps: `3000\n`; at position zero: `0\n`.
 - **Not** position-guarded — it replies even with nothing loaded
   (the position query then yields whatever GStreamer returns; the corpus
@@ -355,9 +355,9 @@ more `\n`) — see Quirk 9.7.
 - **Reply:** **always** `<master-audio-id>\n<format>\n` where
   `master-audio-id = GetMasterAudioId()` — the current media, **swapped
   back to the real name when the played file is a temporary decryption of
-  an encrypted job** (`fs3.py:5466`). `<format>` = client `Doc_format`
+  an encrypted job** (`reference.py:5466`). `<format>` = client `Doc_format`
   (`Client_autosaveformat`) when the selected client sets one, else the
-  `AUTOSAVEFORMAT` fallback (default `.odt`) (`fs3.py:7516-7522`).
+  `AUTOSAVEFORMAT` fallback (default `.odt`) (`reference.py:7516-7522`).
 - At 120 s, client 1 (Doc_format `''`):
   `/home/example/audio/interview-001.mp3\n.odt\n`
 - **Corpus:** `filename-playing`
@@ -368,10 +368,10 @@ more `\n`) — see Quirk 9.7.
   (`macros/fsDocumentLink.py:55`, `macros/bookmarkchecker.py:107`; the
   unlink form is `link\nUnlink\n`, `macros/fsDocumentUnLink.py:36`)
 - **Effect:** second line is unquoted (§3) and stored as the new
-  `Fs3.Document`; `Unlink` clears it. If nothing is playing, the
+  `Stenora.Document`; `Unlink` clears it. If nothing is playing, the
   in-memory name is set but **persistence is refused**
   (`database_UpdDocument`: `Notify("Store filename refused")`,
-  `fs3.py:5691-5695`). If the current file has no stored record yet, the
+  `reference.py:5691-5695`). If the current file has no stored record yet, the
   update silently no-ops for the DB.
 - **Reply:** **always** `Ok\n` — even with no second line, even with no
   media loaded, even when persistence was refused.
@@ -381,8 +381,8 @@ more `\n`) — see Quirk 9.7.
 ### 5.15 `load` — open the audio linked to this document
 
 - **Request:** `load\n<urlencoded-docname>\n` (`macros/fsload.py:60`;
-  the macro falls back to launching footswitch if connect fails)
-- **Effect:** decoded name is matched against `Fs3.Document` with
+  the macro falls back to launching legacy if connect fails)
+- **Effect:** decoded name is matched against `Stenora.Document` with
   `LIKE '%…%'` (**substring** match, §3). On a hit and not already current:
   stop current, set `currentlyplaying`, load the file
   (`Gplayer.set_property('uri', …)`), and report it. If already current:
@@ -391,7 +391,7 @@ more `\n`) — see Quirk 9.7.
   - hit, not current → `<audio-path>\nLoaded\n`
     (e.g. `/home/example/audio/interview-001.mp3\nLoaded\n`)
   - hit, already current → `Linked audio is already loaded\n`
-  - no hit → `Fs3 - No linked audio found for this Document\n`
+  - no hit → `Stenora - No linked audio found for this Document\n`
 - **No second line:** `load_result` is never bound → `UnboundLocalError`,
   **no reply, connection never closed** (Quirk 9.4). The shipped macros
   never do this.
@@ -403,7 +403,7 @@ more `\n`) — see Quirk 9.7.
 
 - **Request:** `invoice\n` · **Emitted by:** `macros/fsInvoiceLinesCalc.py:63`,
   `macros/fsInvoiceLinesDoc.py:65`
-- **Preconditions:** the currently selected client; all `Fs3` rows with
+- **Preconditions:** the currently selected client; all `Stenora` rows with
   `Status = 2` (finished, not yet invoiced) are included.
 - **Reply (when ≥ 1 row):** one line per job
   `<file>\t<dd/mm/yy>\t<min>\t@<rate>\t<value>\n`, then a totals line
@@ -441,7 +441,7 @@ more `\n`) — see Quirk 9.7.
 - **Request:** `invoicenumber\n` · **Emitted by:** `macros/fsInvoiceNo.py:72`
 - **Reply:** **always** `<InvoiceNo>\n` (e.g. `10000\n`), and the
   `Invoices` row's `InvoiceNo` is **incremented** (fallback `+1`) as a
-  side effect — the *next* call returns `10001\n` (`fs3.py:6727-6733`).
+  side effect — the *next* call returns `10001\n` (`reference.py:6727-6733`).
 - **Corpus:** `invoicenumber-and-increment`
 
 ### 5.19 `get_pedals` — pedal assignment listing
@@ -483,7 +483,7 @@ With a configured `HID_FILE_ID`, line 1 shows the id instead of
   otherwise `Shortcuts Disabled\n<True|False>\n`. The boolean is
   `str(bool(monitor_listener))` — i.e. **monitoring is running**, not
   shortcuts. `shortcuts_file = conf_dir + '/shortcuts.txt'` is
-  machine-specific (corpus uses the invented `/example/fs3/shortcuts.txt`).
+  machine-specific (corpus uses the invented `/example/stenora/shortcuts.txt`).
 - **Corpus:** `get_shortcuts-disabled`, `get_shortcuts-enabled-monitor-off`,
   `get_shortcuts-enabled-monitor-on`
 
@@ -645,7 +645,7 @@ distinct command bases plus `get_length`.
 | `fsInvoiceLinesCalc` | ✓ | `invoice` | `fsShowHideBookmarks` | — | — |
 | `fsInvoiceLinesDoc` | ✓ | `invoice` | `fsSlower` | ✓ | `slower` |
 | `fsInvoiceNo` | ✓ | `invoicenumber` | `fsSpeaker` | ✓ | `speaker<N>` |
-| `fsStart` | — | — | `fsSpeed` | ✓ | `speed` |
+| `stenoraStart` | — | — | `fsSpeed` | ✓ | `speed` |
 | `fsStatistics` | ✓ | `get_time` | `fsStamps` | ✓ | `timestamp<N>` |
 | `fsTableAutoTimeStamp` | ✓ | `get_time` | `fsTimeCode` | ✓ | `get_timecode` |
 | `fsTimeStamp` | ✓ | `get_time` | `fsTracker` | ✓ | `trackon`, `trackoff` |
@@ -682,7 +682,7 @@ the code.
 
 1. **`pause` reply uses milliseconds as seconds** — `calc_Timestamp`
    receives `ptime` (ms) and reinterprets as seconds
-   (`fs3.py:7361`); at 120 000 ms the reply is `pausing at 33:20:00\n`.
+   (`reference.py:7361`); at 120 000 ms the reply is `pausing at 33:20:00\n`.
 2. **Empty request** → `ValueError`, connection left open (§6.4).
 3. **`timestamp<N>` non-integer** → `ValueError` before `sendall`;
    connection left open.
@@ -703,13 +703,13 @@ the code.
    is YES** — pressing Enter marks the jobs invoiced (`Status=3`,
    `InvoiceNo` stamped) and increments `Invoices.InvoiceNo`.
 10. **`client` / `invoice` failures are GUI-modal and wire-silent** —
-    no bytes are sent; the footswitch GUI shows an error box.
+    no bytes are sent; the legacy GUI shows an error box.
 11. **`recv(512)`** — request bodies past 512 bytes are truncated
     silently (affects `link` with long statistics/paths).
 12. **`get_frameno` always replies**, even with nothing loaded; the
     value depends on the (unguarded) position query.
 13. **`get_timecode` with `timecode_diff == 0`** — still replies, but
-    also pops a modal "define the difference" box on the footswitch GUI.
+    also pops a modal "define the difference" box on the legacy GUI.
 14. **Position zero is wire-silent** for all timestamp commands
     (§6.2) — macros see a closed connection with no data and insert
     nothing.
@@ -796,14 +796,14 @@ speakers, pedals, invoices, clients and the shortcut reads).
   action. No bytes differ.
 - **Stopped-length substitution applies before dispatch.** The reference
   computes `ptime`, substitutes `stopped_length` when the position is negative,
-  and only then branches on the command (`fs3.py:7358-7361`). Stenora therefore
+  and only then branches on the command (`reference.py:7358-7361`). Stenora therefore
   uses the retained length for the `pause` reply as well as the timestamp
   commands. After end-of-file or stop the last known duration is retained so
   this fallback and the resume position keep working.
 - **Per-file style and timecode settings.** `timestamp<N>` updates the session
   override and stores it as the job's `Style_id`; opening a file adopts a
   non-zero `Style_id`, while `0` leaves the current selection in place, matching
-  `database_NewRec` and `OnStyleid` (`fs3.py:3688-3702`, `:5594-5599`).
+  `database_NewRec` and `OnStyleid` (`reference.py:3688-3702`, `:5594-5599`).
   `get_timecode` and `seek<N>` read the job's `Timecode_diff` unchanged.
 - **Frame number without media.** `get_frameno` replies `0` when no file is
   loaded; the reference queries GStreamer's position, which is effectively
@@ -860,7 +860,7 @@ speakers, pedals, invoices, clients and the shortcut reads).
 - **`invoice` does not mark jobs as invoiced.** The reply, totals and `END`
   line are identical, but the reference's "Ok to mark records as Invoiced"
   Yes/No dialog defaults to YES. There is no non-interactive equivalent, so
-  Stenora sends the same bytes and leaves `Fs3.Status` and `InvoiceNo`
+  Stenora sends the same bytes and leaves `Stenora.Status` and `InvoiceNo`
   untouched. `invoicenumber` still returns the current number and increments
   it, which is the reference's unconditional behaviour.
 - **Shortcut state is session state.** `get_shortcuts` reports the configured
@@ -877,7 +877,7 @@ speakers, pedals, invoices, clients and the shortcut reads).
 - **Zoom is a session event.** `zoom` toggles the enlarged time display and
   emits a session event; it never sends bytes. `get_length` continues to use
   the configured hour/minute display.
-- **`mark` sets the job finished.** It moves `Fs3.Status` to `2` unless the row
+- **`mark` sets the job finished.** It moves `Stenora.Status` to `2` unless the row
   is already invoiced, matching the reference's refusal. The same action removes
   the job from the queue; the wire remains silent.
 - **Corpus coverage.** The replay test in `src/proto/tests.rs` now executes all

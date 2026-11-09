@@ -52,7 +52,7 @@ Only the OSD request adds the per-file timecode offset.
 ## Fallback order
 
 The resolver reproduces the reference's `macro_calc_Timestamp`
-(`FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py:6849`):
+(`reference/usr/share/stenora/reference.py:6849`):
 
 1. explicit override id, when nonzero;
 2. the selected client's style id for the type;
@@ -74,7 +74,7 @@ So style 0 is reached when no client row is found (including the
 "no client selected" id `0`) or, in this implementation, when the client's
 column is NULL. It is **not** retried when a client points at a deleted style
 row. See `missing_client_style_row_goes_straight_to_generated_default` and the
-`fs3.py:6864-6871` branch that this mirrors.
+`reference.py:6864-6871` branch that this mirrors.
 
 ## Generated default
 

@@ -29,11 +29,11 @@ extracted reference code is known to run correctly under the mocks.
 
 | Component | Identity |
 | --- | --- |
-| Server handler | `FS3_NON_DEBIAN/usr/share/footswitch3/fs3.py` (8.6.0, sha256 `831da70bed50b938cea69d734d95479b6a26bcb764cf7b49d387eb66f89619a2`) — `OnTcpThreadEvent` and callees extracted with `ast.get_source_segment` (see below) |
-| Extension clients | `footswitch3.oxt` (8.6.0, sha256 `9f829e66fecc065416f244dfa4b502d3ef09304bb4b72f609cb220672ee01e01`) `macros/*.py` — the 55 shipped macros; every case cites the macro(s) that emit its request as `macros/<file>:<line>` (the 7 cases for requests no macro emits cite the reference branch only) |
+| Server handler | `reference/usr/share/stenora/reference.py` (8.6.0, sha256 `831da70bed50b938cea69d734d95479b6a26bcb764cf7b49d387eb66f89619a2`) — `OnTcpThreadEvent` and callees extracted with `ast.get_source_segment` (see below) |
+| Extension clients | `stenora.oxt` (8.6.0, sha256 `9f829e66fecc065416f244dfa4b502d3ef09304bb4b72f609cb220672ee01e01`) `macros/*.py` — the 55 shipped macros; every case cites the macro(s) that emit its request as `macros/<file>:<line>` (the 7 cases for requests no macro emits cite the reference branch only) |
 | Speaker table | `speakers.txt` (sha256 `0ffb5dd6be8021cf81c9a36121e90863f2753215be2dd9b6e80d29104f344211`) — `G_speakers` source; parsed exactly as the reference parses it |
 | Database backdrop | `fixtures/db/seed.sql` — the mock cursor answers with exactly these rows (client 1, two jobs, one invoice row, the three seeded `TimeStampStyles`) |
-| Client config | defaults as shipped: `HID_FILE_ID=/dev/input/eventx`, `TCP_SERVER=localhost`, `TCP_PORT=5005`, `AUTOSAVEFORMAT=.odt`, `VOLUME_ADJ=20`; `shortcuts_file` is written as `/example/fs3/shortcuts.txt` (an invented path, documented as a precondition) |
+| Client config | defaults as shipped: `HID_FILE_ID=/dev/input/eventx`, `TCP_SERVER=localhost`, `TCP_PORT=5005`, `AUTOSAVEFORMAT=.odt`, `VOLUME_ADJ=20`; `shortcuts_file` is written as `/example/stenora/shortcuts.txt` (an invented path, documented as a precondition) |
 
 The Python sources are reference-only and are not committed (both are
 `.gitignore`d); the corpus is the committed artefact, exactly as
@@ -44,7 +44,7 @@ The Python sources are reference-only and are not committed (both are
 1. Load the case; build the preconditions listed in `preconditions`
    (position, `running_length` in **seconds**, `stopped_length` in
    **milliseconds**, `timecode_diff` in milliseconds, `currentlyplaying`,
-   stored `Fs3.Document`, overrides, client id).
+   stored `Stenora.Document`, overrides, client id).
 2. Send `request` bytes verbatim; read until close.
 3. Byte-compare against `response`. `null` means the reference sent nothing
    and closed the connection. Crash cases (`error` set) document the
@@ -93,7 +93,7 @@ two response shapes the macros tolerate but do not always validate; see
 
 - Synthetic data only; never paste bytes from a real session with real names,
   paths or database contents. All paths/names here are invented;
-  `/example/fs3` and `/home/example/...` point at no real machine.
+  `/example/stenora` and `/home/example/...` point at no real machine.
 - Never hand-write a `response`. Re-derive it by executing the reference
   with the mocks (or, once Stenora exists, by deciding the deviation
   deliberately and recording it in `docs/protocol.md` §9 — not by silently
