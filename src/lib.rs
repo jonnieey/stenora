@@ -12,6 +12,7 @@
 
 pub mod action;
 pub mod notify;
+pub mod oxt;
 pub mod cli;
 pub mod clock;
 pub mod config;

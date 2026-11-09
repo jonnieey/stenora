@@ -64,6 +64,7 @@ stenora db list                                  # jobs, statuses, statistics
 stenora queue list                               # the job queue
 stenora client list                              # stamp-context clients
 stenora config show                              # effective settings
+stenora generate-oxt stenora.oxt                # write the standalone LibreOffice extension
 ```
 
 ## A five-minute first session

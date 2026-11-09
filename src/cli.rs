@@ -58,6 +58,9 @@ pub enum Command {
     Queue(QueueArgs),
     /// Create, list, rename or delete stamp-context clients.
     Client(ClientArgs),
+    /// Write the standalone LibreOffice extension (`.oxt`).
+    #[command(name = "generate-oxt", alias = "generate_oxt")]
+    GenerateOxt(GenerateOxtArgs),
 }
 
 /// Arguments for the stateless queue commands.
@@ -149,6 +152,16 @@ pub enum ClientCommand {
         #[arg(value_name = "FILE", required = true)]
         files: Vec<PathBuf>,
     },
+}
+
+/// Arguments for `generate-oxt`: writing the standalone LibreOffice
+/// extension (manifest, description and the embedded macros).
+#[derive(Debug, Args)]
+pub struct GenerateOxtArgs {
+    /// Where to write the generated extension, e.g. `stenora.oxt`.
+    /// The name becomes the extension's package name.
+    #[arg(value_name = "OUTPUT")]
+    pub output: PathBuf,
 }
 
 /// Arguments shared by `play` and `serve`.
@@ -851,6 +864,14 @@ impl From<&Job> for JobJson {
     }
 }
 
+/// Run `generate-oxt OUTPUT`: write the standalone LibreOffice extension
+/// (manifest, description and the embedded monitoring macros).
+pub fn run_generate_oxt(args: GenerateOxtArgs) -> Result<(), CliError> {
+    crate::oxt::generate_oxt(&args.output)?;
+    println!("wrote {}", args.output.display());
+    Ok(())
+}
+
 /// Run `play FILE` in an interactive foreground session.
 pub fn run_play(args: SessionArgs) -> Result<(), CliError> {
     run_session(args.file, args.mpv, Mode::Interactive)
@@ -1220,6 +1241,7 @@ pub enum CliError {
     Player(PlayerError),
     Session(SessionError),
     Tui(TuiError),
+    Oxt(crate::oxt::OxtError),
 }
 
 impl fmt::Display for CliError {
@@ -1247,6 +1269,7 @@ impl fmt::Display for CliError {
             Self::Player(error) => write!(f, "{error}"),
             Self::Session(error) => write!(f, "{error}"),
             Self::Tui(error) => write!(f, "{error}"),
+            Self::Oxt(error) => write!(f, "{error}"),
         }
     }
 }
@@ -1274,5 +1297,11 @@ impl From<PlayerError> for CliError {
 impl From<SessionError> for CliError {
     fn from(error: SessionError) -> Self {
         Self::Session(error)
+    }
+}
+
+impl From<crate::oxt::OxtError> for CliError {
+    fn from(error: crate::oxt::OxtError) -> Self {
+        Self::Oxt(error)
     }
 }

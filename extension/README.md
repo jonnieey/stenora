@@ -1,26 +1,36 @@
-# Stenora LibreOffice extension additions
+# Stenora LibreOffice extension
 
-The shipped `.oxt` stays the compatibility contract: its 55 macros,
-accelerators and add-on definitions are not touched. These two new macros move
-monitored logging and text shortcuts into Writer (ADR-0005), so key capture no
-longer needs X11 RECORD, XTEST or window-title matching.
+These macros move monitored logging and text shortcuts into Writer
+(ADR-0005), so key capture no longer needs X11 RECORD, XTEST or
+window-title matching. They ship inside the committed `stenora.oxt` (see
+Packaging below), together with the original 55 shipped macros whose
+menus, toolbars, accelerators and message strings were renamed from
+Footswitch to Stenora.
 
 | Macro | Purpose |
 | --- | --- |
 | `macros/stenoraWriterMonitor.py$stenora_WriterMonitor` | Start/stop monitored logging and key tracking with an `XKeyHandler`, send finished sentences to the session, expand shortcuts in the document, and fire a timestamp for a configured tracked key. |
 | `macros/stenoraSentenceSearch.py$stenora_SentenceSearch` | Search the loaded file's logged sentences through the session and seek to a selected row. |
+| `macros/stenoraStart.py$stenora_Start3` (plus `Start3b`/`Start2`/`Start2b`) | Launch `stenora tui` in a terminal emulator from Writer, passing the document's folder via `--start-dir` / `$STENORA_START_DIR`. |
 
 ## Packaging
 
-The base extension is reference-only and is not in this repository. Overlay
-the new macros onto a copy of the shipped file:
+The complete standalone extension is committed at `extension/stenora.oxt`
+and embedded in the `stenora` binary. Generate it to any path:
 
 ```sh
-python3 extension/build_extension.py /path/to/base.oxt stenora-test.oxt
+stenora generate-oxt /tmp/stenora.oxt
 ```
 
-The script copies every original zip entry unchanged and only adds the files
-in `macros/`.
+No legacy installation is required. The package contains the original
+macro library (menus, toolbars, accelerators and message strings renamed
+from Footswitch to Stenora) plus the three Stenora macros below. See the
+`COPYRIGHT` file inside the package for provenance and licensing.
+
+The committed `stenora.oxt` is the source of truth for the package: if you
+edit `extension/macros/*.py`, update those entries inside
+`extension/stenora.oxt` (re-zip one entry at a time), and rebuild the
+binary before distributing.
 
 ## Using the macros
 

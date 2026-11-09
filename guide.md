@@ -84,29 +84,29 @@ multi|first line\nsecond line
 
 The extension reads this file directly; Stenora only reports its path.
 
-## 4. Build and install the amended extension
+## 4. Build and install the standalone extension
 
-Use the `.oxt` from your existing legacy installation (or your release
-archive). Do **not** overwrite it in place:
+Generate the complete extension — manifest, description, full macro
+library and the three Stenora macros — from the binary itself; no legacy
+`stenora.oxt` is required:
 
 ```sh
-python3 extension/build_extension.py \
-  /path/to/base.oxt \
-  /tmp/stenora-test.oxt
+stenora generate-oxt /tmp/stenora.oxt
 ```
 
-The script adds only `macros/stenoraWriterMonitor.py` and
-`macros/stenoraSentenceSearch.py`. The shipped 55 macros, accelerators and add-on
-definitions are copied byte-for-byte.
+The committed package `extension/stenora.oxt` is embedded in the binary and
+copied verbatim. It includes the original 55 shipped macros, accelerators
+and add-on definitions, renamed to Stenora, plus `stenoraWriterMonitor`,
+`stenoraSentenceSearch` and `stenoraStart`.
 
 Install it:
 
 1. Open LibreOffice Writer.
 2. **Tools → Extension Manager → Add…**
-3. Select `/tmp/stenora-test.oxt`.
+3. Select `/tmp/stenora.oxt`.
 4. Restart LibreOffice when prompted.
 
-Confirm the new macros are visible under
+Confirm the macros are visible under
 **Tools → Macros → Organize Macros → Python → stenora.oxt → macros**:
 
 - `stenoraWriterMonitor`

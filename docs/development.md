@@ -33,7 +33,7 @@ That suite drives `fixtures/media/` (synthetic tones) through a real mpv and ass
 | `src/store.rs` / `src/domain.rs` | SQLite job/recent/queue/silence/words access over the legacy schema |
 | `src/eq.rs`, `src/silence.rs`, `src/peaks.rs` | Equaliser presets/filters, silence detection/reduction, waveform peaks |
 | `fixtures/` | Committed verification artefacts (see below) |
-| `extension/` | The two added macros + `build_extension.py` |
+| `extension/` | The standalone `stenora.oxt` package and the three Stenora macro sources |
 | `docs/adr/` | Architecture decision records |
 | `docs/notes/` | Reference notes (delta, traps, golden provenance, latency, equaliser) |
 

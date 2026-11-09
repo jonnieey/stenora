@@ -1,21 +1,31 @@
 # Extension and monitoring
 
-Stenora never captures keys itself (ADR-0005). The shipped `stenora.oxt` is the compatibility contract: its 55 macros, accelerators and add-on definitions are not touched. Two added macros move monitored logging and text shortcuts into Writer, using the same `com.sun.star.awt.XKeyHandler` the shipped tracker already uses — no X11 RECORD, XTEST or window-title matching.
+Stenora never captures keys itself (ADR-0005). Three macros move monitored logging and text shortcuts into Writer, using the same `com.sun.star.awt.XKeyHandler` the shipped tracker already uses — no X11 RECORD, XTEST or window-title matching.
 
 | Macro | Purpose |
 | --- | --- |
 | `stenoraWriterMonitor` | Start/stop monitored logging and key tracking; send finished sentences to the session; expand shortcuts in the document; fire a timestamp for a configured tracked character |
 | `stenoraSentenceSearch` | Search the loaded file's logged sentences through the session; seek to a chosen row |
+| `stenoraStart` (Start3/3b/2/2b) | Launch `stenora tui` in a terminal emulator from Writer |
 
-## Packaging onto the base extension
+## Packaging
 
-The base `.oxt` is reference-only and is not in this repository. Overlay the two macros onto a copy of your existing extension:
+Generate the complete, standalone extension:
 
 ```sh
-python3 extension/build_extension.py /path/to/base.oxt stenora-test.oxt
+stenora generate-oxt /tmp/stenora.oxt
 ```
 
-The script copies every original zip entry unchanged and only adds `macros/stenoraWriterMonitor.py` and `macros/stenoraSentenceSearch.py`. Install `stenora-test.oxt` via **Tools → Extension Manager → Add…**, restart LibreOffice, and confirm both macros appear under **Tools → Macros → Organize Macros → Python → stenora.oxt → macros**. Assign hotkeys from **Tools → Customize → Keyboard**, or run them from **Tools → Macros → Run Macro** (`stenora_WriterMonitor` is a toggle; Shift+Ctrl+Alt+K also stops it).
+The committed package `extension/stenora.oxt` is embedded in the binary and
+copied verbatim. It contains the full macro library (menus, toolbars,
+accelerators — rebranded to Stenora) plus the three macros below, so no
+legacy installation is needed. Install it from the Extension Manager,
+restart LibreOffice, and confirm the macros appear under **Tools → Macros
+→ Organize Macros → Python → stenora.oxt → macros**.
+
+Provenance: the package is derived from the footswitch3 8.6.0 LibreOffice
+extension by RolfofSaxony (GPL). The `COPYRIGHT` file inside the package
+and `copyright` at the repository root record the derivation.
 
 ## Configuration
 

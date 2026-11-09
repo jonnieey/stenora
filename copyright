@@ -13,6 +13,13 @@ notice below, and the compatibility anchors (TCP port 5005, the
 `stenora.oxt` extension filename) are retained deliberately, as a
 continuation of the same project in the same spirit.
 
+Exception: `extension/stenora.oxt` is a derived binary package. It is the
+footswitch3 8.6.0 LibreOffice extension (by RolfofSaxony) rebranded to
+Stenora (identifier, menu/toolbar names, script URLs and message strings),
+plus the three Stenora macros (`stenoraWriterMonitor`, `stenoraSentenceSearch`,
+`stenoraStart`), redistributed here under the same GPL-3.0-or-later terms.
+Its `COPYRIGHT` entry records the derivation and original author.
+
 The copyright notice is:
 
 --------------------------------------------------------------

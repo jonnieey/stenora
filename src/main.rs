@@ -17,6 +17,7 @@ fn main() -> ExitCode {
         Command::Db(args) => stenora::cli::run_db(args),
         Command::Queue(args) => stenora::cli::run_queue(args),
         Command::Client(args) => stenora::cli::run_client(args),
+        Command::GenerateOxt(args) => stenora::cli::run_generate_oxt(args),
     };
 
     match result {
