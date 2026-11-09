@@ -885,7 +885,9 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Action::ClearLoop => self.clear_loop(),
             Action::ToggleZoom => self.toggle_zoom(),
             Action::MarkFinished => self.mark_finished(),
-            Action::DetectSilences => self.detect_silences(),
+            Action::DetectSilences { min_seconds, db_modifier } => {
+                self.detect_silences(min_seconds, db_modifier)
+            }
             Action::ListSilences => self.list_silences(),
             Action::PreviousSilence => self.jump_to_silence(true),
             Action::NextSilence => self.jump_to_silence(false),
@@ -1278,7 +1280,11 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
     /// and the finished run replaces the registered set in one step; a
     /// failed run registers nothing. A second invocation while one is
     /// running is refused with a notice.
-    fn detect_silences(&mut self) -> Result<Vec<Event>, EngineError> {
+    fn detect_silences(
+        &mut self,
+        min_seconds: Option<i64>,
+        db_modifier: Option<i64>,
+    ) -> Result<Vec<Event>, EngineError> {
         let path = self.media.clone().ok_or(EngineError::NoFile)?;
         if let Some(job) = &self.silence_job {
             return Ok(vec![Event::Notice {
@@ -1295,8 +1301,8 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         let (sender, receiver) = mpsc::channel();
         let path_for_thread = path.clone();
         let runner = Arc::clone(&self.runner);
-        let min_seconds = self.settings.silence_min_seconds;
-        let db_modifier = self.settings.silence_db_modifier;
+        let min_seconds = min_seconds.unwrap_or(self.settings.silence_min_seconds);
+        let db_modifier = db_modifier.unwrap_or(self.settings.silence_db_modifier);
         let cancel_for_thread = Arc::clone(&cancel);
         let spawn = std::thread::Builder::new()
             .name("stenora-silence-detect".to_string())
@@ -3931,6 +3937,35 @@ mod tests {
     }
 
     #[test]
+    fn detection_uses_the_command_length_and_modifier_override() {
+        let store = SharedJobStore::default();
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        queue_detection(
+            &runner,
+            "silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n",
+        );
+        engine
+            .handle(Command::Action(Action::DetectSilences {
+                min_seconds: Some(3),
+                db_modifier: Some(-5),
+            }))
+            .expect("detect");
+        poll_until_detection_finishes(&mut engine);
+
+        let requests = runner.requests();
+        assert_eq!(requests.len(), 2);
+        let detect = &requests[1];
+        assert!(
+            detect.args.iter().any(|arg| arg == "silencedetect=noise=-15dB:d=3"),
+            "mean -20 minus modifier -5, min 3: {detect:?}"
+        );
+    }
+
+    #[test]
     fn detection_dispatch_does_not_block_and_a_second_run_is_refused() {
         let store = SharedJobStore::default();
         let runner = BlockingRunner::default();
@@ -3945,7 +3980,7 @@ mod tests {
 
         // The runner is still blocked here; dispatch must return at once.
         let started = engine
-            .handle(Command::Action(Action::DetectSilences))
+            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
             .expect("detect");
         assert_eq!(
             started,
@@ -3960,7 +3995,7 @@ mod tests {
         assert!(matches!(paused[0], Event::State { .. }), "{paused:?}");
 
         let refused = engine
-            .handle(Command::Action(Action::DetectSilences))
+            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
             .expect("second detect");
         assert!(
             matches!(&refused[..], [Event::Notice { message }] if message.contains("already running")),
@@ -3995,7 +4030,7 @@ mod tests {
             .handle(Command::Open(PathBuf::from("/media/tone.flac")))
             .expect("open");
         engine
-            .handle(Command::Action(Action::DetectSilences))
+            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
             .expect("detect");
 
         engine
@@ -4025,7 +4060,7 @@ mod tests {
             .handle(Command::Open(PathBuf::from("/media/tone.flac")))
             .expect("open");
         engine
-            .handle(Command::Action(Action::DetectSilences))
+            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
             .expect("detect");
         engine
             .handle(Command::Action(Action::Stop))
@@ -4049,7 +4084,7 @@ mod tests {
             .expect("open");
 
         engine
-            .handle(Command::Action(Action::DetectSilences))
+            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
             .expect("detect");
         let events = poll_until_detection_finishes(&mut engine);
         let notices: Vec<&Event> = events
@@ -4081,7 +4116,7 @@ mod tests {
             "silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n",
         );
         let started = engine
-            .handle(Command::Action(Action::DetectSilences))
+            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
             .expect("detect");
         assert_eq!(
             started,
@@ -4123,7 +4158,7 @@ mod tests {
             "silence_start: 30.0\nsilence_end: 40.0 | silence_duration: 10.0\n",
         );
         engine
-            .handle(Command::Action(Action::DetectSilences))
+            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
             .expect("re-detect");
         poll_until_detection_finishes(&mut engine);
         assert_eq!(
@@ -4144,7 +4179,7 @@ mod tests {
 
         queue_detection(&runner, "");
         engine
-            .handle(Command::Action(Action::DetectSilences))
+            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
             .expect("detect");
         let events = poll_until_detection_finishes(&mut engine);
         assert!(
@@ -4310,7 +4345,7 @@ mod tests {
                 "silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n",
             );
             engine
-                .handle(Command::Action(Action::DetectSilences))
+                .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
                 .expect("detect");
             poll_until_detection_finishes(&mut engine);
             engine.handle(Command::Close).expect("close");

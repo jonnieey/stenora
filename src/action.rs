@@ -76,7 +76,14 @@ pub enum Action {
     /// Mark the current job finished (the Writer `mark` macro).
     MarkFinished,
     /// Detect silences in the current file and register them.
-    DetectSilences,
+    ///
+    /// `min_seconds` (2–120) and `db_modifier` (−8–5) mirror the reference's
+    /// `TestSilence` dialog fields; `None` falls back to the
+    /// `silence.min_duration_seconds` / `silence.db_modifier` config values.
+    DetectSilences {
+        min_seconds: Option<i64>,
+        db_modifier: Option<i64>,
+    },
     /// Show the silences registered for the current file.
     ListSilences,
     /// Seek to the reference's jump point for the previous silence.
@@ -155,7 +162,7 @@ impl Action {
             Self::ClearLoop => "loop-clear",
             Self::ToggleZoom => "zoom",
             Self::MarkFinished => "mark-finished",
-            Self::DetectSilences => "silence-detect",
+            Self::DetectSilences { .. } => "silence-detect",
             Self::ListSilences => "silence-list",
             Self::PreviousSilence => "silence-prev",
             Self::NextSilence => "silence-next",
@@ -333,7 +340,7 @@ pub fn parse_action(line: &str, defaults: &ActionDefaults) -> Result<Action, Act
         "loop-clear" => no_args(&verb, &args, Action::ClearLoop),
         "zoom" => no_args(&verb, &args, Action::ToggleZoom),
         "mark" | "mark-finished" => no_args(&verb, &args, Action::MarkFinished),
-        "silence-detect" | "detect-silences" => no_args(&verb, &args, Action::DetectSilences),
+        "silence-detect" | "detect-silences" => parse_silence_detect(&args),
         "silence-list" | "silences" | "list-silences" => {
             no_args(&verb, &args, Action::ListSilences)
         }
@@ -553,6 +560,52 @@ fn parse_silence_jump(args: &[&str]) -> Result<Action, ActionParseError> {
     }
 }
 
+fn parse_silence_detect(args: &[&str]) -> Result<Action, ActionParseError> {
+    let (min_seconds, db_modifier) = match args {
+        [] => (None, None),
+        [min] => (Some(parse_min_seconds(min)?), None),
+        [min, modifier] => (
+            Some(parse_min_seconds(min)?),
+            Some(parse_db_modifier(modifier)?),
+        ),
+        _ => {
+            return Err(ActionParseError::new(
+                "silence-detect takes at most two arguments: [min seconds] [dB modifier]",
+            ));
+        }
+    };
+    Ok(Action::DetectSilences {
+        min_seconds,
+        db_modifier,
+    })
+}
+
+/// The reference's `TestSilence.secs` spin control: 2–120 seconds.
+fn parse_min_seconds(value: &str) -> Result<i64, ActionParseError> {
+    let seconds = value.parse::<i64>().map_err(|_| {
+        ActionParseError::new(format!("{value:?} is not a whole number of seconds"))
+    })?;
+    if !(2..=120).contains(&seconds) {
+        return Err(ActionParseError::new(
+            "minimum silence length must be between 2 and 120 seconds",
+        ));
+    }
+    Ok(seconds)
+}
+
+/// The reference's `TestSilence.db` spin control: −8…5 dB around the mean.
+fn parse_db_modifier(value: &str) -> Result<i64, ActionParseError> {
+    let modifier = value.parse::<i64>().map_err(|_| {
+        ActionParseError::new(format!("{value:?} is not a whole number of decibels"))
+    })?;
+    if !(-8..=5).contains(&modifier) {
+        return Err(ActionParseError::new(
+            "dB modifier must be between -8 and 5",
+        ));
+    }
+    Ok(modifier)
+}
+
 fn parse_reduce(verb: &str, args: &[&str]) -> Result<Action, ActionParseError> {
     match args {
         [] => Ok(Action::ReduceSilences { max_seconds: None }),
@@ -729,6 +782,10 @@ mod tests {
         parse_action(input, &defaults()).expect("valid action")
     }
 
+    fn action_result(input: &str) -> Result<Action, ActionParseError> {
+        parse_action(input, &defaults())
+    }
+
     #[test]
     fn parses_transport_and_toggle_spellings() {
         assert_eq!(action("play"), Action::Play);
@@ -851,9 +908,39 @@ mod tests {
     }
 
     #[test]
+    fn silence_detect_takes_optional_length_and_modifier() {
+        assert_eq!(
+            action("silence-detect"),
+            Action::DetectSilences { min_seconds: None, db_modifier: None }
+        );
+        assert_eq!(
+            action("silence-detect 3"),
+            Action::DetectSilences { min_seconds: Some(3), db_modifier: None }
+        );
+        assert_eq!(
+            action("silence-detect 3 -5"),
+            Action::DetectSilences { min_seconds: Some(3), db_modifier: Some(-5) }
+        );
+    }
+
+    #[test]
+    fn silence_detect_rejects_out_of_range_values() {
+        for bad in ["silence-detect 1", "silence-detect 121", "silence-detect 5 -9",
+                    "silence-detect 5 6", "silence-detect nope", "silence-detect 5 -3 extra"] {
+            assert!(action_result(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
     fn parses_silence_commands() {
-        assert_eq!(action("silence-detect"), Action::DetectSilences);
-        assert_eq!(action("detect-silences"), Action::DetectSilences);
+        assert_eq!(
+            action("silence-detect"),
+            Action::DetectSilences { min_seconds: None, db_modifier: None }
+        );
+        assert_eq!(
+            action("detect-silences"),
+            Action::DetectSilences { min_seconds: None, db_modifier: None }
+        );
         assert_eq!(action("silences"), Action::ListSilences);
         assert_eq!(action("silence-list"), Action::ListSilences);
         assert_eq!(action("silence-prev"), Action::PreviousSilence);

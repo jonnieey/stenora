@@ -1081,7 +1081,7 @@ fn engine_with_one_silence() -> (
         .expect("open");
     app.apply_events(&events);
     engine
-        .handle(Command::Action(Action::DetectSilences))
+        .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
         .expect("detect");
     for _ in 0..200 {
         let batch = engine.handle(Command::Poll).expect("poll");

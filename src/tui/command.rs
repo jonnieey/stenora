@@ -92,7 +92,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("volume-down", "lower volume"),
     ("mute", "toggle mute"),
     ("loop", "set, mark or clear loop points"),
-    ("silence-detect", "detect silences"),
+    ("silence-detect", "detect silences [min seconds] [dB modifier]"),
     ("silences", "list registered silences"),
     ("silence-prev", "jump to the previous silence"),
     ("silence-next", "jump to the next silence"),

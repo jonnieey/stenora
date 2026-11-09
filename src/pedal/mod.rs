@@ -477,7 +477,7 @@ fn pedal_label(action: Option<Action>) -> &'static str {
         Some(Action::Play) => "Play",
         Some(Action::Stop) => "Stop",
         Some(Action::MarkFinished) => "Mark Finished",
-        Some(Action::DetectSilences) => "Detect Silences",
+        Some(Action::DetectSilences { .. }) => "Detect Silences",
         Some(Action::ListSilences) => "List Silences",
         Some(Action::PreviousSilence) => "Previous Silence",
         Some(Action::NextSilence) => "Next Silence",
