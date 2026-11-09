@@ -149,6 +149,7 @@ impl Action {
             Self::SeekEnd => "seek-end",
             Self::Jump { .. } => "jump",
             Self::StepFrame { .. } => "step-frame",
+            Self::SetRate { rate } if *rate == 1.0 => "reset-rate",
             Self::SetRate { .. } => "set-rate",
             Self::AdjustRate { .. } => "adjust-rate",
             Self::SetVolume { .. } => "set-volume",
@@ -876,6 +877,12 @@ mod tests {
         assert_eq!(action("speed-down"), Action::AdjustRate { delta: -0.10 });
         assert_eq!(action("normal"), Action::SetRate { rate: 1.0 });
         assert_eq!(action("reset-speed"), Action::SetRate { rate: 1.0 });
+    }
+
+    #[test]
+    fn a_rate_of_one_is_the_reset_name_not_the_set_name() {
+        assert_eq!(Action::SetRate { rate: 1.0 }.name(), "reset-rate");
+        assert_eq!(Action::SetRate { rate: 1.5 }.name(), "set-rate");
     }
 
     #[test]

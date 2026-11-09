@@ -1361,6 +1361,14 @@ mod tests {
     }
 
     #[test]
+    fn the_r_binding_says_reset_rate_not_set_rate() {
+        let keymap = vim();
+        let action = resolve(&keymap, Mode::Normal, "r");
+        assert_eq!(action.label(), "reset-rate");
+        assert!(resolve(&keymap, Mode::Normal, ">").label().contains("adjust-rate"));
+    }
+
+    #[test]
     fn every_classic_sequence_resolves_to_the_intended_action() {
         let keymap = classic();
         let cases = [
