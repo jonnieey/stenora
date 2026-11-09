@@ -19,7 +19,7 @@ use crate::engine::PlaybackState;
 use crate::keymap::Mode;
 
 use super::app::{App, Pane, UiAction, UiHit};
-use super::command::COMMANDS;
+use super::command::{COMMANDS, Suggestion};
 use super::state::{GlobalTab, PaneId, UtilTab};
 use super::theme::*;
 
@@ -121,6 +121,23 @@ fn shorten(s: &str, w: usize) -> String {
     }
     let tail: String = s.chars().skip(n - (w - 1)).collect();
     format!("…{tail}")
+}
+
+/// Split the palette's inner width into `(command_width, description_width)`.
+/// The command column is exactly as wide as the longest candidate, so every
+/// description starts at the same column; the description gets whatever
+/// remains, which fits the longest description in the default 72-wide box
+/// (e.g. `silence-detect` + `detect silences [min seconds] [dB modifier]`).
+fn palette_column_widths(items: &[Suggestion], total: usize) -> (usize, usize) {
+    let longest = items
+        .iter()
+        .map(|c| c.value.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let command = longest + 2;
+    let description = total.saturating_sub(command).max(1);
+    (command, description)
 }
 
 fn slider(w: usize, ratio: f64) -> Vec<Span<'static>> {
@@ -1275,14 +1292,13 @@ fn draw_palette(f: &mut Frame, app: &mut App, area: Rect) {
         put(f, app, list.x, list.y + list_h, hint, dim(), None);
         return;
     }
-    let kw = 12usize;
-    let nw = (inner.width as usize).saturating_sub(kw + 2);
+    let (command_w, description_w) = palette_column_widths(&items, inner.width as usize);
     let lines: Vec<Line<'static>> = items
         .iter()
         .map(|c| {
             Line::from(vec![
-                sp(fit(&c.value, nw), fg(app.theme.fg)),
-                sp(format!("  {}", fit(&c.description, kw)), dim()),
+                sp(fit(&c.value, command_w), fg(app.theme.fg)),
+                sp(fit(&c.description, description_w), dim()),
             ])
         })
         .collect();

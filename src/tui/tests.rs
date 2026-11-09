@@ -697,6 +697,34 @@ fn palette_normal_mode_scrolls_and_esc_closes() {
 }
 
 #[test]
+fn the_palette_aligns_all_descriptions_in_one_column() {
+    let mut app = playing_app();
+    app.press_key(Key::char(':'));
+    for character in "si".chars() {
+        app.edit_command(Key::char(character));
+    }
+    let screen = render(&app, 100, 40);
+    // Descriptions must not truncate in the box and must share one column.
+    assert!(
+        screen.contains("detect silences [min seconds] [dB modifier]"),
+        "{screen}"
+    );
+    let desc_columns: Vec<usize> = screen
+        .lines()
+        .filter_map(|line| match line.find("detect silences") {
+            Some(_) => line.find("detect silences"),
+            None => line.find("jump to"),
+        })
+        .collect();
+    assert!(
+        desc_columns.len() >= 2 && desc_columns
+            .iter()
+            .all(|column| *column == desc_columns[0]),
+        "descriptions must share a column, got {desc_columns:?}\n{screen}"
+    );
+}
+
+#[test]
 fn the_browser_starts_in_the_start_dir_without_a_file() {
     let mut app = playing_app();
     app.view.file = None;
