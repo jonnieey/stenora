@@ -1364,15 +1364,32 @@ fn confirm_delete_client<P: Player, S: JobStore, C: Clock>(
 }
 
 fn handle_help_key(app: &mut App, key: Key) {
+    // While editing the search query, keys are text input (j/k type, they
+    // do not scroll); Enter applies, Esc cancels and clears.
+    if app.help_searching() {
+        app.edit_help_search(key);
+        return;
+    }
+    let plain = !key.ctrl && !key.alt;
+    let ctrl_f =
+        key.ctrl && !key.alt && matches!(key.kind, KeyKind::Char('f') | KeyKind::Char('F'));
     match key.kind {
-        KeyKind::Esc => app.toggle_help(),
-        KeyKind::Char('q') | KeyKind::Char('?') => app.toggle_help(),
-        KeyKind::Char('j') | KeyKind::Down => app.scroll_help(1),
-        KeyKind::Char('k') | KeyKind::Up => app.scroll_help(-1),
+        KeyKind::Char('/') if plain => app.open_help_search(),
+        _ if ctrl_f => app.open_help_search(),
+        KeyKind::Esc | KeyKind::Char('q') | KeyKind::Char('?') => {
+            // First Esc clears an applied filter; the next one closes.
+            if !app.clear_help_search() {
+                app.toggle_help()
+            }
+        }
+        KeyKind::Char('j') if plain => app.scroll_help(1),
+        KeyKind::Down => app.scroll_help(1),
+        KeyKind::Char('k') if plain => app.scroll_help(-1),
+        KeyKind::Up => app.scroll_help(-1),
         KeyKind::PageDown => app.scroll_help(PAGE_ROWS as isize),
         KeyKind::PageUp => app.scroll_help(-(PAGE_ROWS as isize)),
-        KeyKind::Char('g') | KeyKind::Home => app.help_edge(false),
-        KeyKind::Char('G') | KeyKind::End => app.help_edge(true),
+        KeyKind::Char('g') | KeyKind::Home if plain => app.help_edge(false),
+        KeyKind::Char('G') | KeyKind::End if plain => app.help_edge(true),
         _ => {}
     }
 }

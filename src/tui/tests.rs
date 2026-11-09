@@ -607,9 +607,80 @@ fn the_help_overlay_scrolls_to_both_edges() {
     let mut app = playing_app();
     app.toggle_help();
     app.help_edge(true);
-    assert!(app.help.expect("help").scroll > 0);
+    assert!(app.help.as_ref().expect("help").scroll > 0);
     app.help_edge(false);
-    assert_eq!(app.help.expect("help").scroll, 0);
+    assert_eq!(app.help.as_ref().expect("help").scroll, 0);
+}
+
+#[test]
+fn help_search_filters_and_highlights() {
+    let mut app = playing_app();
+    app.toggle_help();
+    let unfiltered = ui::help_line_count(&app);
+    assert!(unfiltered > 40);
+
+    app.open_help_search();
+    assert!(app.help_searching());
+    for c in "timestamp".chars() {
+        app.edit_help_search(Key::char(c));
+    }
+    assert_eq!(app.help_search_query(), "timestamp");
+    let filtered = ui::help_line_count(&app);
+    assert!(filtered < unfiltered, "filter should shrink help");
+    assert!(filtered > 0);
+
+    let screen = render(&app, 100, 40);
+    assert!(screen.contains("timestamp"), "search bar shows query\n{screen}");
+    assert!(screen.contains("match"), "search bar shows match count\n{screen}");
+    // A matching line survives; an unrelated section heading does not.
+    assert!(screen.contains("Timestamp") || screen.contains("timestamp"));
+    assert!(!screen.contains("FILE BROWSER"), "unrelated heading filtered\n{screen}");
+}
+
+#[test]
+fn help_search_enter_applies_and_esc_clears_then_closes() {
+    let mut app = playing_app();
+    app.toggle_help();
+    // '/' opens, Ctrl+F also opens.
+    super::handle_help_key(&mut app, Key::char('/'));
+    assert!(app.help_searching());
+    for c in "mouse".chars() {
+        app.edit_help_search(Key::char(c));
+    }
+    // Enter applies: input closes, filter stays.
+    super::handle_help_key(&mut app, Key::plain(KeyKind::Enter));
+    assert!(!app.help_searching());
+    assert_eq!(app.help_search_query(), "mouse");
+    let screen = render(&app, 100, 40);
+    assert!(screen.contains("mouse capture"), "filtered line visible\n{screen}");
+    // Esc clears the filter first, help stays open.
+    super::handle_help_key(&mut app, Key::plain(KeyKind::Esc));
+    assert!(app.help.is_some());
+    assert_eq!(app.help_search_query(), "");
+    // Next Esc closes help.
+    super::handle_help_key(&mut app, Key::plain(KeyKind::Esc));
+    assert!(app.help.is_none());
+
+    // Ctrl+F opens from a fresh help overlay.
+    app.toggle_help();
+    super::handle_help_key(
+        &mut app,
+        Key {
+            kind: KeyKind::Char('f'),
+            ctrl: true,
+            alt: false,
+            shift: false,
+        },
+    );
+    assert!(app.help_searching());
+    // Esc while editing cancels and clears, help stays open.
+    for c in "seek".chars() {
+        app.edit_help_search(Key::char(c));
+    }
+    super::handle_help_key(&mut app, Key::plain(KeyKind::Esc));
+    assert!(app.help.is_some());
+    assert!(!app.help_searching());
+    assert_eq!(app.help_search_query(), "");
 }
 
 #[test]

@@ -31,7 +31,7 @@ Two presets in `keybind.toml` (`preset = "vim"` default, `"classic"` historical)
 | command (`:`) | `:` | Command line (below) |
 | search (`/`) | `/` | Incremental filter of the queue/recent panes; `Esc` clears |
 
-A prefix (`T`, `z`, `g`) opens the which-key bar listing valid continuations; `Esc` cancels. A count repeats a motion (`3h` jumps back three steps, `10]` ten silences). `?` lists every mode, key sequence and command. Individual `[keys]` overrides beat the preset; an empty action unbinds; bad sequences are reported by `config check` and on screen start.
+A prefix (`T`, `z`, `g`) opens the which-key bar listing valid continuations; `Esc` cancels. A count repeats a motion (`3h` jumps back three steps, `10]` ten silences). `?` lists every mode, key sequence and command. Inside help, `/` or `Ctrl+F` opens a case-insensitive search: typing live-filters the help to matching lines (keeping their section heading) and highlights every match, `Enter` applies the filter so `j`/`k` scroll it, `Esc` clears the filter (a second `Esc` closes help). Individual `[keys]` overrides beat the preset; an empty action unbinds; bad sequences are reported by `config check` and on screen start.
 
 ### Reference vim keys (abridged — press `?` for the full table)
 

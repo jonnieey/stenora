@@ -308,10 +308,15 @@ impl Default for PanelsView {
     }
 }
 
-/// Help-overlay scroll state.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Help-overlay scroll and search state. `search` holds the query while
+/// `searching` is true the input line is being edited; a non-empty query
+/// filters (and highlights) the help lines even after the input is closed
+/// with Enter, until Esc clears it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HelpOverlay {
     pub scroll: usize,
+    pub search: TextInput,
+    pub searching: bool,
 }
 
 /// The application state the event loop owns.
@@ -1724,6 +1729,74 @@ impl App {
             None => Some(HelpOverlay::default()),
         };
         self.dirty = true;
+    }
+
+    /// Whether the help search input is being edited.
+    pub fn help_searching(&self) -> bool {
+        self.help.as_ref().is_some_and(|help| help.searching)
+    }
+
+    /// The current help search query (empty when unfiltered).
+    pub fn help_search_query(&self) -> &str {
+        self.help
+            .as_ref()
+            .map(|help| help.search.text())
+            .unwrap_or_default()
+    }
+
+    /// Open the help search input (`/` or Ctrl+F), keeping any query so it
+    /// can be edited in place.
+    pub fn open_help_search(&mut self) {
+        if let Some(help) = self.help.as_mut() {
+            let query = help.search.text().to_string();
+            help.search.begin(&query);
+            help.searching = true;
+            help.scroll = 0;
+            self.dirty = true;
+        }
+    }
+
+    /// Feed one key to the help search input. Enter keeps the filter and
+    /// returns to scrolling; Esc cancels and clears the filter.
+    pub fn edit_help_search(&mut self, key: Key) -> InputEdit {
+        let outcome = match self.help.as_mut() {
+            Some(help) => {
+                let outcome = help.search.edit(key);
+                match outcome {
+                    InputEdit::Cancel => {
+                        help.search.begin("");
+                        help.searching = false;
+                        help.scroll = 0;
+                    }
+                    InputEdit::Submit => {
+                        help.searching = false;
+                        help.scroll = 0;
+                    }
+                    InputEdit::Edited | InputEdit::Complete => {
+                        help.scroll = 0;
+                    }
+                }
+                outcome
+            }
+            None => InputEdit::Edited,
+        };
+        self.dirty = true;
+        outcome
+    }
+
+    /// Clear the help search filter, staying in the overlay. Returns true
+    /// when a filter was active (so Esc clears before it closes help).
+    pub fn clear_help_search(&mut self) -> bool {
+        match self.help.as_mut() {
+            Some(help) if help.searching || !help.search.text().is_empty() => {
+                help.search.begin("");
+                help.searching = false;
+                help.scroll = 0;
+                self.dirty = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Scroll the help overlay.

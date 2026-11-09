@@ -1534,24 +1534,170 @@ fn draw_clients(f: &mut Frame, app: &mut App, area: Rect) {
 fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
     app.hits.clear();
     let rows = help_lines(app);
-    let r = centered(area, 84, (rows.len() as u16 + 4).min(area.height));
+    let query = app.help_search_query().to_string();
+    let searching = app.help_searching();
+    let (rows, matches) = filter_help_lines(rows, &query);
+    let search_row = u16::from(searching || !query.is_empty());
+    let r = centered(
+        area,
+        84,
+        (rows.len() as u16 + search_row + 4).min(area.height),
+    );
     app.help_rect = Some(r);
     let inner = overlay_block(f, app, r, "Keyboard");
     if inner.height == 0 {
         return;
     }
-    let scroll = app.help.map(|help| help.scroll).unwrap_or(0);
+    let (search_rect, list_rect) = if search_row > 0 && inner.height > 0 {
+        (
+            Some(Rect::new(inner.x, inner.y, inner.width, 1)),
+            Rect::new(
+                inner.x,
+                inner.y + 1,
+                inner.width,
+                inner.height.saturating_sub(1),
+            ),
+        )
+    } else {
+        (None, inner)
+    };
+    if let Some(rect) = search_rect {
+        draw_help_search_line(f, app, rect, &query, matches, searching);
+    }
+    if list_rect.height == 0 {
+        return;
+    }
+    let scroll = app
+        .help
+        .as_ref()
+        .map(|help| help.scroll)
+        .unwrap_or(0)
+        .min(rows.len().saturating_sub(1));
     let visible: Vec<Line<'static>> = rows
         .into_iter()
         .skip(scroll)
-        .take(inner.height as usize)
+        .take(list_rect.height as usize)
         .collect();
-    f.render_widget(Paragraph::new(visible), inner);
+    f.render_widget(Paragraph::new(visible), list_rect);
+}
+
+fn draw_help_search_line(
+    f: &mut Frame,
+    app: &App,
+    rect: Rect,
+    query: &str,
+    matches: usize,
+    searching: bool,
+) {
+    let count = if query.is_empty() {
+        String::new()
+    } else {
+        format!("{matches} match{}   ", if matches == 1 { "" } else { "es" })
+    };
+    let hint = if searching {
+        "enter apply   esc cancel"
+    } else {
+        "/ edit   esc clear"
+    };
+    if searching {
+        let help = app.help.as_ref();
+        let text = help.map(|help| help.search.text()).unwrap_or(query);
+        let cursor = help.map(|help| help.search.cursor()).unwrap_or(text.len());
+        let cursor = cursor.min(text.len());
+        let line = Line::from(vec![
+            sp("/", bold(CYAN)),
+            sp(text[..cursor].to_string(), fg(app.theme.fg)),
+            sp("|", bold(CYAN)),
+            sp(text[cursor..].to_string(), fg(app.theme.fg)),
+            sp(format!("    {count}{hint}"), dim()),
+        ]);
+        f.set_cursor_position((rect.x + 1 + cursor as u16, rect.y));
+        f.render_widget(Paragraph::new(line), rect);
+    } else {
+        let line = Line::from(vec![
+            sp("/", bold(CYAN)),
+            sp(query.to_string(), fg(app.theme.fg)),
+            sp(format!("    {count}{hint}"), dim()),
+        ]);
+        f.render_widget(Paragraph::new(line), rect);
+    }
+}
+
+/// Case-insensitive substring filter over help lines: keeps matching body
+/// lines plus the heading governing each match (so context survives), drops
+/// blank lines, and highlights every occurrence. Returns the filtered lines
+/// and the number of matching body lines.
+fn filter_help_lines(rows: Vec<Line<'static>>, query: &str) -> (Vec<Line<'static>>, usize) {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return (rows, 0);
+    }
+    let is_heading = |line: &Line<'static>| {
+        let text = line.to_string();
+        !text.is_empty() && !text.starts_with(' ')
+    };
+    let matches = |line: &Line<'static>| line.to_string().to_lowercase().contains(&needle);
+    // A heading survives iff a body line under it matches.
+    let mut keep_heading = vec![false; rows.len()];
+    let mut current: Option<usize> = None;
+    for (index, line) in rows.iter().enumerate() {
+        if is_heading(line) {
+            current = Some(index);
+        } else if matches(line) {
+            if let Some(heading) = current {
+                keep_heading[heading] = true;
+            }
+        }
+    }
+    let mut matches_count = 0;
+    let mut out: Vec<Line<'static>> = Vec::new();
+    for (index, line) in rows.into_iter().enumerate() {
+        let text = line.to_string();
+        if is_heading(&line) {
+            if keep_heading[index] {
+                out.push(line);
+            }
+        } else if matches(&line) {
+            matches_count += 1;
+            out.push(highlight_line(text, &needle));
+        }
+    }
+    (out, matches_count)
+}
+
+/// Rebuild one help line with every case-insensitive occurrence of `needle`
+/// (already lowercased) shown in the highlight chip.
+fn highlight_line(text: String, needle: &str) -> Line<'static> {
+    let lower = text.to_lowercase();
+    // Lowercasing can change byte lengths for a few code points; then the
+    // offsets into the original text would be wrong, so skip highlighting.
+    if lower.len() != text.len() || needle.len() != needle.to_lowercase().len() {
+        return Line::from(sp(text, fg(FG)));
+    }
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut start = 0;
+    while let Some(found) = lower[start..].find(needle) {
+        let at = start + found;
+        if at > start {
+            spans.push(sp(text[start..at].to_string(), fg(FG)));
+        }
+        spans.push(sp(text[at..at + needle.len()].to_string(), chip(YELLOW)));
+        start = at + needle.len();
+    }
+    if start < text.len() {
+        spans.push(sp(text[start..].to_string(), fg(FG)));
+    }
+    if spans.is_empty() {
+        spans.push(sp(text, fg(FG)));
+    }
+    Line::from(spans)
 }
 
 /// Number of lines in the help content, used to bound scrolling.
+/// With a search filter active this is the filtered count.
 pub(crate) fn help_line_count(app: &App) -> usize {
-    help_lines(app).len()
+    let rows = help_lines(app);
+    filter_help_lines(rows, app.help_search_query()).0.len()
 }
 
 fn help_lines(app: &App) -> Vec<Line<'static>> {
@@ -1589,6 +1735,11 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
         body("  VISUAL   selection mode".to_string()),
         body("  COMMAND  : command palette".to_string()),
         body("  SEARCH   / filter the queue, recent and file lists".to_string()),
+        body(String::new()),
+        heading("HELP SEARCH"),
+        body("  / or ctrl+f        search this help (case-insensitive, live filter + highlight)".to_string()),
+        body("  enter / esc        enter applies the filter, esc cancels and clears it".to_string()),
+        body("  esc (filter shown) clear the filter; esc again closes help".to_string()),
         body(String::new()),
         heading("COMMAND PALETTE"),
         body("  insert mode       type; enter accepts the highlighted suggestion, then enter again runs it".to_string()),
