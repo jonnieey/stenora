@@ -131,3 +131,5 @@ same policy without hardware.
 No physical pedal is attached to the development machine used for this
 ticket; the hardware steps that need a real pedal are listed in the ticket's
 comments.
+
+> **Next:** [LibreOffice integration](libreoffice-integration.md) — what the session lets Writer do — then [Extension and monitoring](extension-and-monitoring.md), and the full byte-level contract in [protocol.md](protocol.md).

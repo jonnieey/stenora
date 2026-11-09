@@ -884,3 +884,5 @@ speakers, pedals, invoices, clients and the shortcut reads).
   80 corpus cases, compares every reply byte, checks the recorded
   `method_calls` against dispatched actions, and additionally asserts the
   document update and load target for the linking cases.
+
+> **Next:** refer back to [LibreOffice integration](libreoffice-integration.md) for the usage-level view, [Extension and monitoring](extension-and-monitoring.md) for the added macros, and [Development](development.md) for how the corpus stays honest.
