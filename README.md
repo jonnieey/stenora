@@ -107,7 +107,7 @@ play | pause | play-pause | stop
 seek POSITION              e.g. `seek 1:02:03.5`
 jump OFFSET                e.g. `jump -4`
 back [SECONDS] | forward [SECONDS]
-rate SPEED                 e.g. `rate 1.5`; `rate +0.25` steps
+rate SPEED                 e.g. `rate 1.5`; `rate +0.10` steps
 faster | slower | normal
 volume N | volume +N | volume -N | volume-up | volume-down
 mute [on|off|toggle]

@@ -21,7 +21,7 @@ pub const MIN_RATE: f64 = 0.1;
 pub const MAX_RATE: f64 = 4.0;
 
 /// One `faster`/`slower` notch.
-pub const DEFAULT_RATE_STEP: f64 = 0.25;
+pub const DEFAULT_RATE_STEP: f64 = 0.10;
 
 /// One playback command.
 ///
@@ -870,10 +870,10 @@ mod tests {
         assert_eq!(action("speed 0.75"), Action::SetRate { rate: 0.75 });
         assert_eq!(action("rate +0.25"), Action::AdjustRate { delta: 0.25 });
         assert_eq!(action("rate -0.5"), Action::AdjustRate { delta: -0.5 });
-        assert_eq!(action("faster"), Action::AdjustRate { delta: 0.25 });
-        assert_eq!(action("slower"), Action::AdjustRate { delta: -0.25 });
-        assert_eq!(action("speed-up"), Action::AdjustRate { delta: 0.25 });
-        assert_eq!(action("speed-down"), Action::AdjustRate { delta: -0.25 });
+        assert_eq!(action("faster"), Action::AdjustRate { delta: 0.10 });
+        assert_eq!(action("slower"), Action::AdjustRate { delta: -0.10 });
+        assert_eq!(action("speed-up"), Action::AdjustRate { delta: 0.10 });
+        assert_eq!(action("speed-down"), Action::AdjustRate { delta: -0.10 });
         assert_eq!(action("normal"), Action::SetRate { rate: 1.0 });
         assert_eq!(action("reset-speed"), Action::SetRate { rate: 1.0 });
     }

@@ -16,7 +16,7 @@ use std::fmt;
 
 use crossterm::event::{KeyCode as TerminalKeyCode, KeyEvent, KeyModifiers};
 
-use crate::action::{parse_action, Action, ActionDefaults};
+use crate::action::{parse_action, Action, ActionDefaults, DEFAULT_RATE_STEP};
 use crate::config::KeybindPreset;
 use crate::style::StampKind;
 use crate::tui::{GlobalTab, PaneId};
@@ -1330,10 +1330,10 @@ mod tests {
                 "-",
                 KeyAction::Playback(Action::AdjustVolume { delta: -20 }),
             ),
-            (">", KeyAction::Playback(Action::AdjustRate { delta: 0.25 })),
+            (">", KeyAction::Playback(Action::AdjustRate { delta: DEFAULT_RATE_STEP })),
             (
                 "<",
-                KeyAction::Playback(Action::AdjustRate { delta: -0.25 }),
+                KeyAction::Playback(Action::AdjustRate { delta: -DEFAULT_RATE_STEP }),
             ),
             ("o", KeyAction::Playback(Action::InstantLoop { seconds: Secs::new(10.0) })),
             ("e", KeyAction::Screen(ScreenAction::CycleEq)),
