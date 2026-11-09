@@ -417,14 +417,17 @@ fn panel_app() -> App {
                 QueueEntry {
                     filename: PathBuf::from("/media/first-interview.flac"),
                     status: Some(JobStatus::Finished),
+                    client_id: 0,
                 },
                 QueueEntry {
                     filename: PathBuf::from("/media/second-interview.flac"),
                     status: Some(JobStatus::InProgress),
+                    client_id: 0,
                 },
                 QueueEntry {
                     filename: PathBuf::from("/media/third-interview.flac"),
                     status: None,
+                    client_id: 0,
                 },
             ],
             position: 2,
@@ -1266,6 +1269,7 @@ fn stamped_app() -> App {
             resolution,
             position_ms: app.view.position_ms,
             clients: vec![],
+            client: None,
         },
     );
     app
@@ -1283,7 +1287,10 @@ fn the_stamps_overlay_shows_the_resolved_format() {
     assert!(screen.contains("[ e.g. Arial ]"), "{screen}");
     assert!(screen.contains("[ e.g. #FFFFFF ▾ ]"), "{screen}");
     assert!(screen.contains("[ 1 ▾ ]"), "{screen}");
-    assert!(screen.contains("space cycles ▾ fields · u/a on Save fields"), "{screen}");
+    assert!(
+        screen.contains("space cycles ▾ fields · u/a on Save fields"),
+        "{screen}"
+    );
     assert!(screen.contains("Preview:"), "{screen}");
     assert_snapshot("stamps-seeded-100x40.txt", &screen);
 
@@ -1304,6 +1311,7 @@ fn the_stamps_overlay_shows_the_resolved_format() {
             resolution,
             position_ms: app.view.position_ms,
             clients: vec![],
+            client: None,
         },
     );
     app.open_stamps(crate::style::StampKind::Unclear);
@@ -1385,7 +1393,10 @@ fn the_stamp_form_names_invalid_fields_and_saves_valid_ones() {
     form.error = Some(error);
     app.stamp_form = Some(form);
     let screen = render(&app, 100, 40);
-    assert!(screen.contains("error: Delimiter must be exactly 1 character"), "{screen}");
+    assert!(
+        screen.contains("error: Delimiter must be exactly 1 character"),
+        "{screen}"
+    );
     assert!(!screen.contains("Stamp_delimiter"), "{screen}");
     assert!(screen.contains("●"), "dirty dot on edit\n{screen}");
 
@@ -1433,9 +1444,10 @@ fn stamps_keys_do_not_collide_with_the_t_and_u_timestamp_prefixes() {
         StampKind::User2,
         StampKind::User3,
     ];
-    assert!(kinds.iter().all(|kind| kind.style_type()
-        != crate::style::StyleType::Timestamp
-        || *kind == crate::style::StampKind::Standard));
+    assert!(kinds.iter().all(
+        |kind| kind.style_type() != crate::style::StyleType::Timestamp
+            || *kind == crate::style::StampKind::Standard
+    ));
     // ':' opens the command palette; stamps is command-only (no new global
     // bindings), so the t/u/T prefixes keep resolving as timestamp actions.
     let app = base_app();
@@ -1626,4 +1638,212 @@ fn the_s_key_toggles_silence_jump_from_the_keyboard() {
             count: 1,
         }
     );
+}
+
+#[test]
+fn assigned_rows_show_the_client_chip_and_unassigned_show_nothing() {
+    use crate::engine::Event;
+    use crate::style::ClientOption;
+
+    let mut app = panel_app();
+    app.clients = vec![ClientOption {
+        client_id: 3,
+        name: "Acme".to_string(),
+    }];
+    // Mark the second queue entry and the first recent entry assigned.
+    app.panels.queue[1].client_id = 3;
+    app.panels.recent[0].client_id = 3;
+
+    app.focus_util(UtilTab::Queue);
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("#3 Acme"), "queue chip missing\n{screen}");
+    assert_snapshot("panels-queue-assigned-100x30.txt", &screen);
+    // Unassigned queue rows show no chip and no placeholder dash.
+    assert!(
+        !screen.contains("—"),
+        "unassigned must show nothing\n{screen}"
+    );
+
+    app.focus(Pane::Recent);
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("#3 Acme"), "recent chip missing\n{screen}");
+
+    // Files tab carries the same chips.
+    app.set_global(GlobalTab::Files);
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("#3 Acme"), "files chip missing\n{screen}");
+    assert_snapshot("tab-files-assigned-100x30.txt", &screen);
+
+    // ClientAssigned updates the inline copies immediately.
+    app.apply_event(&Event::ClientAssigned {
+        client_id: 3,
+        name: "Acme".to_string(),
+        path: "/media/third-interview.flac".to_string(),
+    });
+    assert_eq!(app.panels.queue[2].client_id, 3);
+}
+
+#[test]
+fn stamps_title_carries_the_current_client_and_plain_when_unassigned() {
+    use crate::engine::{Event, StyleView};
+    use crate::style::{ClientOption, StampKind, StyleResolution, StyleType};
+
+    let mut app = stamped_app();
+    app.open_stamps(StampKind::Standard);
+    let screen = render(&app, 100, 40);
+    assert!(screen.contains("Stamps · Timestamp"), "{screen}");
+    assert!(
+        !screen.contains("#3 Acme"),
+        "unassigned title must be plain\n{screen}"
+    );
+
+    // The engine reports the current job's client on the Styles view.
+    let resolution: StyleResolution = StyleResolution {
+        style: app.style_views[&StampKind::Standard]
+            .resolution
+            .style
+            .clone(),
+        style_type: StyleType::Timestamp,
+        style_id: Some(2),
+        resolved_from: crate::style::ResolvedFrom::Override,
+        fallbacks: vec![],
+    };
+    app.apply_event(&Event::Styles {
+        view: StyleView {
+            kind: StampKind::Standard,
+            resolution,
+            position_ms: app.view.position_ms,
+            clients: vec![ClientOption {
+                client_id: 3,
+                name: "Acme".to_string(),
+            }],
+            client: Some(ClientOption {
+                client_id: 3,
+                name: "Acme".to_string(),
+            }),
+        },
+    });
+    assert_eq!(app.current_client.as_ref().map(|c| c.client_id), Some(3));
+    let screen = render(&app, 100, 40);
+    assert!(
+        screen.contains("Stamps · Timestamp · #3 Acme"),
+        "assigned title must carry the client\n{screen}"
+    );
+    assert_snapshot("stamps-seeded-assigned-100x40.txt", &screen);
+}
+
+#[test]
+fn client_assign_palette_and_c_key_cycle_assign_and_unassign() {
+    use crate::action::ActionDefaults;
+    use crate::engine::{Command, Engine};
+    use crate::player::FakePlayer;
+    use crate::store::SqliteJobStore;
+
+    // Palette parsing.
+    let parsed = super::command::parse(
+        "client assign 3 /media/song.mp3",
+        &ActionDefaults::default(),
+    )
+    .expect("assign parse");
+    assert!(matches!(
+        parsed,
+        super::command::UiCommand::ClientAssign { ref client, ref files }
+            if client == "3" && files.len() == 1
+    ));
+    let parsed = super::command::parse(
+        "client assign \"Acme Audio\" /media/song.mp3 /media/other.mp3",
+        &ActionDefaults::default(),
+    )
+    .expect("quoted assign parse");
+    assert!(matches!(
+        parsed,
+        super::command::UiCommand::ClientAssign { ref client, ref files }
+            if client == "Acme Audio" && files.len() == 2
+    ));
+    let parsed = super::command::parse(
+        "client unassign /media/song.mp3",
+        &ActionDefaults::default(),
+    )
+    .expect("unassign parse");
+    assert!(matches!(
+        parsed,
+        super::command::UiCommand::ClientUnassign { ref files } if files.len() == 1
+    ));
+
+    // `C` is bound to assign-client and the help documents it.
+    let app = base_app();
+    assert!(app
+        .keymap
+        .bindings()
+        .any(|(_, seq, action)| { seq.to_string() == "C" && action.label() == "assign-client" }));
+    let screen = {
+        let mut help = playing_app();
+        help.toggle_help();
+        render(&help, 100, 100)
+    };
+    assert!(
+        screen.contains(":client assign"),
+        "help must document palette\n{screen}"
+    );
+    assert!(screen.contains("C"), "help must document the key\n{screen}");
+
+    // Cycle behaviour against a real store.
+    let directory = tempfile::TempDir::new().expect("temp dir");
+    let path = directory.path().join("stenora.db");
+    let store = SqliteJobStore::open(&path).expect("store");
+    let mut engine = Engine::with_jobs(
+        FakePlayer::new(),
+        100,
+        store,
+        crate::clock::SystemClock::new(),
+        crate::engine::EngineSettings::default(),
+    );
+    // The engine's style/admin store is a second read-write connection to
+    // the same file, so the engine sees its own client writes via WAL.
+    engine.set_style_store(Box::new(SqliteJobStore::open(&path).expect("style store")));
+    engine
+        .handle(Command::AddClient {
+            name: "One".to_string(),
+        })
+        .expect("add one");
+    engine
+        .handle(Command::AddClient {
+            name: "Two".to_string(),
+        })
+        .expect("add two");
+
+    // Seed the engine queue with the same three files the panel shows, so
+    // refresh_lists (which replaces the panel from the engine) keeps them.
+    for queued in [
+        "/media/first-interview.flac",
+        "/media/second-interview.flac",
+        "/media/third-interview.flac",
+    ] {
+        engine
+            .handle(Command::Action(crate::action::Action::QueueAdd {
+                paths: vec![PathBuf::from(queued)],
+            }))
+            .expect("queue add");
+    }
+
+    let mut app = panel_app();
+    let clients = engine.handle(Command::Clients).expect("clients");
+    app.apply_events(&clients);
+    assert_eq!(app.clients.len(), 2);
+    app.focus_util(UtilTab::Queue);
+    // Select the third (unassigned) entry.
+    app.panels.queue_selected = 2;
+
+    super::assign_selected_client(&mut engine, &mut app).expect("first C");
+    // The engine auto-creates the job row; refresh pulls the chip back.
+    super::refresh_lists(&mut engine, &mut app, true).expect("refresh");
+    assert_eq!(app.panels.queue[2].client_id, 1);
+
+    super::assign_selected_client(&mut engine, &mut app).expect("second C cycles");
+    super::refresh_lists(&mut engine, &mut app, true).expect("refresh");
+    assert_eq!(app.panels.queue[2].client_id, 2);
+
+    super::assign_selected_client(&mut engine, &mut app).expect("third C unassigns");
+    super::refresh_lists(&mut engine, &mut app, true).expect("refresh");
+    assert_eq!(app.panels.queue[2].client_id, 0);
 }

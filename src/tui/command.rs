@@ -56,6 +56,15 @@ pub enum UiCommand {
     },
     /// Manage clients (`:clients`).
     Clients,
+    /// Assign files to a client (`:client assign <id/name> <file>...`).
+    ClientAssign {
+        client: String,
+        files: Vec<PathBuf>,
+    },
+    /// Unassign files (`:client unassign <file>...`).
+    ClientUnassign {
+        files: Vec<PathBuf>,
+    },
     /// Leave the screen.
     Quit,
 }
@@ -96,6 +105,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("mouse", "enable, disable or toggle mouse capture"),
     ("stamps", "show timestamp format and create custom styles"),
     ("clients", "list, add, rename or delete clients"),
+    ("client", "assign or unassign files to a client"),
     ("quit", "leave the screen"),
     ("play", "start or resume playback"),
     ("pause", "pause playback"),
@@ -135,6 +145,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("queue-random", "play the queue at random"),
     ("delete-job", "delete a job record"),
     ("mark-finished", "mark the current job finished"),
+];
+
+const CLIENT_SUBCOMMANDS: &[(&str, &str)] = &[
+    (
+        "assign",
+        "assign files to a client: assign <id/name> <file>...",
+    ),
+    ("unassign", "unassign files: unassign <file>..."),
 ];
 
 const QUEUE_SUBCOMMANDS: &[(&str, &str)] = &[
@@ -254,7 +272,8 @@ pub fn parse(line: &str, defaults: &ActionDefaults) -> Result<UiCommand, String>
             ok_exact(&words, 2, UiCommand::Mouse(mode))
         }
         "stamps" => parse_stamps(&words),
-        "clients" => no_args(&words, UiCommand::Clients),
+        "clients" if words.len() == 1 => no_args(&words, UiCommand::Clients),
+        "clients" | "client" => parse_client(&words),
         "queue" => parse_queue(&words),
         "delete" => {
             let path = if words.len() > 1 {
@@ -342,6 +361,48 @@ fn parse_stamps(words: &[String]) -> Result<UiCommand, String> {
                 action: StampsAction::Show,
             })
         }
+    }
+}
+
+fn parse_client(words: &[String]) -> Result<UiCommand, String> {
+    // `:client`/`?:clients` with no subcommand opens the `:clients` window.
+    if words.len() == 1 {
+        return Ok(UiCommand::Clients);
+    }
+    let subcommand = words[1].to_ascii_lowercase();
+    match subcommand.as_str() {
+        "assign" => {
+            let Some(client) = words.get(2) else {
+                return Err(
+                    "client assign needs a client id or name and at least one file, e.g. :client assign 3 song.mp3"
+                        .to_string(),
+                );
+            };
+            if words.len() < 4 {
+                return Err(
+                    "client assign needs at least one file, e.g. :client assign 3 song.mp3"
+                        .to_string(),
+                );
+            }
+            Ok(UiCommand::ClientAssign {
+                client: client.clone(),
+                files: words[3..].iter().map(|path| expand_path(path)).collect(),
+            })
+        }
+        "unassign" => {
+            if words.len() < 3 {
+                return Err(
+                    "client unassign needs at least one file, e.g. :client unassign song.mp3"
+                        .to_string(),
+                );
+            }
+            Ok(UiCommand::ClientUnassign {
+                files: words[2..].iter().map(|path| expand_path(path)).collect(),
+            })
+        }
+        other => Err(format!(
+            "unknown client subcommand {other:?}; use assign or unassign"
+        )),
     }
 }
 
@@ -493,6 +554,7 @@ pub fn suggestions(line: &str, cursor: usize) -> Vec<Suggestion> {
 
     match words[0].to_ascii_lowercase().as_str() {
         "queue" if words.len() == 1 => matching(token, QUEUE_SUBCOMMANDS),
+        "client" | "clients" if words.len() == 1 => matching(token, CLIENT_SUBCOMMANDS),
         "eq" | "equaliser" | "equalizer" if words.len() == 1 => matching(token, EQ_SUBCOMMANDS),
         "queue" if words.len() == 2 && matches!(words[1].as_str(), "add" | "remove") => {
             path_suggestions(token)

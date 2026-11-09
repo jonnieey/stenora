@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use rusqlite::Connection;
 use stenora::domain::{Job, JobStore};
 use stenora::store::SqliteJobStore;
 use tempfile::TempDir;
@@ -67,7 +68,7 @@ fn client_help_lists_the_operations() {
     let output = home.run(&["client", "--help"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let text = stdout(&output);
-    for verb in ["add", "list", "rename", "delete"] {
+    for verb in ["add", "list", "rename", "delete", "assign", "unassign"] {
         assert!(text.contains(verb), "{text}");
     }
 }
@@ -210,5 +211,118 @@ fn list_is_read_only_safe_and_creates_nothing() {
     assert!(
         !home.default_database().exists(),
         "list must not create the database"
+    );
+}
+
+#[test]
+fn assign_by_id_and_name_set_the_same_client_and_print_each_mapping() {
+    let home = Home::new();
+    assert!(home.run(&["client", "add", "Acme Audio"]).status.success());
+
+    let by_id = home.run(&[
+        "client",
+        "assign",
+        "1",
+        "/media/song.mp3",
+        "/media/other.mp3",
+    ]);
+    assert!(by_id.status.success(), "{}", stderr(&by_id));
+    let out = stdout(&by_id);
+    assert!(
+        out.contains("#1 Acme Audio \u{2192} /media/song.mp3"),
+        "{out}"
+    );
+    assert!(
+        out.contains("#1 Acme Audio \u{2192} /media/other.mp3"),
+        "{out}"
+    );
+
+    let by_name = home.run(&["client", "assign", "acme audio", "/media/song.mp3"]);
+    assert!(by_name.status.success(), "{}", stderr(&by_name));
+
+    let store = SqliteJobStore::open(&home.default_database()).expect("store");
+    for audio in ["/media/song.mp3", "/media/other.mp3"] {
+        let job = store.job(Path::new(audio)).expect("job").expect("exists");
+        assert_eq!(job.client_id, 1, "{audio}");
+        // Auto-created like a real job.
+        assert_eq!(job.status.code(), 0);
+        assert_eq!(job.style_id, 0);
+        assert_eq!(job.start_date.len(), 8);
+    }
+
+    let help = home.run(&["client", "assign", "--help"]);
+    assert!(help.status.success(), "{}", stderr(&help));
+    let text = stdout(&help);
+    assert!(text.contains("ID_OR_NAME"), "{text}");
+    assert!(text.contains("FILE"), "{text}");
+
+    let unknown = home.run(&["client", "assign", "Nobody", "/media/song.mp3"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(
+        stderr(&unknown).contains("not found"),
+        "{}",
+        stderr(&unknown)
+    );
+}
+
+#[test]
+fn unassign_nulls_the_column_and_unknown_files_fail_per_file() {
+    let home = Home::new();
+    assert!(home.run(&["client", "add", "Acme"]).status.success());
+    assert!(home
+        .run(&[
+            "client",
+            "assign",
+            "1",
+            "/media/song.mp3",
+            "/media/other.mp3"
+        ])
+        .status
+        .success());
+
+    let unassigned = home.run(&["client", "unassign", "/media/song.mp3"]);
+    assert!(unassigned.status.success(), "{}", stderr(&unassigned));
+    assert!(
+        stdout(&unassigned).contains("/media/song.mp3 \u{2192} (unassigned)"),
+        "{}",
+        stdout(&unassigned)
+    );
+
+    let connection = Connection::open(home.default_database()).expect("db");
+    let is_null: i64 = connection
+        .query_row(
+            "SELECT Client_id IS NULL FROM Stenora WHERE AudioFile = '/media/song.mp3'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("raw");
+    assert_eq!(is_null, 1, "unassign must NULL the column");
+
+    // TUI/CLI chips for unassigned rows show nothing: the job reads back as 0.
+    let store = SqliteJobStore::open(&home.default_database()).expect("store");
+    assert_eq!(
+        store
+            .job(Path::new("/media/song.mp3"))
+            .expect("job")
+            .expect("exists")
+            .client_id,
+        0
+    );
+    assert_eq!(
+        store
+            .job(Path::new("/media/other.mp3"))
+            .expect("job")
+            .expect("exists")
+            .client_id,
+        1,
+        "earlier files are not rolled back"
+    );
+
+    let missing = home.run(&["client", "unassign", "/media/missing.mp3"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        stderr(&missing).contains("no job record"),
+        "{}",
+        stderr(&missing)
     );
 }

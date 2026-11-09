@@ -1,0 +1,40 @@
+  1 Transcription   2 Files   3 Settings   4 About                               vim-like: NORMAL ▾
+────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ▤ interview.flac                                                                                 │
+│  ▶   ▮╭ Stamps · Timestamp · #3 Acme ────────────────────────────────────────────────────╮  2.6% │
+│▁  ┃   │ j/k move · i edit · Enter save · Esc close                                       │   ▁▃▅▆│
+│█▇▆┃▃▃▃│                                                                                  │▃▄▇████│
+│▇  ┃   │ TEXT                                                                             │   ▇▅▃▂│
+╰───────│ > Prefix      [ ( ] |   Suffix      [ ) ]                                        │───────╯
+╭─ ⓘ Sta│   Delimiter   [ : ]                                                              │ ◉  ▾ ─╮
+│ Mode: │                                                                                  │       │
+│ State:│ STYLE                                                                            │       │
+│ Extens│   Weight      [ Normal ▾ ] |   Slant       [ Normal ▾ ]                          │       │
+│ Messag│   Underline   [ Normal ▾ ] |   Font        [ e.g. Arial ]                        │       │
+│       │   Font size   [ 0 ]                                                              │       │
+│ Panes:│                                                                                  │       │
+│       │ COLOURS                                                                          │       │
+│       │   Text colour [ e.g. #FFFFFF ▾ ] |   Background  [ e.g. #000000 ▾ ]              │       │
+│       │                                                                                  │       │
+│       │ TIME FORMAT                                                                      │       │
+│       │   Format      [ 1 ▾ ] |   H:M format  [ 0 ▾ ]                                    │       │
+│       │   Precision   [ 1 ]                                                              │       │
+│       │                                                                                  │       │
+│       │ SAVE                                                                             │       │
+│       │   Use now     [ on ▾ ] |   Assign to   [ off ▾ ]                                 │       │
+│       │                                                                                  │       │
+│       │ space cycles ▾ fields · u/a on Save fields                                       │       │
+│       │ Preview: (00:01:33) · (00:00:00) · (01:02:03)                                    │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│                                                          ││                                      │
+│                                                          ││                                      │
+│                                                          ││                                      │
+│                                                          ││                                      │
+│                                                          ││                                      │
+│                                                          ││                                      │
+│  ?  for help   :  for command menu                       ││                                      │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
+  NORMAL    Space  Play/Pause   s  Stop   H/L  Seek   j/k  Move         ◉ Status  ◉ Recent  ● Ready

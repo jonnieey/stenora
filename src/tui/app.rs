@@ -124,6 +124,8 @@ pub struct FileRow {
     pub position: String,
     pub status: String,
     pub current: bool,
+    /// The job's client for the `#id Name` chip; `None` shows nothing.
+    pub client: Option<crate::style::ClientOption>,
 }
 
 /// Everything the transport screen displays.
@@ -371,6 +373,9 @@ pub struct App {
     pub clients_rect: Option<Rect>,
     /// A client id to select on the next refreshed list.
     pub pending_client_select: Option<i64>,
+    /// The current job's client, as last reported by the engine (`:stamps`
+    /// view). Drives the stamps title and the current Files-row chip.
+    pub current_client: Option<crate::style::ClientOption>,
 }
 
 impl App {
@@ -438,6 +443,7 @@ impl App {
             client_form: None,
             clients_rect: None,
             pending_client_select: None,
+            current_client: None,
         }
     }
 
@@ -530,6 +536,10 @@ impl App {
         match event {
             Event::File { path } => {
                 self.view.file = Some(path.clone());
+                // The in-effect client for a new file is only known once the
+                // Styles view (or a queue/recent refresh) lands; don't show
+                // the previous file's client on this row.
+                self.current_client = None;
                 // Peaks from the previous file are never drawn for this one.
                 self.view.peaks = None;
                 self.view.peaks_file = None;
@@ -667,6 +677,10 @@ impl App {
             Event::Status { status } => self.apply_status(status),
             Event::Styles { view } => {
                 self.style_views.insert(view.kind, view.clone());
+                self.current_client = view.client.clone();
+                if !view.clients.is_empty() {
+                    self.clients = view.clients.clone();
+                }
                 // The overlay's kind tracks the view the engine just sent,
                 // so after create/delete the new row is what is shown.
                 if self.stamps.is_none() {
@@ -722,9 +736,76 @@ impl App {
                 name,
                 detached,
             } => {
+                if self
+                    .current_client
+                    .as_ref()
+                    .is_some_and(|client| client.client_id == *client_id)
+                {
+                    self.current_client = None;
+                }
+                for entry in self.panels.queue.iter_mut() {
+                    if entry.client_id == *client_id {
+                        entry.client_id = 0;
+                    }
+                }
+                for entry in self.panels.recent.iter_mut() {
+                    if entry.client_id == *client_id {
+                        entry.client_id = 0;
+                    }
+                }
                 self.push_message(format!(
                     "deleted client #{client_id} {name} (detached {detached})"
                 ));
+            }
+            Event::ClientAssigned {
+                client_id,
+                name,
+                path,
+            } => {
+                let option = Some(crate::style::ClientOption {
+                    client_id: *client_id,
+                    name: name.clone(),
+                });
+                if self
+                    .view
+                    .file
+                    .as_deref()
+                    .is_some_and(|file| Self::same_path(file, path))
+                {
+                    self.current_client = option.clone();
+                }
+                for entry in self.panels.queue.iter_mut() {
+                    if Self::same_path(&entry.filename.to_string_lossy(), path) {
+                        entry.client_id = *client_id;
+                    }
+                }
+                for entry in self.panels.recent.iter_mut() {
+                    if Self::same_path(&entry.filename.to_string_lossy(), path) {
+                        entry.client_id = *client_id;
+                    }
+                }
+                self.push_message(format!("assigned #{client_id} {name} \u{2192} {path}"));
+            }
+            Event::ClientUnassigned { path } => {
+                if self
+                    .view
+                    .file
+                    .as_deref()
+                    .is_some_and(|file| Self::same_path(file, path))
+                {
+                    self.current_client = None;
+                }
+                for entry in self.panels.queue.iter_mut() {
+                    if Self::same_path(&entry.filename.to_string_lossy(), path) {
+                        entry.client_id = 0;
+                    }
+                }
+                for entry in self.panels.recent.iter_mut() {
+                    if Self::same_path(&entry.filename.to_string_lossy(), path) {
+                        entry.client_id = 0;
+                    }
+                }
+                self.push_message(format!("{path} \u{2192} (unassigned)"));
             }
         }
         self.dirty = true;
@@ -1230,6 +1311,64 @@ impl App {
         self.dirty = true;
     }
 
+    /// Whether two paths spell the same job (plain or `file://`).
+    fn same_path(left: &str, right: &str) -> bool {
+        let left = left.strip_prefix("file://").unwrap_or(left);
+        let right = right.strip_prefix("file://").unwrap_or(right);
+        left == right
+    }
+
+    /// The `#id Name` chip text for `client_id`, or `None` when unassigned
+    /// (unassigned shows nothing, never `—` or a placeholder id).
+    pub fn client_chip(&self, client_id: i64) -> Option<String> {
+        self.client_for_id(client_id)
+            .map(|client| format!("#{} {}", client.client_id, client.name))
+    }
+
+    /// Look up a client name for the `#id Name` chip; `0` or an unknown id
+    /// shows nothing (unassigned is visibly absent, not a value).
+    fn client_for_id(&self, client_id: i64) -> Option<crate::style::ClientOption> {
+        if client_id == 0 {
+            return None;
+        }
+        self.clients
+            .iter()
+            .find(|client| client.client_id == client_id)
+            .cloned()
+            .or_else(|| {
+                self.current_client
+                    .clone()
+                    .filter(|client| client.client_id == client_id)
+            })
+    }
+
+    /// The client for a path, from the queue/recent maps or the current job.
+    fn client_for_path(&self, path: &Path) -> Option<crate::style::ClientOption> {
+        for entry in &self.panels.queue {
+            if entry.filename == path {
+                if let Some(client) = self.client_for_id(entry.client_id) {
+                    return Some(client);
+                }
+            }
+        }
+        for entry in &self.panels.recent {
+            if entry.filename == path {
+                if let Some(client) = self.client_for_id(entry.client_id) {
+                    return Some(client);
+                }
+            }
+        }
+        if self
+            .view
+            .file
+            .as_deref()
+            .is_some_and(|file| Self::same_path(file, &path.to_string_lossy()))
+        {
+            return self.current_client.clone();
+        }
+        None
+    }
+
     /// The Files-tab rows: the current job first, then queue and recent files.
     pub fn file_rows(&self) -> Vec<FileRow> {
         let mut rows: Vec<FileRow> = Vec::new();
@@ -1237,12 +1376,14 @@ impl App {
 
         if let Some(path) = self.view.file.as_ref().map(PathBuf::from) {
             let current = self.view.state_label().to_ascii_lowercase();
+            let client = self.client_for_path(&path);
             rows.push(FileRow {
                 name: file_name(&path),
                 path: path.clone(),
                 position: self.view.position_label(),
                 status: current,
                 current: true,
+                client,
             });
             seen.push(path);
         }
@@ -1260,6 +1401,7 @@ impl App {
                 path: entry.filename.clone(),
                 position: "--:--.---".to_string(),
                 status,
+                client: self.client_for_id(entry.client_id),
                 current: false,
             });
             seen.push(entry.filename.clone());
@@ -1274,6 +1416,7 @@ impl App {
                 path: entry.filename.clone(),
                 position: entry.position.clone(),
                 status: "recent".to_string(),
+                client: self.client_for_id(entry.client_id),
                 current: false,
             });
             seen.push(entry.filename.clone());

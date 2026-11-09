@@ -104,10 +104,13 @@ pub fn run<P: Player, S: JobStore, C: Clock>(
     if let Some(protocol) = protocol.as_deref_mut() {
         protocol.on_file_opened(engine);
     }
+    // Clients are fetched up-front so the `#id Name` row chips render
+    // before `:stamps` or `:clients` has been opened.
     for command in [
         Command::Status,
         Command::Action(Action::QueueList),
         Command::Recent,
+        Command::Clients,
     ] {
         match engine.handle(command) {
             Ok(events) => app.apply_events(&events),
@@ -392,6 +395,7 @@ fn dispatch_screen_action<P: Player, S: JobStore, C: Clock>(
         ScreenAction::Minimal => app.toggle_minimal(),
         ScreenAction::Palette => app.open_palette(),
         ScreenAction::CycleEq => cycle_eq(engine, app)?,
+        ScreenAction::AssignClient => assign_selected_client(engine, app)?,
     }
     Ok(())
 }
@@ -571,6 +575,87 @@ fn remove_selected<P: Player, S: JobStore, C: Clock>(
     Ok(())
 }
 
+/// `C`: cycle the focused Files/Queue row through clients
+/// (`None -> first -> ... -> last -> unassigned`).
+fn assign_selected_client<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+) -> Result<(), TuiError> {
+    let Some(path) = selected_assign_path(app) else {
+        app.report("no file selected to assign".to_string());
+        return Ok(());
+    };
+    if app.clients.is_empty() {
+        app.report("no clients yet: use :clients to add one before assigning".to_string());
+        return Ok(());
+    }
+    let current = current_assignment(app, &path);
+    let order: Vec<i64> = app.clients.iter().map(|client| client.client_id).collect();
+    let next = match current {
+        None => Some(order[0]),
+        Some(current_id) => match order.iter().position(|id| *id == current_id) {
+            Some(index) if index + 1 < order.len() => Some(order[index + 1]),
+            _ => None,
+        },
+    };
+    match next {
+        Some(client_id) => match engine.handle(Command::AssignClient {
+            client: client_id.to_string(),
+            files: vec![path],
+        }) {
+            Ok(events) => {
+                app.apply_events(&events);
+                refresh_lists(engine, app, true)?;
+            }
+            Err(error) => app.report_error(error.to_string()),
+        },
+        None => match engine.handle(Command::UnassignJobs { files: vec![path] }) {
+            Ok(events) => {
+                app.apply_events(&events);
+                refresh_lists(engine, app, true)?;
+            }
+            Err(error) => app.report_error(error.to_string()),
+        },
+    }
+    Ok(())
+}
+
+fn selected_assign_path(app: &App) -> Option<PathBuf> {
+    match app.global {
+        GlobalTab::Files => app.selected_file().map(|row| row.path),
+        GlobalTab::Transcription => match app.panels.focus {
+            Pane::Status => {
+                if app.util == UtilTab::Queue {
+                    app.selected_queue_path()
+                } else {
+                    // The current file is the Files/Queue row when the
+                    // Status/Queue sub-tab is not shown.
+                    app.view.file.clone().map(PathBuf::from)
+                }
+            }
+            Pane::Recent => app.selected_recent_path(),
+        },
+        _ => None,
+    }
+}
+
+fn current_assignment(app: &App, path: &PathBuf) -> Option<i64> {
+    for entry in &app.panels.queue {
+        if entry.filename == *path && entry.client_id != 0 {
+            return Some(entry.client_id);
+        }
+    }
+    for entry in &app.panels.recent {
+        if entry.filename == *path && entry.client_id != 0 {
+            return Some(entry.client_id);
+        }
+    }
+    if app.view.file.as_deref() == Some(path.to_string_lossy().as_ref()) {
+        return app.current_client.as_ref().map(|client| client.client_id);
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // Command line and search
 // ---------------------------------------------------------------------------
@@ -727,6 +812,23 @@ fn execute_command<P: Player, S: JobStore, C: Clock>(
             Ok(events) => {
                 app.apply_events(&events);
                 app.open_clients();
+            }
+            Err(error) => app.report_error(error.to_string()),
+        },
+        UiCommand::ClientAssign { client, files } => {
+            match engine.handle(Command::AssignClient { client, files }) {
+                Ok(events) => {
+                    app.apply_events(&events);
+                    refresh_lists(engine, app, true)?;
+                }
+                Err(error) => app.report_error(error.to_string()),
+            }
+        }
+        UiCommand::ClientUnassign { files } => match engine.handle(Command::UnassignJobs { files })
+        {
+            Ok(events) => {
+                app.apply_events(&events);
+                refresh_lists(engine, app, true)?;
             }
             Err(error) => app.report_error(error.to_string()),
         },

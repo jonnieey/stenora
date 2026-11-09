@@ -510,6 +510,8 @@ pub enum ScreenAction {
     Palette,
     /// Cycle the equaliser preset (lexi-tui `e`).
     CycleEq,
+    /// Cycle the focused row's client assignment.
+    AssignClient,
 }
 
 impl ScreenAction {
@@ -550,6 +552,7 @@ impl ScreenAction {
             Self::Minimal => "minimal",
             Self::Palette => "palette",
             Self::CycleEq => "cycle-eq",
+            Self::AssignClient => "assign-client",
         }
     }
 }
@@ -863,11 +866,14 @@ fn parse_screen_action(value: &str) -> Option<ScreenAction> {
         "collapse-pane" | "pane-collapse" | "collapse" => Some(ScreenAction::CollapsePane),
         "show-all-panes" | "show-panes" => Some(ScreenAction::ShowAllPanes),
         "minimal" | "minimal-view" => Some(ScreenAction::Minimal),
-        "tab-transcription" | "tab-transcript" | "tab-1" => Some(ScreenAction::Global(GlobalTab::Transcription)),
+        "tab-transcription" | "tab-transcript" | "tab-1" => {
+            Some(ScreenAction::Global(GlobalTab::Transcription))
+        }
         "tab-files" | "tab-2" => Some(ScreenAction::Global(GlobalTab::Files)),
         "tab-settings" | "tab-3" => Some(ScreenAction::Global(GlobalTab::Settings)),
         "tab-about" | "tab-4" => Some(ScreenAction::Global(GlobalTab::About)),
         "cycle-eq" | "eq-cycle" => Some(ScreenAction::CycleEq),
+        "assign-client" | "client-cycle" => Some(ScreenAction::AssignClient),
         "toggle-status" => Some(ScreenAction::TogglePane(PaneId::Status)),
         "toggle-recent" => Some(ScreenAction::TogglePane(PaneId::Recent)),
         "util-status" => Some(ScreenAction::UtilNext),
@@ -1108,6 +1114,7 @@ const VIM_SPEC: &[(Mode, &str, &str)] = &[
     (Mode::Normal, "-", "volume-down"),
     (Mode::Normal, "o", "instant-loop"),
     (Mode::Normal, "e", "cycle-eq"),
+    (Mode::Normal, "C", "assign-client"),
     // Timestamps. `t`/`u` are the common ones; `T` is a discoverable prefix.
     (Mode::Normal, "t", "timestamp-standard"),
     (Mode::Normal, "u", "timestamp-unclear"),
@@ -1227,6 +1234,7 @@ const CLASSIC_SPEC: &[(Mode, &str, &str)] = &[
     (Mode::Normal, "enter", "pane-activate"),
     (Mode::Normal, "delete", "pane-remove"),
     (Mode::Normal, "alt+e", "browse"),
+    (Mode::Normal, "C", "assign-client"),
     (Mode::Normal, "?", "help"),
     (Mode::Normal, "pageup", "page-up"),
     (Mode::Normal, "pagedown", "page-down"),
@@ -1295,12 +1303,30 @@ mod tests {
                     by: Secs::new(10.0),
                 }),
             ),
-            ("1", KeyAction::Screen(ScreenAction::Global(GlobalTab::Transcription))),
-            ("2", KeyAction::Screen(ScreenAction::Global(GlobalTab::Files))),
-            ("3", KeyAction::Screen(ScreenAction::Global(GlobalTab::Settings))),
-            ("4", KeyAction::Screen(ScreenAction::Global(GlobalTab::About))),
-            ("f1", KeyAction::Screen(ScreenAction::TogglePane(PaneId::Status))),
-            ("f2", KeyAction::Screen(ScreenAction::TogglePane(PaneId::Recent))),
+            (
+                "1",
+                KeyAction::Screen(ScreenAction::Global(GlobalTab::Transcription)),
+            ),
+            (
+                "2",
+                KeyAction::Screen(ScreenAction::Global(GlobalTab::Files)),
+            ),
+            (
+                "3",
+                KeyAction::Screen(ScreenAction::Global(GlobalTab::Settings)),
+            ),
+            (
+                "4",
+                KeyAction::Screen(ScreenAction::Global(GlobalTab::About)),
+            ),
+            (
+                "f1",
+                KeyAction::Screen(ScreenAction::TogglePane(PaneId::Status)),
+            ),
+            (
+                "f2",
+                KeyAction::Screen(ScreenAction::TogglePane(PaneId::Recent)),
+            ),
             ("g g", KeyAction::Screen(ScreenAction::Top)),
             ("g t", KeyAction::Screen(ScreenAction::TabNext)),
             ("g T", KeyAction::Screen(ScreenAction::TabPrevious)),
@@ -1331,12 +1357,24 @@ mod tests {
                 "-",
                 KeyAction::Playback(Action::AdjustVolume { delta: -20 }),
             ),
-            (">", KeyAction::Playback(Action::AdjustRate { delta: DEFAULT_RATE_STEP })),
+            (
+                ">",
+                KeyAction::Playback(Action::AdjustRate {
+                    delta: DEFAULT_RATE_STEP,
+                }),
+            ),
             (
                 "<",
-                KeyAction::Playback(Action::AdjustRate { delta: -DEFAULT_RATE_STEP }),
+                KeyAction::Playback(Action::AdjustRate {
+                    delta: -DEFAULT_RATE_STEP,
+                }),
             ),
-            ("o", KeyAction::Playback(Action::InstantLoop { seconds: Secs::new(10.0) })),
+            (
+                "o",
+                KeyAction::Playback(Action::InstantLoop {
+                    seconds: Secs::new(10.0),
+                }),
+            ),
             ("e", KeyAction::Screen(ScreenAction::CycleEq)),
             ("m", KeyAction::Playback(Action::ToggleMute)),
             ("[", KeyAction::Playback(Action::QueuePrevious)),
@@ -1366,7 +1404,9 @@ mod tests {
         let keymap = vim();
         let action = resolve(&keymap, Mode::Normal, "r");
         assert_eq!(action.label(), "reset-rate");
-        assert!(resolve(&keymap, Mode::Normal, ">").label().contains("adjust-rate"));
+        assert!(resolve(&keymap, Mode::Normal, ">")
+            .label()
+            .contains("adjust-rate"));
     }
 
     #[test]
@@ -1614,7 +1654,9 @@ mod tests {
         assert_eq!(
             outcome,
             KeyResult::Resolved {
-                action: KeyAction::Playback(Action::Jump { by: Secs::new(10.0) }),
+                action: KeyAction::Playback(Action::Jump {
+                    by: Secs::new(10.0)
+                }),
                 count: 50,
             }
         );

@@ -385,6 +385,14 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
             style_id,
         } => format!("deleted {style_type} style {style_id}"),
         Event::Clients { clients } => format!("clients: {} entries", clients.len()),
+        Event::ClientAssigned {
+            client_id,
+            name,
+            path,
+        } => {
+            format!("assigned #{client_id} {name} \u{2192} {path}")
+        }
+        Event::ClientUnassigned { path } => format!("{path} \u{2192} (unassigned)"),
         Event::ClientAdded { client_id, name } => format!("added client #{client_id} {name}"),
         Event::ClientRenamed { client_id, name } => format!("renamed client #{client_id} {name}"),
         Event::ClientDeleted {

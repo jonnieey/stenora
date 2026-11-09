@@ -905,15 +905,21 @@ fn draw_status_pane(f: &mut Frame, app: &mut App, area: Rect) {
                             .unwrap_or_else(|| "new".to_string());
                         let current = app.panels.queue_position > 0
                             && *source == app.panels.queue_position.saturating_sub(1);
-                        Line::from(vec![
-                            sp(format!("{:>2}  ", row + 1), dim()),
-                            sp(if current { "▶ " } else { "  " }, fg(BLUE)),
-                            sp(format!("{status:<12} "), fg(YELLOW)),
-                            sp(
-                                entry.filename.to_string_lossy().to_string(),
-                                fg(app.theme.fg),
-                            ),
-                        ])
+                        {
+                            let mut spans = vec![
+                                sp(format!("{:>2}  ", row + 1), dim()),
+                                sp(if current { "▶ " } else { "  " }, fg(BLUE)),
+                                sp(format!("{status:<12} "), fg(YELLOW)),
+                                sp(
+                                    entry.filename.to_string_lossy().to_string(),
+                                    fg(app.theme.fg),
+                                ),
+                            ];
+                            if let Some(chip) = app.client_chip(entry.client_id) {
+                                spans.push(sp(format!("  {chip}"), dim()));
+                            }
+                            Line::from(spans)
+                        }
                     })
                     .collect();
                 draw_list(f, app, inner, items, selected, focused, UiAction::QueueItem);
@@ -973,23 +979,37 @@ fn draw_recent_pane(f: &mut Frame, app: &mut App, area: Rect) {
     }
     let selected = app.panels.recent_selected.min(indices.len() - 1);
     let current = app.view.file.clone();
-    let w = inner.width.saturating_sub(12) as usize;
+    // Leave room for the dim `#id Name` chip only when a visible row uses
+    // it; fully unassigned lists keep their full width.
+    let has_chip = indices.iter().any(|index| {
+        app.client_chip(app.panels.recent[*index].client_id)
+            .is_some()
+    });
+    let w = inner
+        .width
+        .saturating_sub(if has_chip { 12 + 16 } else { 12 }) as usize;
     let items = indices
         .iter()
         .map(|index| {
             let entry = &app.panels.recent[*index];
             let on = current.as_deref() == Some(entry.filename.to_string_lossy().as_ref());
-            Line::from(vec![
-                sp(
-                    if on { "▶ " } else { "▫ " },
-                    fg(if on { BLUE } else { DIM }),
-                ),
-                sp(format!("{:<8} ", entry.position), dim()),
-                sp(
-                    fit(&file_name(&entry.filename), w),
-                    fg(if on { CYAN } else { app.theme.fg }),
-                ),
-            ])
+            {
+                let mut spans = vec![
+                    sp(
+                        if on { "▶ " } else { "▫ " },
+                        fg(if on { BLUE } else { DIM }),
+                    ),
+                    sp(format!("{:<8} ", entry.position), dim()),
+                    sp(
+                        fit(&file_name(&entry.filename), w),
+                        fg(if on { CYAN } else { app.theme.fg }),
+                    ),
+                ];
+                if let Some(chip) = app.client_chip(entry.client_id) {
+                    spans.push(sp(format!("  {chip}"), dim()));
+                }
+                Line::from(spans)
+            }
         })
         .collect();
     let focused = app.panels.focus == Pane::Recent;
@@ -1035,7 +1055,14 @@ fn draw_files(f: &mut Frame, app: &mut App, area: Rect) {
     if rows.is_empty() {
         return empty_hint(f, app, inner, "No files yet. Use :open or e to browse.");
     }
-    let w = inner.width.saturating_sub(2 + 14 + 16) as usize;
+    // Leave room for the dim `#id Name` chip only when a visible row uses
+    // it; fully unassigned lists keep their full width.
+    let has_chip = rows.iter().any(|row| row.client.is_some());
+    let w = inner.width.saturating_sub(if has_chip {
+        2 + 14 + 16 + 16
+    } else {
+        2 + 14 + 16
+    }) as usize;
     let head = Line::from(vec![sp(
         format!("  {} {:>12}  {}", fit("NAME", w), "POSITION", "STATUS"),
         dim(),
@@ -1047,7 +1074,7 @@ fn draw_files(f: &mut Frame, app: &mut App, area: Rect) {
     let items = rows
         .iter()
         .map(|row| {
-            Line::from(vec![
+            let mut spans = vec![
                 sp(if row.current { "▶ " } else { "  " }, fg(BLUE)),
                 sp(
                     fit(&row.name, w),
@@ -1055,7 +1082,14 @@ fn draw_files(f: &mut Frame, app: &mut App, area: Rect) {
                 ),
                 sp(format!(" {:>12}  ", row.position), fg(app.theme.fg)),
                 sp(row.status.clone(), fg(YELLOW)),
-            ])
+            ];
+            if let Some(client) = &row.client {
+                spans.push(sp(
+                    format!("  #{} {}", client.client_id, client.name),
+                    dim(),
+                ));
+            }
+            Line::from(spans)
         })
         .collect();
     let selected = app.files_selected.min(rows.len() - 1);
@@ -1458,14 +1492,17 @@ fn draw_stamps(f: &mut Frame, app: &mut App, area: Rect) {
             format!("Stamps · {}", overlay.kind),
         ),
     };
+    let title = match &app.current_client {
+        Some(client) => format!("{title} · #{} {}", client.client_id, client.name),
+        None => title,
+    };
     let r = centered(area, 84, (lines.len() as u16 + 4).min(area.height));
     app.stamps_rect = Some(r);
     let inner = overlay_block(f, app, r, &title);
     if inner.height == 0 {
         return;
     }
-    let visible: Vec<Line<'static>> =
-        lines.into_iter().take(inner.height as usize).collect();
+    let visible: Vec<Line<'static>> = lines.into_iter().take(inner.height as usize).collect();
     f.render_widget(Paragraph::new(visible), inner);
 }
 
@@ -1573,6 +1610,9 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
         heading("CLIENTS"),
         body("  :clients          list, add, rename or delete clients (stamp-context markers only)".to_string()),
         body("  j/k in overlay    move · i edit name · r rename · d delete (y/Enter confirms inline) · esc close".to_string()),
+        body("  C                 cycle the focused Files/Queue row's client (last cycles to unassigned)".to_string()),
+        body("  :client assign    assign files to a client: :client assign <id/name> <file>...".to_string()),
+        body("  :client unassign  unassign files: :client unassign <file>...".to_string()),
         body(String::new()),
         heading("MOUSE"),
         body("  click tabs, buttons, rows and pane headers".to_string()),

@@ -131,6 +131,24 @@ pub enum ClientCommand {
         #[arg(value_name = "ID_OR_NAME")]
         target: String,
     },
+    /// Assign one or more files to a client (id or exact name).
+    /// Each file with no job row is auto-created like a real job; each row is
+    /// written independently and prints its mapping.
+    Assign {
+        /// Client id or exact name (case-insensitive on the trimmed name;
+        /// a numeric token tries Client_id first, then name).
+        #[arg(value_name = "ID_OR_NAME")]
+        client: String,
+        /// Files to assign (glob via the shell; one or more).
+        #[arg(value_name = "FILE", required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Unassign one or more files (`Client_id -> NULL`).
+    Unassign {
+        /// Files to unassign (glob via the shell; one or more).
+        #[arg(value_name = "FILE", required = true)]
+        files: Vec<PathBuf>,
+    },
 }
 
 /// Arguments shared by `play` and `serve`.
@@ -612,13 +630,77 @@ pub fn run_client(args: ClientArgs) -> Result<(), CliError> {
             }
             Ok(())
         }
+        ClientCommand::Assign { client, files } => {
+            let mut store = SqliteJobStore::open(&database)?;
+            let id = resolve_client_or_err(&store, &client)?;
+            let name = store
+                .list_clients()?
+                .into_iter()
+                .find(|client| client.client_id == id)
+                .map(|client| client.name)
+                .unwrap_or_default();
+            let mut failures: Vec<String> = Vec::new();
+            for file in files {
+                let path = match resolve_client_file(&store, &file) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        eprintln!("assign refused for {}: {error}", file.display());
+                        failures.push(format!("{}: {error}", file.display()));
+                        continue;
+                    }
+                };
+                match store.assign_client_to_job(id, &path) {
+                    Ok(()) => println!("#{id} {name} \u{2192} {}", path.display()),
+                    Err(error) => {
+                        eprintln!("assign refused for {}: {error}", path.display());
+                        failures.push(format!("{}: {error}", path.display()));
+                    }
+                }
+            }
+            if failures.is_empty() {
+                Ok(())
+            } else {
+                Err(CliError::Store(StoreError::new(format!(
+                    "assign failed for {} file(s): {}",
+                    failures.len(),
+                    failures.join("; ")
+                ))))
+            }
+        }
+        ClientCommand::Unassign { files } => {
+            let mut store = SqliteJobStore::open(&database)?;
+            let mut failures: Vec<String> = Vec::new();
+            for file in files {
+                let path = match resolve_client_file(&store, &file) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        eprintln!("unassign refused for {}: {error}", file.display());
+                        failures.push(format!("{}: {error}", file.display()));
+                        continue;
+                    }
+                };
+                match store.unassign_job(&path) {
+                    Ok(()) => println!("{} \u{2192} (unassigned)", path.display()),
+                    Err(error) => {
+                        eprintln!("unassign refused for {}: {error}", path.display());
+                        failures.push(format!("{}: {error}", path.display()));
+                    }
+                }
+            }
+            if failures.is_empty() {
+                Ok(())
+            } else {
+                Err(CliError::Store(StoreError::new(format!(
+                    "unassign failed for {} file(s): {}",
+                    failures.len(),
+                    failures.join("; ")
+                ))))
+            }
+        }
     }
 }
 
-fn resolve_client_or_err(
-    store: &SqliteJobStore,
-    target: &str,
-) -> Result<i64, CliError> {
+fn resolve_client_or_err(store: &SqliteJobStore, target: &str) -> Result<i64, CliError> {
     use crate::style::StyleAdminStore;
 
     store
@@ -634,6 +716,44 @@ fn resolve_client_or_err(
             ))
         })
         .map_err(CliError::Store)
+}
+
+/// Resolve a `client assign`/`unassign` file argument to the stored job key.
+///
+/// The exact argument (canonicalised when it exists on disk) is tried first;
+/// a bare basename then matches a unique job/recent row with that file name.
+/// When nothing matches, the canonicalised argument is returned so `assign`
+/// can auto-create the row and `unassign` can report `no job record`.
+fn resolve_client_file(store: &SqliteJobStore, given: &Path) -> Result<PathBuf, CliError> {
+    use crate::domain::JobStore;
+
+    let canonical = canonical_media_path(given);
+    if store.job(&canonical)?.is_some() {
+        return Ok(canonical);
+    }
+    if canonical != given && store.job(given)?.is_some() {
+        return Ok(given.to_path_buf());
+    }
+    // Basename fallback: a unique job with the same file name wins.
+    if let Some(want) = given.file_name().and_then(|name| name.to_str()) {
+        let matches: Vec<PathBuf> = store
+            .list_jobs()?
+            .into_iter()
+            .filter(|job| job.audio_file.file_name().and_then(|name| name.to_str()) == Some(want))
+            .map(|job| job.audio_file)
+            .collect();
+        if matches.len() == 1 {
+            return Ok(matches[0].clone());
+        }
+        if matches.len() > 1 {
+            return Err(CliError::Store(StoreError::new(format!(
+                "file {} is ambiguous: matches {} jobs, give the exact path",
+                given.display(),
+                matches.len()
+            ))));
+        }
+    }
+    Ok(canonical)
 }
 
 fn canonical_media_path(path: &Path) -> PathBuf {

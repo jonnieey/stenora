@@ -414,21 +414,13 @@ impl StyleAdminStore for SqliteJobStore {
     fn resolve_client(&self, token: &str) -> Result<Option<i64>, StoreError> {
         let trimmed = token.trim();
         // Number-first: a numeric token tries Client_id, then falls back to
-        // the exact (trimmed) name.
+        // the exact (trimmed) name, case-insensitively.
         if let Ok(id) = trimmed.parse::<i64>() {
             if Self::client_name(&self.conn, id)?.is_some() {
                 return Ok(Some(id));
             }
         }
-        let mut statement = self
-            .conn
-            .prepare_cached("SELECT Client_id FROM Clients WHERE Client_name = ?1 LIMIT 1")
-            .map_err(Self::error)?;
-        let found = statement
-            .query_row([trimmed], |row| row.get::<_, i64>(0))
-            .optional()
-            .map_err(Self::error)?;
-        Ok(found)
+        Self::find_by_normalized(&self.conn, trimmed)
     }
 }
 
@@ -588,6 +580,8 @@ impl JobStore for SqliteJobStore {
 
     fn save_job(&mut self, job: &Job) -> Result<(), StoreError> {
         let (key, uri) = key_variants(&job.audio_file);
+        // Unassigned is SQL NULL, never placeholder 0 (reads back as 0).
+        let client_id_param = (job.client_id != 0).then_some(job.client_id);
         // UPDATE first: REPLACE would delete and reinsert the row, firing the
         // cascade triggers that clear Recent, Queue, Notes and silences.
         let updated = self
@@ -607,7 +601,7 @@ impl JobStore for SqliteJobStore {
                     job.jump_bwd,
                     job.time_stamp,
                     job.level,
-                    job.client_id,
+                    client_id_param,
                     job.rate,
                     job.status.code(),
                     job.invoice_no,
@@ -643,7 +637,7 @@ impl JobStore for SqliteJobStore {
                         job.jump_bwd,
                         job.time_stamp,
                         job.level,
-                        job.client_id,
+                        client_id_param,
                         job.rate,
                         job.status.code(),
                         job.invoice_no,
@@ -694,7 +688,16 @@ impl JobStore for SqliteJobStore {
         let mut statement = self
             .conn
             .prepare_cached(
-                "SELECT Filename, TimeStamp, Icon FROM Recent ORDER BY rowid DESC LIMIT ?1",
+                "SELECT r.Filename, r.TimeStamp, r.Icon, \
+                        (SELECT COALESCE(f.Client_id, 0) FROM Stenora f \
+                           WHERE f.AudioFile = r.Filename \
+                              OR f.AudioFile = CASE \
+                                   WHEN r.Filename LIKE 'file://%' \
+                                   THEN substr(r.Filename, 8) \
+                                   ELSE 'file://' || r.Filename \
+                                 END \
+                           LIMIT 1) \
+                  FROM Recent r ORDER BY r.rowid DESC LIMIT ?1",
             )
             .map_err(Self::error)?;
         let rows = statement
@@ -703,6 +706,7 @@ impl JobStore for SqliteJobStore {
                     filename: PathBuf::from(value_string(row, 0)),
                     position: value_string(row, 1),
                     icon: value_string(row, 2),
+                    client_id: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
                 })
             })
             .map_err(Self::error)?
@@ -795,7 +799,15 @@ impl JobStore for SqliteJobStore {
                                   THEN substr(q.Filename, 8) \
                                   ELSE 'file://' || q.Filename \
                                 END \
-                          LIMIT 1) \
+                          LIMIT 1), \
+                        (SELECT COALESCE(f.Client_id, 0) FROM Stenora f \
+                           WHERE f.AudioFile = q.Filename \
+                              OR f.AudioFile = CASE \
+                                   WHEN q.Filename LIKE 'file://%' \
+                                   THEN substr(q.Filename, 8) \
+                                   ELSE 'file://' || q.Filename \
+                                 END \
+                           LIMIT 1) \
                  FROM Queue q ORDER BY q.rowid ASC",
             )
             .map_err(Self::error)?;
@@ -805,6 +817,7 @@ impl JobStore for SqliteJobStore {
                 Ok(QueueEntry {
                     filename: PathBuf::from(value_string(row, 0)),
                     status: status.map(JobStatus::from_code),
+                    client_id: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
                 })
             })
             .map_err(Self::error)?
@@ -872,6 +885,25 @@ impl JobStore for SqliteJobStore {
             )
             .map_err(Self::error)?;
         Ok(deleted > 0)
+    }
+
+    fn unassign_job(&mut self, path: &Path) -> Result<(), StoreError> {
+        // `Client_id -> NULL`, never placeholder 0. A missing row is an error
+        // so per-file failures stay visible.
+        if self.job(path)?.is_none() {
+            return Err(StoreError::new(format!(
+                "no job record for {}",
+                path.display()
+            )));
+        }
+        let (key, uri) = key_variants(path);
+        self.conn
+            .execute(
+                "UPDATE Stenora SET Client_id = NULL WHERE AudioFile = ?1 OR AudioFile = ?2",
+                rusqlite::params![key, uri],
+            )
+            .map_err(Self::error)?;
+        Ok(())
     }
 
     fn peaks(&self, path: &Path) -> Result<Option<CachedPeaks>, StoreError> {
@@ -2117,10 +2149,12 @@ mod tests {
                 QueueEntry {
                     filename: PathBuf::from("/media/played.flac"),
                     status: Some(JobStatus::InProgress),
+                    client_id: 0
                 },
                 QueueEntry {
                     filename: PathBuf::from("/media/unplayed.flac"),
                     status: None,
+                    client_id: 0
                 },
             ]
         );
@@ -2136,6 +2170,7 @@ mod tests {
             vec![QueueEntry {
                 filename: PathBuf::from("/media/unplayed.flac"),
                 status: None,
+                client_id: 0
             }]
         );
         assert_eq!(store.clear_queue().expect("clear"), 1);
@@ -2175,6 +2210,7 @@ mod tests {
             vec![QueueEntry {
                 filename: PathBuf::from("file:///media/tone.flac"),
                 status: Some(JobStatus::InProgress),
+                client_id: 0
             }]
         );
 
@@ -2566,6 +2602,114 @@ mod tests {
         assert_eq!(store.resolve_client("99").expect("resolve"), Some(3));
         assert_eq!(store.resolve_client("42").expect("resolve"), None);
         assert_eq!(store.resolve_client("nobody").expect("resolve"), None);
+    }
+
+    #[test]
+    fn assign_creates_a_never_played_row_like_a_real_job() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let client = store.add_client("Acme").expect("add");
+
+        store
+            .assign_client_to_job(client, Path::new("/media/song.mp3"))
+            .expect("assign");
+
+        let job = store
+            .job(Path::new("/media/song.mp3"))
+            .expect("read")
+            .expect("job exists");
+        assert_eq!(job.client_id, client);
+        assert_eq!(job.style_id, 0);
+        assert_eq!(job.status, JobStatus::Loaded);
+        assert_eq!(job.start_date.len(), 8, "dates stamped by the store");
+        assert_eq!(job.last_date.len(), 8);
+    }
+
+    #[test]
+    fn unassign_writes_sql_null_not_placeholder_zero() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let client = store.add_client("Acme").expect("add");
+        store
+            .assign_client_to_job(client, Path::new("/media/song.mp3"))
+            .expect("assign");
+
+        store
+            .unassign_job(Path::new("/media/song.mp3"))
+            .expect("unassign");
+
+        let is_null: i64 = store
+            .conn
+            .query_row(
+                "SELECT Client_id IS NULL FROM Stenora WHERE AudioFile = '/media/song.mp3'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("raw Client_id");
+        assert_eq!(is_null, 1, "unassign must write SQL NULL");
+        assert_eq!(
+            store
+                .job(Path::new("/media/song.mp3"))
+                .expect("read")
+                .expect("job")
+                .client_id,
+            0
+        );
+
+        let missing = store
+            .unassign_job(Path::new("/media/missing.mp3"))
+            .expect_err("unassign without a row must fail");
+        assert!(missing.to_string().contains("no job record"), "{missing}");
+    }
+
+    #[test]
+    fn queue_and_recent_carry_the_job_client_id() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let client = store.add_client("Acme").expect("add");
+        store
+            .assign_client_to_job(client, Path::new("/media/song.mp3"))
+            .expect("assign");
+        store
+            .record_recent(&RecentEntry::new(Path::new("/media/song.mp3"), "00:00"), 10)
+            .expect("recent");
+        store
+            .add_to_queue(Path::new("/media/song.mp3"))
+            .expect("queue");
+
+        let queued = store.queue().expect("queue");
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].client_id, client);
+
+        let recent = store.recent(10).expect("recent");
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].client_id, client);
+
+        store
+            .unassign_job(Path::new("/media/song.mp3"))
+            .expect("unassign");
+        assert_eq!(store.queue().expect("queue")[0].client_id, 0);
+        assert_eq!(store.recent(10).expect("recent")[0].client_id, 0);
+    }
+
+    #[test]
+    fn resolve_client_matches_names_case_insensitively() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let id = store.add_client("Acme Audio").expect("add");
+        assert_eq!(
+            store.resolve_client("acme audio").expect("resolve"),
+            Some(id)
+        );
+        assert_eq!(
+            store.resolve_client("  ACME AUDIO  ").expect("resolve"),
+            Some(id)
+        );
+        assert_eq!(
+            store.resolve_client("acme").expect("resolve"),
+            None,
+            "exact-only match"
+        );
     }
 
     #[test]

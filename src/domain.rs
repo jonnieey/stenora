@@ -282,6 +282,10 @@ pub struct QueueEntry {
     #[serde(serialize_with = "serialize_path")]
     pub filename: PathBuf,
     pub status: Option<JobStatus>,
+    /// `Stenora.Client_id` for the queued file; `0` means unassigned
+    /// (SQL `NULL`).
+    #[serde(default)]
+    pub client_id: i64,
 }
 
 fn serialize_path<S>(path: &Path, serializer: S) -> Result<S::Ok, S::Error>
@@ -312,6 +316,11 @@ pub struct RecentEntry {
     pub position: String,
     /// `audio` or `video`, matching the reference's icon categories.
     pub icon: String,
+    /// The job's `Stenora.Client_id` at read time (`0` = unassigned, SQL
+    /// `NULL`). `Recent` itself carries no client column (#31); this is a
+    /// read-time join so rows can show the owner's chip.
+    #[serde(default)]
+    pub client_id: i64,
 }
 
 impl RecentEntry {
@@ -320,6 +329,7 @@ impl RecentEntry {
             filename: filename.to_path_buf(),
             position: position.into(),
             icon: icon_for(filename).to_string(),
+            client_id: 0,
         }
     }
 }
@@ -394,6 +404,32 @@ pub trait JobStore {
     /// Delete a job row. The legacy cascade triggers then remove its queue,
     /// recent, note, silence, encrypted and bookmark rows.
     fn delete_job(&mut self, path: &Path) -> Result<bool, StoreError>;
+
+    /// Assign a job to a client, auto-creating a fresh job row like a real
+    /// (never-played) job when the file has no row yet
+    /// (`Job::new` shape: dates stamped by the store, `Style_id 0`,
+    /// `Status 0`). Each call writes independently so one failure does not
+    /// roll back earlier files in a multi-file assign.
+    fn assign_client_to_job(&mut self, client_id: i64, path: &Path) -> Result<(), StoreError> {
+        let mut job = self
+            .job(path)?
+            .unwrap_or_else(|| Job::new(path.to_path_buf()));
+        job.client_id = client_id;
+        self.save_job(&job)
+    }
+
+    /// Unassign a job (`Client_id -> NULL`, never a placeholder id). A file
+    /// with no job row is an error so callers can report per-file failures.
+    fn unassign_job(&mut self, path: &Path) -> Result<(), StoreError> {
+        let Some(mut job) = self.job(path)? else {
+            return Err(StoreError::new(format!(
+                "no job record for {}",
+                path.display()
+            )));
+        };
+        job.client_id = 0;
+        self.save_job(&job)
+    }
 
     /// Cached peaks for a file, when the stored fingerprint matches.
     fn peaks(&self, _path: &Path) -> Result<Option<CachedPeaks>, StoreError> {

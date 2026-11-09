@@ -120,6 +120,9 @@ pub struct StyleView {
     pub position_ms: f64,
     /// Known clients for the form's "assign to client" cycle, when available.
     pub clients: Vec<crate::style::ClientOption>,
+    /// The current job's client (the in-effect stamp context), if assigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<crate::style::ClientOption>,
 }
 
 /// File-specific settings the protocol surface reads from the job record.
@@ -138,6 +141,9 @@ pub struct JobSettings {
 /// A change a session driver should show or a script should consume.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
+// `Styles` carries the full view (resolution + client list + current
+// client); boxing it would churn every match site.
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     /// A file was loaded.
     File { path: String },
@@ -236,6 +242,14 @@ pub enum Event {
         name: String,
         detached: usize,
     },
+    /// One file was assigned to a client.
+    ClientAssigned {
+        client_id: i64,
+        name: String,
+        path: String,
+    },
+    /// One file was unassigned (`Client_id -> NULL`).
+    ClientUnassigned { path: String },
 }
 
 /// One input to the engine.
@@ -289,6 +303,13 @@ pub enum Command {
     RenameClient { client_id: i64, name: String },
     /// Delete a client, detaching its jobs.
     DeleteClient { client_id: i64 },
+    /// Assign one or more files to a client (id or exact name token).
+    /// A file with no job row is auto-created like a real job; each file is
+    /// written independently and emits one event.
+    AssignClient { client: String, files: Vec<PathBuf> },
+    /// Unassign one or more files (`Client_id -> NULL`); each file emits one
+    /// event and fails independently when it has no job row.
+    UnassignJobs { files: Vec<PathBuf> },
     /// Finish the session, writing accumulated job statistics and the resume
     /// position. Safe to call more than once.
     Close,
@@ -571,6 +592,8 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Command::AddClient { name } => self.add_client(name),
             Command::RenameClient { client_id, name } => self.rename_client(client_id, name),
             Command::DeleteClient { client_id } => self.delete_client(client_id),
+            Command::AssignClient { client, files } => self.assign_client(client, files),
+            Command::UnassignJobs { files } => self.unassign_jobs(files),
             Command::Close => self.close(),
         }
     }
@@ -631,12 +654,21 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             .as_deref()
             .and_then(|store| store.list_clients().ok())
             .unwrap_or_default();
+        // A dangling id (client deleted) finds nothing here, so the title
+        // stays plain just like unassigned.
+        let client = self.style_context().1.and_then(|id| {
+            clients
+                .iter()
+                .find(|client| client.client_id == id)
+                .cloned()
+        });
         Ok(vec![Event::Styles {
             view: StyleView {
                 kind,
                 resolution,
                 position_ms: self.position.as_f64(),
                 clients,
+                client,
             },
         }])
     }
@@ -804,6 +836,13 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         };
         match deleted {
             Ok(detached) => {
+                // Keep the in-memory record in step with the detached row so
+                // style resolution and the stamps title fall through.
+                if let Some(session) = self.job.as_mut() {
+                    if session.record.client_id == client_id {
+                        session.record.client_id = 0;
+                    }
+                }
                 let mut events = vec![Event::ClientDeleted {
                     client_id,
                     name,
@@ -816,6 +855,107 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 message: format!("delete client refused: {error}"),
             }]),
         }
+    }
+
+    fn assign_client(
+        &mut self,
+        client: String,
+        files: Vec<PathBuf>,
+    ) -> Result<Vec<Event>, EngineError> {
+        // Resolve the token first (immutable borrow of the style store), then
+        // write each file independently through the job store.
+        let resolved = match self.styles.as_deref() {
+            Some(store) => store.resolve_client(&client),
+            None => {
+                return Ok(vec![Event::Notice {
+                    message: "cannot assign to client: no database is attached to this session"
+                        .to_string(),
+                }]);
+            }
+        };
+        let client_id = match resolved {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                let shown = client.trim().to_string();
+                let display = if shown.parse::<i64>().is_ok() {
+                    format!("#{shown}")
+                } else {
+                    format!("{shown:?}")
+                };
+                return Ok(vec![Event::Notice {
+                    message: format!("assign to client refused: client {display} not found"),
+                }]);
+            }
+            Err(error) => {
+                return Ok(vec![Event::Notice {
+                    message: format!("assign to client refused: {error}"),
+                }]);
+            }
+        };
+        let name = self.client_name(client_id).unwrap_or_default();
+        let mut events = Vec::new();
+        for path in &files {
+            match self.store.assign_client_to_job(client_id, path) {
+                Ok(()) => {
+                    // Keep the current job's stamp context in step.
+                    if let Some(session) = self.job.as_mut() {
+                        if same_job(&session.record.audio_file, path) {
+                            session.record.client_id = client_id;
+                        }
+                    }
+                    events.push(Event::ClientAssigned {
+                        client_id,
+                        name: name.clone(),
+                        path: path.display().to_string(),
+                    });
+                    events.push(Event::Notice {
+                        message: format!(
+                            "assigned #{client_id} {name} \u{2192} {}",
+                            path.display()
+                        ),
+                    });
+                }
+                Err(error) => {
+                    events.push(Event::Notice {
+                        message: format!("assign refused for {}: {error}", path.display()),
+                    });
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    fn unassign_jobs(&mut self, files: Vec<PathBuf>) -> Result<Vec<Event>, EngineError> {
+        if self.styles.is_none() {
+            return Ok(vec![Event::Notice {
+                message: "cannot unassign client: no database is attached to this session"
+                    .to_string(),
+            }]);
+        }
+        let mut events = Vec::new();
+        for path in &files {
+            match self.store.unassign_job(path) {
+                Ok(()) => {
+                    if let Some(session) = self.job.as_mut() {
+                        if same_job(&session.record.audio_file, path) {
+                            session.record.client_id = 0;
+                        }
+                    }
+                    events.push(Event::ClientUnassigned {
+                        path: path.display().to_string(),
+                    });
+                    events.push(Event::Notice {
+                        message: format!("{} \u{2192} (unassigned)", path.display()),
+                    });
+                }
+                Err(error) => {
+                    events.push(Event::Notice {
+                        message: format!("unassign refused for {}: {error}", path.display()),
+                    });
+                }
+            }
+        }
+        Ok(events)
     }
 
     /// Store or clear the document paired with the current job.
@@ -2578,6 +2718,20 @@ fn plural(count: usize, singular: &'static str, plural: &'static str) -> &'stati
     }
 }
 
+/// Whether two paths spell the same job (plain or `file://`).
+fn same_job(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    let strip = |path: &Path| -> String {
+        path.to_string_lossy()
+            .strip_prefix("file://")
+            .unwrap_or(&path.to_string_lossy())
+            .to_string()
+    };
+    strip(left) == strip(right)
+}
+
 fn whole_seconds(duration: Millis) -> i64 {
     (duration.as_f64() / 1000.0) as i64
 }
@@ -2781,6 +2935,7 @@ mod tests {
                 .map(|path| QueueEntry {
                     filename: path.clone(),
                     status: state.jobs.get(path).map(|job| job.status),
+                    client_id: state.jobs.get(path).map(|job| job.client_id).unwrap_or(0),
                 })
                 .collect())
         }
@@ -5576,6 +5731,108 @@ mod tests {
         assert!(matches!(
             &missing[0],
             Event::Notice { message } if message.starts_with("delete client refused")
+        ));
+    }
+
+    #[test]
+    fn assign_and_unassign_emit_one_event_per_file_and_update_the_current_job() {
+        use crate::store::SqliteJobStore;
+
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let path = directory.path().join("stenora.db");
+        let style_store = SqliteJobStore::open(&path).expect("style store");
+        let job_store = SharedJobStore::default();
+        let mut engine = Engine::with_jobs(
+            FakePlayer::new(),
+            100,
+            job_store.clone(),
+            FakeClock::new(0),
+            EngineSettings::default(),
+        );
+        engine.set_style_store(Box::new(style_store));
+        engine
+            .handle(Command::AddClient {
+                name: "Acme".to_string(),
+            })
+            .expect("add");
+        engine
+            .handle(Command::Open(PathBuf::from("/media/song.mp3")))
+            .expect("open");
+
+        let by_id = engine
+            .handle(Command::AssignClient {
+                client: "1".to_string(),
+                files: vec![
+                    PathBuf::from("/media/song.mp3"),
+                    PathBuf::from("/media/other.mp3"),
+                ],
+            })
+            .expect("assign by id");
+        assert_eq!(
+            by_id
+                .iter()
+                .filter(|event| matches!(event, Event::ClientAssigned { .. }))
+                .count(),
+            2,
+            "one event per file: {by_id:?}"
+        );
+        assert_eq!(job_store.job("/media/song.mp3").client_id, 1);
+        assert_eq!(job_store.job("/media/other.mp3").client_id, 1);
+
+        // The current job's stamp context follows immediately.
+        let view = engine
+            .handle(Command::Styles {
+                kind: crate::style::StampKind::Standard,
+            })
+            .expect("styles");
+        let Event::Styles { view } = &view[0] else {
+            panic!("styles: {view:?}")
+        };
+        assert_eq!(view.client.as_ref().map(|client| client.client_id), Some(1));
+
+        // Name resolution (case-insensitive) lands on the same client.
+        let by_name = engine
+            .handle(Command::AssignClient {
+                client: "acme".to_string(),
+                files: vec![PathBuf::from("/media/other.mp3")],
+            })
+            .expect("assign by name");
+        assert!(by_name
+            .iter()
+            .any(|event| matches!(event, Event::ClientAssigned { client_id: 1, .. })));
+
+        let unassigned = engine
+            .handle(Command::UnassignJobs {
+                files: vec![PathBuf::from("/media/song.mp3")],
+            })
+            .expect("unassign");
+        assert!(unassigned.iter().any(|event| matches!(
+            event,
+            Event::ClientUnassigned { path } if path == "/media/song.mp3"
+        )));
+        assert_eq!(job_store.job("/media/song.mp3").client_id, 0);
+
+        // Unknown client and unknown file fail as notices, not panics, and
+        // do not disturb earlier work.
+        let unknown = engine
+            .handle(Command::AssignClient {
+                client: "nobody".to_string(),
+                files: vec![PathBuf::from("/media/song.mp3")],
+            })
+            .expect("unknown client");
+        assert!(matches!(
+            &unknown[0],
+            Event::Notice { message } if message.contains("not found")
+        ));
+
+        let missing = engine
+            .handle(Command::UnassignJobs {
+                files: vec![PathBuf::from("/media/missing.mp3")],
+            })
+            .expect("missing unassign");
+        assert!(matches!(
+            &missing[0],
+            Event::Notice { message } if message.contains("no job record")
         ));
     }
 
