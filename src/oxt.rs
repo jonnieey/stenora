@@ -3,8 +3,8 @@
 //! The extension lives inside the repository as `extension/stenora.oxt`:
 //! it is the footswitch3 8.6.0 package rebranded to Stenora (identifier,
 //! menu/toolbar names, script URLs and error messages) plus the three
-//! Stenora macros from `extension/macros/` (`stenoraWriterMonitor`,
-//! `stenoraSentenceSearch`, `stenoraStart`). `stenora generate-oxt`
+//! Stenora macros from `extension/macros/` (`StWriterMonitor`,
+//! `StSentenceSearch`, `StStart`). `stenora generate-oxt`
 //! simply copies that embedded package to the chosen output path, so a
 //! user never needs the legacy installation (see `extension/README.md`
 //! for what changed and what the provenance is).
@@ -70,9 +70,9 @@ mod tests {
     fn embedded_package_carries_the_monitoring_macros() {
         // The standalone package must not lose the three Stenora macros.
         for name in [
-            "macros/stenoraWriterMonitor.py",
-            "macros/stenoraSentenceSearch.py",
-            "macros/stenoraStart.py",
+            "macros/StWriterMonitor.py",
+            "macros/StSentenceSearch.py",
+            "macros/StStart.py",
         ] {
             assert!(
                 find_subslice(OXT_BYTES, name.as_bytes()).is_some(),

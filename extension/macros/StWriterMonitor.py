@@ -12,7 +12,7 @@
 # shipped fsTracker macro already uses.
 #
 # Start/stop with a hotkey assigned to
-#   vnd.sun.star.script:stenora.oxt|macros|stenoraWriterMonitor.py$stenora_WriterMonitor?language=Python&location=user:uno_packages
+#   vnd.sun.star.script:stenora.oxt|macros|StWriterMonitor.py$St_WriterMonitor?language=Python&location=user:uno_packages
 # or Tools > Macros > Run Macro.
 
 import os
@@ -31,7 +31,7 @@ MACRO_TIMESTAMP = {
     "A": "fsAnnotationTimeStamp.py$fs_AnnotationTimeStamp",
     "B": "fsBookmark.py$fs_Bookmark",
     "OSD": "fsTimeCode.py$fs_TimeCode",
-    "S": "fsTimeStamp.py$fs_TimeStamp",
+    "S": "StTimeStamp.py$St_TimeStamp",
     "TABLE": "fsTableAutoTimeStamp.py$fs_TableAutoTimeStamp",
     "U": "fsUnclear.py$fs_Unclear_upper",
 }
@@ -44,7 +44,7 @@ WORD_END = {".", "!", "?", "Enter", "Return", "Tab", "period", "exclam", "questi
 _STATE = None
 
 
-def stenora_WriterMonitor(*args):
+def St_WriterMonitor(*args):
     global _STATE
     if _STATE is not None:
         _stop()
@@ -294,4 +294,4 @@ def _message(text, title, kind):
         pass
 
 
-g_exportedScripts = (stenora_WriterMonitor,)
+g_exportedScripts = (St_WriterMonitor,)

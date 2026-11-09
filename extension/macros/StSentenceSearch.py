@@ -20,7 +20,7 @@ from com.sun.star.awt import XActionListener, XItemListener, XKeyListener, Key
 from com.sun.star.awt import FontDescriptor as FD
 
 
-def stenora_SentenceSearch(*args):
+def St_SentenceSearch(*args):
     dialog = SentenceSearch()
     if dialog.media_path:
         dialog.show()
@@ -280,4 +280,4 @@ def _tcp_port():
     return int(os.environ.get("STENORA_PORT", "5005"))
 
 
-g_exportedScripts = (stenora_SentenceSearch,)
+g_exportedScripts = (St_SentenceSearch,)

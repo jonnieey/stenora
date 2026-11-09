@@ -96,8 +96,8 @@ stenora generate-oxt /tmp/stenora.oxt
 
 The committed package `extension/stenora.oxt` is embedded in the binary and
 copied verbatim. It includes the original 55 shipped macros, accelerators
-and add-on definitions, renamed to Stenora, plus `stenoraWriterMonitor`,
-`stenoraSentenceSearch` and `stenoraStart`.
+and add-on definitions, renamed to Stenora, plus `StWriterMonitor`,
+`StSentenceSearch` and `StStart`.
 
 Install it:
 
@@ -109,8 +109,8 @@ Install it:
 Confirm the macros are visible under
 **Tools → Macros → Organize Macros → Python → stenora.oxt → macros**:
 
-- `stenoraWriterMonitor`
-- `stenoraSentenceSearch`
+- `StWriterMonitor`
+- `StSentenceSearch`
 
 If they are not there, verify that Python macros are enabled and that the
 extension installed for the current user profile.
@@ -143,8 +143,8 @@ protocol; stop the other process or change `[protocol] port` in
 ## 6. Start monitored logging
 
 In Writer, run
-**Tools → Macros → Run Macro → stenora.oxt → macros → stenoraWriterMonitor →
-stenora_WriterMonitor**.
+**Tools → Macros → Run Macro → stenora.oxt → macros → StWriterMonitor →
+St_WriterMonitor**.
 
 Expected: a message says monitored logging is ON and how many shortcuts
 loaded. The Stenora status area should show `get_monitoring`, then notices
@@ -193,7 +193,7 @@ remove that file's `Words` rows.
 
 1. Pause playback at a position well past the sentence you want to find.
 2. Run **Tools → Macros → Run Macro → stenora.oxt → macros →
-   stenoraSentenceSearch → stenora_SentenceSearch**.
+   StSentenceSearch → St_SentenceSearch**.
 3. Type a word from a logged sentence, or leave the selected text in the box,
    and press **Search**.
 4. Select a result.
@@ -249,7 +249,7 @@ Closing the original document disposes its controller and the handler with it.
 
 ## 12. Test stopping monitoring
 
-Run `stenora_WriterMonitor` again, or press Shift+Ctrl+Alt+K.
+Run `St_WriterMonitor` again, or press Shift+Ctrl+Alt+K.
 
 Expected:
 

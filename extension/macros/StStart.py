@@ -10,8 +10,8 @@
 # The terminal interface needs an interactive tty, so it cannot run in
 # Writer's process directly. Find a terminal emulator and launch
 # `stenora tui` inside it, detached from Writer. The entry points are
-# `stenora_Start3`, `stenora_Start3b`, `stenora_Start2` and
-# `stenora_Start2b` in `stenoraStart.py`; assign a hotkey or menu entry
+# `St_Start3`, `St_Start3b`, `St_Start2` and
+# `St_Start2b` in `StStart.py`; assign a hotkey or menu entry
 # to the one you want.
 #
 # The browser starts from the directory containing the Writer document
@@ -105,21 +105,21 @@ def _launch_tui():
     return False
 
 
-def stenora_Start3(*args):
+def St_Start3(*args):
     _launch_tui()
     return None
 
 
-def stenora_Start3b(*args):
+def St_Start3b(*args):
     _launch_tui()
     return None
 
 
-def stenora_Start2(*args):
+def St_Start2(*args):
     _launch_tui()
     return None
 
 
-def stenora_Start2b(*args):
+def St_Start2b(*args):
     _launch_tui()
     return None

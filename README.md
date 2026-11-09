@@ -312,11 +312,11 @@ Key capture lives in the LibreOffice extension, not in Stenora (ADR-0005).
 The two added macros in `extension/macros/` install the same
 `com.sun.star.awt.XKeyHandler` the shipped tracker already uses:
 
-- `stenoraWriterMonitor` accumulates sentences, sends each finished sentence with
+- `StWriterMonitor` accumulates sentences, sends each finished sentence with
   the `sentence` command (Stenora stores it in `Words` with the audio position
   at that moment), expands abbreviations in the document from `shortcuts.txt`,
   and fires a timestamp for a configured tracked character.
-- `stenoraSentenceSearch` asks the session for logged sentences, lists them, and
+- `StSentenceSearch` asks the session for logged sentences, lists them, and
   sends an ordinary `seek<N>` when a row is chosen.
 
 Stenora never captures keys itself: `monitor`, `shortcuts`, `trackon` and

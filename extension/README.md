@@ -9,9 +9,9 @@ Footswitch to Stenora.
 
 | Macro | Purpose |
 | --- | --- |
-| `macros/stenoraWriterMonitor.py$stenora_WriterMonitor` | Start/stop monitored logging and key tracking with an `XKeyHandler`, send finished sentences to the session, expand shortcuts in the document, and fire a timestamp for a configured tracked key. |
-| `macros/stenoraSentenceSearch.py$stenora_SentenceSearch` | Search the loaded file's logged sentences through the session and seek to a selected row. |
-| `macros/stenoraStart.py$stenora_Start3` (plus `Start3b`/`Start2`/`Start2b`) | Launch `stenora tui` in a terminal emulator from Writer, passing the document's folder via `--start-dir` / `$STENORA_START_DIR`. |
+| `macros/StWriterMonitor.py$St_WriterMonitor` | Start/stop monitored logging and key tracking with an `XKeyHandler`, send finished sentences to the session, expand shortcuts in the document, and fire a timestamp for a configured tracked key. |
+| `macros/StSentenceSearch.py$St_SentenceSearch` | Search the loaded file's logged sentences through the session and seek to a selected row. |
+| `macros/StStart.py$St_Start3` (plus `Start3b`/`Start2`/`Start2b`) | Launch `stenora tui` in a terminal emulator from Writer, passing the document's folder via `--start-dir` / `$STENORA_START_DIR`. |
 
 ## Packaging
 
@@ -38,7 +38,7 @@ Assign hotkeys to either macro from **Tools → Customize → Keyboard**, or run
 them from **Tools → Macros → Run Macro** under
 `My Macros → stenora.oxt → macros` (the extension id is `stenora.oxt`).
 
-`stenora_WriterMonitor` is a toggle. Starting it installs the key handler, sends
+`St_WriterMonitor` is a toggle. Starting it installs the key handler, sends
 `monitor`/`trackon` to the session when those flags are not already on, and
 loads the shortcuts file path reported by `get_monitoring`. Finishing a
 sentence (`.`, `!`, `?`, Enter or Tab) sends it with the `sentence` command;

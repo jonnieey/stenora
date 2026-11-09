@@ -4,9 +4,9 @@ Stenora never captures keys itself (ADR-0005). Three macros move monitored loggi
 
 | Macro | Purpose |
 | --- | --- |
-| `stenoraWriterMonitor` | Start/stop monitored logging and key tracking; send finished sentences to the session; expand shortcuts in the document; fire a timestamp for a configured tracked character |
-| `stenoraSentenceSearch` | Search the loaded file's logged sentences through the session; seek to a chosen row |
-| `stenoraStart` (Start3/3b/2/2b) | Launch `stenora tui` in a terminal emulator from Writer |
+| `StWriterMonitor` | Start/stop monitored logging and key tracking; send finished sentences to the session; expand shortcuts in the document; fire a timestamp for a configured tracked character |
+| `StSentenceSearch` | Search the loaded file's logged sentences through the session; seek to a chosen row |
+| `StStart` (Start3/3b/2/2b) | Launch `stenora tui` in a terminal emulator from Writer |
 
 ## Packaging
 
@@ -58,7 +58,7 @@ The extension reads this file directly; Stenora only reports its path through `g
 
 ## Monitored logging
 
-Run `stenora_WriterMonitor` in Writer. Expected: a message says monitored logging is ON with the count of loaded shortcuts; the Stenora status area shows `get_monitoring` followed by `monitored logging is on` and `Writer key tracking is on`.
+Run `St_WriterMonitor` in Writer. Expected: a message says monitored logging is ON with the count of loaded shortcuts; the Stenora status area shows `get_monitoring` followed by `monitored logging is on` and `Writer key tracking is on`.
 
 - Typing a sentence ending with `.`, `!`, `?`, Enter or Tab (at least 3 characters) sends it with the `sentence` command. The session stamps it with the loaded file, the audio position at that moment, and the configured timestamp display, and inserts a `Words` row. With no loaded file or a non-positive position, the sentence is dropped.
 - Inspect live while the session runs: `sqlite3 ~/.local/share/stenora/stenora.db "SELECT filename, timestamp, words FROM Words ORDER BY rowid;"`. Rows survive a restart; `stenora db delete <file>` cascades to that file's `Words` rows.
@@ -67,7 +67,7 @@ Run `stenora_WriterMonitor` in Writer. Expected: a message says monitored loggin
 
 ### Search-and-seek
 
-Run `stenora_SentenceSearch` in Writer, type a word (or leave selected text) and press **Search**. The dialog lists `<timestamp>\t<words>` rows for the **loaded file only**; selecting a row sends the ordinary `seek<N>` command, so playback lands near the stored sentence end (the reference five-second pre-roll applies). A query matching no words falls back to timestamp search, then to every sentence for that file. `%` and `_` remain SQL wildcards.
+Run `St_SentenceSearch` in Writer, type a word (or leave selected text) and press **Search**. The dialog lists `<timestamp>\t<words>` rows for the **loaded file only**; selecting a row sends the ordinary `seek<N>` command, so playback lands near the stored sentence end (the reference five-second pre-roll applies). A query matching no words falls back to timestamp search, then to every sentence for that file. `%` and `_` remain SQL wildcards.
 
 ### Shortcut expansion
 
