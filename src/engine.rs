@@ -222,6 +222,20 @@ pub enum Event {
         style_type: crate::style::StyleType,
         style_id: i64,
     },
+    /// The full client list (`:clients` overlay), ordered by id.
+    Clients {
+        clients: Vec<crate::style::ClientOption>,
+    },
+    /// A client was created with this id and (trimmed) name.
+    ClientAdded { client_id: i64, name: String },
+    /// A client was renamed.
+    ClientRenamed { client_id: i64, name: String },
+    /// A client was deleted; `detached` jobs now have a NULL client.
+    ClientDeleted {
+        client_id: i64,
+        name: String,
+        detached: usize,
+    },
 }
 
 /// One input to the engine.
@@ -267,6 +281,14 @@ pub enum Command {
     },
     /// Delete a custom style row (`Style_id > 0` only).
     DeleteStyle { kind: StampKind, style_id: i64 },
+    /// List every client (`:clients` overlay).
+    Clients,
+    /// Create a client (stamp-context marker only).
+    AddClient { name: String },
+    /// Rename a client in place.
+    RenameClient { client_id: i64, name: String },
+    /// Delete a client, detaching its jobs.
+    DeleteClient { client_id: i64 },
     /// Finish the session, writing accumulated job statistics and the resume
     /// position. Safe to call more than once.
     Close,
@@ -545,6 +567,10 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 assign_client,
             } => self.create_style(kind, style, use_now, assign_client),
             Command::DeleteStyle { kind, style_id } => self.delete_style(kind, style_id),
+            Command::Clients => self.clients_view(),
+            Command::AddClient { name } => self.add_client(name),
+            Command::RenameClient { client_id, name } => self.rename_client(client_id, name),
+            Command::DeleteClient { client_id } => self.delete_client(client_id),
             Command::Close => self.close(),
         }
     }
@@ -686,6 +712,110 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         }];
         events.extend(self.styles_view(kind)?);
         Ok(events)
+    }
+
+    fn clients_view(&self) -> Result<Vec<Event>, EngineError> {
+        let clients = self
+            .styles
+            .as_deref()
+            .and_then(|store| store.list_clients().ok())
+            .unwrap_or_default();
+        Ok(vec![Event::Clients { clients }])
+    }
+
+    fn client_name(&self, client_id: i64) -> Option<String> {
+        self.styles
+            .as_deref()
+            .and_then(|store| store.list_clients().ok())
+            .and_then(|clients| {
+                clients
+                    .into_iter()
+                    .find(|client| client.client_id == client_id)
+                    .map(|client| client.name)
+            })
+    }
+
+    fn add_client(&mut self, name: String) -> Result<Vec<Event>, EngineError> {
+        let added = {
+            let Some(store) = self.styles.as_mut() else {
+                return Ok(vec![Event::Notice {
+                    message: "cannot add client: no database is attached to this session"
+                        .to_string(),
+                }]);
+            };
+            store.add_client(&name)
+        };
+        match added {
+            Ok(client_id) => {
+                let stored = name.trim().to_string();
+                let mut events = vec![Event::ClientAdded {
+                    client_id,
+                    name: stored.clone(),
+                }];
+                events.push(Event::Notice {
+                    message: format!("added client #{client_id} {stored}"),
+                });
+                events.extend(self.clients_view()?);
+                Ok(events)
+            }
+            Err(error) => Ok(vec![Event::Notice {
+                message: format!("add client refused: {error}"),
+            }]),
+        }
+    }
+
+    fn rename_client(&mut self, client_id: i64, name: String) -> Result<Vec<Event>, EngineError> {
+        let renamed = {
+            let Some(store) = self.styles.as_mut() else {
+                return Ok(vec![Event::Notice {
+                    message: "cannot rename client: no database is attached to this session"
+                        .to_string(),
+                }]);
+            };
+            store.rename_client(client_id, &name)
+        };
+        match renamed {
+            Ok(()) => {
+                let stored = name.trim().to_string();
+                let mut events = vec![Event::ClientRenamed {
+                    client_id,
+                    name: stored,
+                }];
+                events.extend(self.clients_view()?);
+                Ok(events)
+            }
+            Err(error) => Ok(vec![Event::Notice {
+                message: format!("rename client refused: {error}"),
+            }]),
+        }
+    }
+
+    fn delete_client(&mut self, client_id: i64) -> Result<Vec<Event>, EngineError> {
+        // Capture the name first (immutable borrow), then delete.
+        let name = self.client_name(client_id).unwrap_or_default();
+        let deleted = {
+            let Some(store) = self.styles.as_mut() else {
+                return Ok(vec![Event::Notice {
+                    message: "cannot delete client: no database is attached to this session"
+                        .to_string(),
+                }]);
+            };
+            store.delete_client(client_id)
+        };
+        match deleted {
+            Ok(detached) => {
+                let mut events = vec![Event::ClientDeleted {
+                    client_id,
+                    name,
+                    detached,
+                }];
+                events.extend(self.clients_view()?);
+                Ok(events)
+            }
+            Err(error) => Ok(vec![Event::Notice {
+                message: format!("delete client refused: {error}"),
+            }]),
+        }
     }
 
     /// Store or clear the document paired with the current job.
@@ -5363,6 +5493,90 @@ mod tests {
         assert!(deleted
             .iter()
             .any(|event| matches!(event, Event::StyleDeleted { style_id: 1, .. })));
+    }
+
+    #[test]
+    fn client_commands_add_list_rename_and_delete_with_notices_for_refusals() {
+        use crate::store::SqliteJobStore;
+        use crate::style::StampKind;
+
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let path = directory.path().join("stenora.db");
+        let style_store = SqliteJobStore::open(&path).expect("style store");
+        let mut engine = Engine::with_jobs(
+            FakePlayer::new(),
+            100,
+            SharedJobStore::default(),
+            FakeClock::new(0),
+            EngineSettings::default(),
+        );
+        engine.set_style_store(Box::new(style_store));
+
+        let empty = engine.handle(Command::Clients).expect("clients");
+        let Event::Clients { clients } = &empty[0] else {
+            panic!("expected Clients: {empty:?}");
+        };
+        assert!(clients.is_empty());
+
+        let added = engine
+            .handle(Command::AddClient {
+                name: "  Acme Audio ".to_string(),
+            })
+            .expect("add");
+        assert!(added
+            .iter()
+            .any(|event| matches!(event, Event::ClientAdded { client_id: 1, name } if name == "Acme Audio")));
+        let duplicate = engine
+            .handle(Command::AddClient {
+                name: "acme audio".to_string(),
+            })
+            .expect("duplicate");
+        assert!(matches!(
+            &duplicate[0],
+            Event::Notice { message } if message.starts_with("add client refused")
+        ));
+
+        let renamed = engine
+            .handle(Command::RenameClient {
+                client_id: 1,
+                name: "Acme".to_string(),
+            })
+            .expect("rename");
+        assert!(renamed
+            .iter()
+            .any(|event| matches!(event, Event::ClientRenamed { client_id: 1, .. })));
+
+        // A TUI-added client appears in :stamps "Assign to" with no extra code:
+        // the fresh Styles view rebuilds the client choices.
+        let shown = engine
+            .handle(Command::Styles {
+                kind: StampKind::Standard,
+            })
+            .expect("styles");
+        let Event::Styles { view } = &shown[0] else {
+            panic!("expected Styles: {shown:?}");
+        };
+        assert_eq!(view.clients.len(), 1);
+        assert_eq!(view.clients[0].name, "Acme");
+
+        let deleted = engine
+            .handle(Command::DeleteClient { client_id: 1 })
+            .expect("delete");
+        assert!(deleted.iter().any(|event| matches!(
+            event,
+            Event::ClientDeleted {
+                client_id: 1,
+                detached: 0,
+                ..
+            }
+        )));
+        let missing = engine
+            .handle(Command::DeleteClient { client_id: 99 })
+            .expect("missing delete");
+        assert!(matches!(
+            &missing[0],
+            Event::Notice { message } if message.starts_with("delete client refused")
+        ));
     }
 
     #[test]

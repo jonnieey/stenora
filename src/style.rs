@@ -456,6 +456,33 @@ pub struct ClientOption {
     pub name: String,
 }
 
+/// Validate a client name exactly as the store enforces it.
+///
+/// Names are trimmed before storing. Rules (shared by CLI and TUI, mirroring
+/// [`validate_stamp_style`]): non-empty after trimming, at most 100
+/// characters, no control characters. On success returns the trimmed name.
+pub fn validate_client_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("client name must not be empty".to_string());
+    }
+    if trimmed.chars().count() > 100 {
+        return Err(format!(
+            "client name must be at most 100 characters, got {}",
+            trimmed.chars().count()
+        ));
+    }
+    if trimmed.chars().any(|character| character.is_control()) {
+        return Err("client name must not contain control characters".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// The normalized form used for unique comparisons: ASCII-folded trim.
+pub fn normalized_client_name(trimmed: &str) -> String {
+    trimmed.trim().to_ascii_lowercase()
+}
+
 /// Read-write style administration: list, create, delete, client assignment.
 ///
 /// Read-only consumers (`stenora ts`, the protocol) never use this trait;
@@ -479,6 +506,23 @@ pub trait StyleAdminStore: StyleStore {
 
     /// Clients known for "assign to client".
     fn list_clients(&self) -> Result<Vec<ClientOption>, StoreError>;
+
+    /// Validate and insert a new client, allocating the next free id.
+    /// Returns the new id (always > 0). Errors carry "already exists" for
+    /// case-insensitive normalized duplicates.
+    fn add_client(&mut self, name: &str) -> Result<i64, StoreError>;
+
+    /// Validate and rename a client in place; ids never change. Re-checks
+    /// uniqueness (excluding the row itself) and validation.
+    fn rename_client(&mut self, client_id: i64, name: &str) -> Result<(), StoreError>;
+
+    /// Delete a client, detaching its jobs (`Stenora.Client_id -> NULL`) and
+    /// leaving all style rows untouched. Returns how many jobs were detached.
+    fn delete_client(&mut self, client_id: i64) -> Result<usize, StoreError>;
+
+    /// Resolve a CLI/TUI token to a client id: number-first, so a numeric
+    /// token tries `Client_id` and falls back to the exact (trimmed) name.
+    fn resolve_client(&self, token: &str) -> Result<Option<i64>, StoreError>;
 
     /// Point one client's column for `style_type` at `style_id`.
     fn assign_client_style(

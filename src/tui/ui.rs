@@ -183,6 +183,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.help_rect = None;
     app.palette_rect = None;
     app.stamps_rect = None;
+    app.clients_rect = None;
 
     let area = f.area();
     f.render_widget(Block::default().style(base()), area);
@@ -212,6 +213,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_help(f, app, area);
     } else if app.stamps.is_some() {
         draw_stamps(f, app, area);
+    } else if app.clients_overlay.is_some() {
+        draw_clients(f, app, area);
     } else if app.view.mode == Mode::Command {
         draw_palette(f, app, area);
     } else if app.view.mode == Mode::Search {
@@ -1466,6 +1469,31 @@ fn draw_stamps(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(Paragraph::new(visible), inner);
 }
 
+fn draw_clients(f: &mut Frame, app: &mut App, area: Rect) {
+    app.hits.clear();
+    let (lines, title) = match app.client_form.clone() {
+        Some(form) => {
+            let lines = super::clients::form_lines(&form);
+            (lines, "Clients".to_string())
+        }
+        None => (
+            vec![
+                Line::from("clients: — asking the engine…".to_string()),
+                Line::from("esc close · j/k move · d delete selected".to_string()),
+            ],
+            "Clients".to_string(),
+        ),
+    };
+    let r = centered(area, 84, (lines.len() as u16 + 4).min(area.height));
+    app.clients_rect = Some(r);
+    let inner = overlay_block(f, app, r, &title);
+    if inner.height == 0 {
+        return;
+    }
+    let visible: Vec<Line<'static>> = lines.into_iter().take(inner.height as usize).collect();
+    f.render_widget(Paragraph::new(visible), inner);
+}
+
 fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
     app.hits.clear();
     let rows = help_lines(app);
@@ -1541,6 +1569,10 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
         body("  :stamps delete ID delete a custom style (style 0 is never deletable)".to_string()),
         body("  j/k in overlay    revisit a field · d delete shown custom style · esc close".to_string()),
         body("  j/k in form       focus a field · i edit · enter commit/save · esc abandon · u use-now · a assign-to-client".to_string()),
+        body(String::new()),
+        heading("CLIENTS"),
+        body("  :clients          list, add, rename or delete clients (stamp-context markers only)".to_string()),
+        body("  j/k in overlay    move · i edit name · r rename · d delete (y/Enter confirms inline) · esc close".to_string()),
         body(String::new()),
         heading("MOUSE"),
         body("  click tabs, buttons, rows and pane headers".to_string()),

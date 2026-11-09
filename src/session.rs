@@ -384,6 +384,14 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
             style_type,
             style_id,
         } => format!("deleted {style_type} style {style_id}"),
+        Event::Clients { clients } => format!("clients: {} entries", clients.len()),
+        Event::ClientAdded { client_id, name } => format!("added client #{client_id} {name}"),
+        Event::ClientRenamed { client_id, name } => format!("renamed client #{client_id} {name}"),
+        Event::ClientDeleted {
+            client_id,
+            name,
+            detached,
+        } => format!("deleted client #{client_id} {name} (detached {detached})"),
         Event::Status { status } => status_line(status),
     };
     write_line(&line)

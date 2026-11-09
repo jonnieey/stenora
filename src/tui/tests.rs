@@ -1449,6 +1449,172 @@ fn stamps_keys_do_not_collide_with_the_t_and_u_timestamp_prefixes() {
     }
 }
 
+fn client_app() -> App {
+    let mut app = playing_app();
+    app.clients = vec![
+        crate::style::ClientOption {
+            client_id: 1,
+            name: "Example Client Ltd".to_string(),
+        },
+        crate::style::ClientOption {
+            client_id: 2,
+            name: "Acme Audio".to_string(),
+        },
+    ];
+    app
+}
+
+#[test]
+fn the_clients_window_shows_the_list_and_add_form_on_one_surface() {
+    let mut app = client_app();
+    app.open_clients();
+    let screen = render(&app, 100, 40);
+    assert!(screen.contains("Clients"), "{screen}");
+    assert!(
+        screen.contains("j/k move · i edit · Enter save · Esc close"),
+        "{screen}"
+    );
+    assert!(screen.contains("#1  Example Client Ltd"), "{screen}");
+    assert!(screen.contains("#2  Acme Audio"), "{screen}");
+    assert!(screen.contains("NAME"), "{screen}");
+    assert!(screen.contains("[ e.g. Example Client Ltd ]"), "{screen}");
+    assert!(
+        screen.contains("d delete selected · r rename · Enter add"),
+        "{screen}"
+    );
+    assert_snapshot("clients-populated-100x40.txt", &screen);
+
+    // Empty state still shows the whole form.
+    let mut empty = playing_app();
+    empty.open_clients();
+    let screen = render(&empty, 100, 40);
+    assert!(screen.contains("No clients yet"), "{screen}");
+    assert!(screen.contains("[ e.g. Example Client Ltd ]"), "{screen}");
+    assert_snapshot("clients-empty-100x40.txt", &screen);
+
+    // Errors name the field, on the same surface.
+    let mut error = client_app();
+    error.open_clients();
+    if let Some(form) = error.client_form.as_mut() {
+        form.error = Some("client name \"Acme Audio\" already exists (#{})".replace("{}", "2"));
+    }
+    let screen = render(&error, 100, 40);
+    assert!(screen.contains("error: client name"), "{screen}");
+    assert_snapshot("clients-error-100x40.txt", &screen);
+
+    // Delete confirmation replaces the footer inline (no modal).
+    let mut confirm = client_app();
+    confirm.open_clients();
+    if let Some(form) = confirm.client_form.as_mut() {
+        form.request_delete();
+    }
+    let screen = render(&confirm, 100, 40);
+    assert!(
+        screen.contains("delete #1 Example Client Ltd? y/Enter confirm · Esc cancel"),
+        "{screen}"
+    );
+    assert_snapshot("clients-confirm-100x40.txt", &screen);
+}
+
+#[test]
+fn the_clients_command_parses_and_completes() {
+    use super::command::{suggestions, COMMANDS};
+    let verbs: Vec<&str> = COMMANDS.iter().map(|(verb, _)| *verb).collect();
+    assert!(verbs.contains(&"clients"), "{verbs:?}");
+
+    let first = suggestions("clie", 4);
+    assert_eq!(first[0].value, "clients");
+
+    assert_eq!(
+        super::command::parse("clients", &crate::action::ActionDefaults::default())
+            .map(|c| matches!(c, super::command::UiCommand::Clients)),
+        Ok(true)
+    );
+}
+
+#[test]
+fn the_clients_window_adds_renames_and_deletes_via_the_engine() {
+    use crate::engine::{Command, Engine};
+    use crate::player::FakePlayer;
+    use crate::store::SqliteJobStore;
+    use crate::style::StyleAdminStore;
+
+    let directory = tempfile::TempDir::new().expect("temp dir");
+    let path = directory.path().join("stenora.db");
+    let mut style_store = SqliteJobStore::open(&path).expect("style store");
+    let id = style_store.add_client("Acme").expect("seed client");
+    let mut engine = Engine::new(FakePlayer::new(), 100);
+    engine.set_style_store(Box::new(style_store));
+
+    let mut app = playing_app();
+    let events = engine.handle(Command::Clients).expect("clients");
+    app.apply_events(&events);
+    assert_eq!(app.clients.len(), 1);
+    app.open_clients();
+
+    // Enter adds and stays on the window with the new row selected.
+    {
+        let form = app.client_form.as_mut().expect("form");
+        form.name = "Example Client Ltd".to_string();
+        form.editing = true;
+        form.rename_target = None;
+    }
+    super::handle_client_form_key(&mut engine, &mut app, Key::plain(KeyKind::Enter))
+        .expect("enter add");
+    assert_eq!(app.clients.len(), 2, "new client must appear in the list");
+    assert_eq!(app.client_form.as_ref().expect("form").selected, 1);
+    assert!(app.client_form.is_some(), "the window stays open after add");
+    let screen = render(&app, 100, 40);
+    assert!(screen.contains("Example Client Ltd"), "{screen}");
+
+    // r renames the selected row.
+    super::handle_client_form_key(&mut engine, &mut app, Key::char('r')).expect("r");
+    assert_eq!(
+        app.client_form.as_ref().expect("form").rename_target,
+        Some(2)
+    );
+    super::handle_client_form_key(&mut engine, &mut app, Key::plain(KeyKind::Esc))
+        .expect("esc cancel rename");
+    assert!(!app.client_form.as_ref().expect("form").editing);
+
+    // d alone only arms the inline confirmation: nothing is deleted yet.
+    super::handle_client_form_key(&mut engine, &mut app, Key::char('d')).expect("d");
+    assert!(
+        app.client_form
+            .as_ref()
+            .expect("form")
+            .confirm_delete
+            .is_some(),
+        "d must arm the inline confirmation"
+    );
+    assert_eq!(app.clients.len(), 2, "d alone must not delete");
+    // Any other key leaves the confirmation pending and deletes nothing.
+    super::handle_client_form_key(&mut engine, &mut app, Key::char('x')).expect("x");
+    assert_eq!(app.clients.len(), 2);
+    // Esc cancels without deleting.
+    super::handle_client_form_key(&mut engine, &mut app, Key::plain(KeyKind::Esc))
+        .expect("esc cancels delete");
+    assert!(app
+        .client_form
+        .as_ref()
+        .expect("form")
+        .confirm_delete
+        .is_none());
+    assert_eq!(app.clients.len(), 2, "cancelled delete must not delete");
+
+    // y confirms and only then detaches+deletes.
+    super::handle_client_form_key(&mut engine, &mut app, Key::char('d')).expect("d again");
+    super::handle_client_form_key(&mut engine, &mut app, Key::char('y')).expect("y");
+    assert_eq!(app.clients.len(), 1, "confirm must delete exactly one");
+    assert_eq!(app.clients[0].client_id, id);
+    assert!(app.client_form.is_some(), "delete never detaches the list");
+
+    // Esc closes the window.
+    super::handle_client_form_key(&mut engine, &mut app, Key::plain(KeyKind::Esc))
+        .expect("esc closes");
+    assert!(app.client_form.is_none());
+}
+
 #[test]
 fn the_s_key_toggles_silence_jump_from_the_keyboard() {
     let mut app = playing_app();

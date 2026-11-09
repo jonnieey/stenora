@@ -54,6 +54,8 @@ pub enum UiCommand {
         kind: Option<StampKind>,
         action: StampsAction,
     },
+    /// Manage clients (`:clients`).
+    Clients,
     /// Leave the screen.
     Quit,
 }
@@ -93,6 +95,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("queue", "add, list, remove or play the queue"),
     ("mouse", "enable, disable or toggle mouse capture"),
     ("stamps", "show timestamp format and create custom styles"),
+    ("clients", "list, add, rename or delete clients"),
     ("quit", "leave the screen"),
     ("play", "start or resume playback"),
     ("pause", "pause playback"),
@@ -251,6 +254,7 @@ pub fn parse(line: &str, defaults: &ActionDefaults) -> Result<UiCommand, String>
             ok_exact(&words, 2, UiCommand::Mouse(mode))
         }
         "stamps" => parse_stamps(&words),
+        "clients" => no_args(&words, UiCommand::Clients),
         "queue" => parse_queue(&words),
         "delete" => {
             let path = if words.len() > 1 {

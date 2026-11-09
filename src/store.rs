@@ -17,7 +17,10 @@ use crate::domain::{
     QueueEntry, RecentEntry, Silence, StoreError, MAX_QUEUE_ENTRIES,
 };
 use crate::proto::writer::{ClientRecord, FinishedJob, InvoiceInfo, WriterData};
-use crate::style::{validate_stamp_style, ClientStyle, StyleAdminStore, StyleStore, StyleType};
+use crate::style::{
+    normalized_client_name, validate_client_name, validate_stamp_style, ClientStyle,
+    StyleAdminStore, StyleStore, StyleType,
+};
 use crate::timestamp::StampStyle;
 
 /// How long a read waits for a session's write lock before giving up.
@@ -27,12 +30,13 @@ use crate::timestamp::StampStyle;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The schema version this build understands.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA_V1: &str = include_str!("schema.sql");
 const SCHEMA_V2: &str = include_str!("schema_v2.sql");
 const SCHEMA_V3: &str = include_str!("schema_v3.sql");
 const SCHEMA_V4: &str = include_str!("schema_v4.sql");
+const SCHEMA_V5: &str = include_str!("schema_v5.sql");
 
 /// Columns the reference adds with `ALTER TABLE` on older databases. A fresh
 /// database already has them; this keeps a 6.0/8.0-era file readable.
@@ -331,6 +335,142 @@ impl StyleAdminStore for SqliteJobStore {
             return Err(StoreError::new(format!("client #{client_id} not found")));
         }
         Ok(())
+    }
+
+    fn add_client(&mut self, name: &str) -> Result<i64, StoreError> {
+        let trimmed = validate_client_name(name).map_err(StoreError::new)?;
+        if let Some(existing) = Self::find_by_normalized(&self.conn, &trimmed)? {
+            return Err(StoreError::new(format!(
+                "client name {trimmed:?} already exists (#{existing})"
+            )));
+        }
+        let transaction = self.conn.transaction().map_err(Self::error)?;
+        let new_id: i64 = transaction
+            .query_row(
+                "SELECT COALESCE(MAX(Client_id), 0) + 1 FROM Clients",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(Self::error)?;
+        match transaction.execute(
+            "INSERT INTO Clients (Client_id, Client_name) VALUES (?1, ?2)",
+            rusqlite::params![new_id, trimmed],
+        ) {
+            Ok(_) => transaction.commit().map_err(Self::error)?,
+            Err(error) if Self::is_unique_violation(&error) => {
+                return Err(StoreError::new(format!(
+                    "client name {trimmed:?} already exists"
+                )));
+            }
+            Err(error) => return Err(Self::error(error)),
+        }
+        Ok(new_id)
+    }
+
+    fn rename_client(&mut self, client_id: i64, name: &str) -> Result<(), StoreError> {
+        let trimmed = validate_client_name(name).map_err(StoreError::new)?;
+        if Self::client_name(&self.conn, client_id)?.is_none() {
+            return Err(StoreError::new(format!("client #{client_id} not found")));
+        }
+        if let Some(existing) = Self::find_by_normalized(&self.conn, &trimmed)? {
+            if existing != client_id {
+                return Err(StoreError::new(format!(
+                    "client name {trimmed:?} already exists"
+                )));
+            }
+        }
+        let transaction = self.conn.transaction().map_err(Self::error)?;
+        match transaction.execute(
+            "UPDATE Clients SET Client_name = ?1 WHERE Client_id = ?2",
+            rusqlite::params![trimmed, client_id],
+        ) {
+            Ok(_) => transaction.commit().map_err(Self::error),
+            Err(error) if Self::is_unique_violation(&error) => Err(StoreError::new(format!(
+                "client name {trimmed:?} already exists"
+            ))),
+            Err(error) => Err(Self::error(error)),
+        }
+    }
+
+    fn delete_client(&mut self, client_id: i64) -> Result<usize, StoreError> {
+        let transaction = self.conn.transaction().map_err(Self::error)?;
+        // Detach jobs first: Stenora.Client_id -> NULL. Style rows stay.
+        let detached = transaction
+            .execute(
+                "UPDATE Stenora SET Client_id = NULL WHERE Client_id = ?1",
+                [client_id],
+            )
+            .map_err(Self::error)?;
+        let deleted = transaction
+            .execute("DELETE FROM Clients WHERE Client_id = ?1", [client_id])
+            .map_err(Self::error)?;
+        if deleted == 0 {
+            return Err(StoreError::new(format!("client #{client_id} not found")));
+        }
+        transaction.commit().map_err(Self::error)?;
+        Ok(detached)
+    }
+
+    fn resolve_client(&self, token: &str) -> Result<Option<i64>, StoreError> {
+        let trimmed = token.trim();
+        // Number-first: a numeric token tries Client_id, then falls back to
+        // the exact (trimmed) name.
+        if let Ok(id) = trimmed.parse::<i64>() {
+            if Self::client_name(&self.conn, id)?.is_some() {
+                return Ok(Some(id));
+            }
+        }
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT Client_id FROM Clients WHERE Client_name = ?1 LIMIT 1")
+            .map_err(Self::error)?;
+        let found = statement
+            .query_row([trimmed], |row| row.get::<_, i64>(0))
+            .optional()
+            .map_err(Self::error)?;
+        Ok(found)
+    }
+}
+
+impl SqliteJobStore {
+    fn client_name(conn: &Connection, client_id: i64) -> Result<Option<String>, StoreError> {
+        let mut statement = conn
+            .prepare_cached("SELECT Client_name FROM Clients WHERE Client_id = ?1")
+            .map_err(Self::error)?;
+        let found = statement
+            .query_row([client_id], |row| row.get::<_, Option<String>>(0))
+            .optional()
+            .map_err(Self::error)?;
+        Ok(found.flatten())
+    }
+
+    /// Look up a client by normalized (trimmed, ASCII-folded) name,
+    /// returning its id when a row matches.
+    fn find_by_normalized(conn: &Connection, trimmed: &str) -> Result<Option<i64>, StoreError> {
+        let wanted = normalized_client_name(trimmed);
+        let mut statement = conn
+            .prepare_cached("SELECT Client_id, Client_name FROM Clients ORDER BY Client_id")
+            .map_err(Self::error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                ))
+            })
+            .map_err(Self::error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Self::error)?;
+        for (id, name) in rows {
+            if normalized_client_name(&name) == wanted {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    fn is_unique_violation(error: &rusqlite::Error) -> bool {
+        error.to_string().to_ascii_lowercase().contains("unique")
     }
 }
 
@@ -1113,10 +1253,51 @@ fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
             .execute_batch(SCHEMA_V4)
             .map_err(SqliteJobStore::error)?;
     }
+    if version < 5 {
+        apply_schema_v5(&transaction)?;
+    }
     transaction
         .pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(SqliteJobStore::error)?;
     transaction.commit().map_err(SqliteJobStore::error)
+}
+
+/// Apply the v5 unique-name index only when it can succeed: the `Clients`
+/// table must exist and hold no duplicate normalized names, so a legacy
+/// database with duplicates (or the fs3 fixture that omits `Clients`) still
+/// opens. New writes are rejected by the Rust check regardless.
+fn apply_schema_v5(transaction: &Connection) -> Result<(), StoreError> {
+    let has_clients: i64 = transaction
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'Clients'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(SqliteJobStore::error)?;
+    if has_clients == 0 {
+        return Ok(());
+    }
+    // Any duplicate normalized name would make the unique index fail; skip
+    // the index in that case rather than blocking the whole open.
+    let mut statement = transaction
+        .prepare_cached("SELECT Client_name FROM Clients")
+        .map_err(SqliteJobStore::error)?;
+    let names = statement
+        .query_map([], |row| row.get::<_, Option<String>>(0))
+        .map_err(SqliteJobStore::error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(SqliteJobStore::error)?;
+    let mut seen = std::collections::HashSet::new();
+    for name in names.iter().flatten() {
+        if !seen.insert(normalized_client_name(name)) {
+            return Ok(());
+        }
+    }
+    drop(statement);
+    transaction
+        .execute_batch(SCHEMA_V5)
+        .map_err(SqliteJobStore::error)?;
+    Ok(())
 }
 
 fn add_column_if_missing(
@@ -2249,6 +2430,142 @@ mod tests {
         let clients = store.list_clients().expect("clients");
         assert_eq!(clients.len(), 1);
         assert_eq!(clients[0].name, "Test Client");
+    }
+
+    #[test]
+    fn add_client_allocates_ids_and_stores_the_trimmed_name() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+
+        let first = store.add_client("  Acme Audio ").expect("add");
+        let second = store.add_client("Example Client Ltd").expect("add");
+        assert_eq!(first, 1);
+        assert_eq!(second, 2);
+        let clients = store.list_clients().expect("list");
+        assert_eq!(clients.len(), 2);
+        assert_eq!(clients[0].name, "Acme Audio");
+        assert_eq!(clients[1].name, "Example Client Ltd");
+    }
+
+    #[test]
+    fn add_client_rejects_case_insensitive_duplicates_including_padded_variants() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        store.add_client("  Acme ").expect("add");
+
+        for duplicate in ["acme", "ACME", "  Acme  ", "  acme "] {
+            let error = store
+                .add_client(duplicate)
+                .expect_err("duplicate must fail");
+            assert!(
+                error.to_string().contains("already exists"),
+                "{duplicate:?}: {error}"
+            );
+        }
+        assert_eq!(store.list_clients().expect("list").len(), 1);
+    }
+
+    #[test]
+    fn client_name_validation_names_the_offending_rule() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+
+        let empty = store.add_client("   ").expect_err("empty must fail");
+        assert!(empty.to_string().contains("empty"), "{empty}");
+
+        let too_long = "x".repeat(101);
+        let long = store.add_client(&too_long).expect_err("too long must fail");
+        assert!(long.to_string().contains("100"), "{long}");
+
+        let control = store
+            .add_client("bad\u{07}name")
+            .expect_err("control must fail");
+        assert!(control.to_string().contains("control"), "{control}");
+        assert!(store.list_clients().expect("list").is_empty());
+    }
+
+    #[test]
+    fn rename_client_updates_in_place_and_rechecks_uniqueness() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let first = store.add_client("Acme").expect("add");
+        let second = store.add_client("Beta").expect("add");
+
+        store.rename_client(second, "  Beta Two ").expect("rename");
+        let clients = store.list_clients().expect("list");
+        assert_eq!(clients[1].client_id, second);
+        assert_eq!(clients[1].name, "Beta Two");
+
+        // Renaming to its own name with different case/padding is allowed.
+        store.rename_client(first, " acme ").expect("self rename");
+        assert_eq!(store.list_clients().expect("list")[0].name, "acme");
+
+        let collision = store
+            .rename_client(second, "ACME")
+            .expect_err("collision must fail");
+        assert!(
+            collision.to_string().contains("already exists"),
+            "{collision}"
+        );
+
+        let missing = store
+            .rename_client(99, "Nobody")
+            .expect_err("missing must fail");
+        assert!(missing.to_string().contains("not found"), "{missing}");
+    }
+
+    #[test]
+    fn delete_client_detaches_jobs_returns_the_count_and_keeps_styles() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let client = store.add_client("Acme").expect("add");
+        let style_id = store
+            .create_style(StyleType::Timestamp, &stamp_style("(A "))
+            .expect("create");
+        store
+            .assign_client_style(client, StyleType::Timestamp, style_id)
+            .expect("assign");
+        for audio in ["/media/one.flac", "/media/two.flac"] {
+            let mut job = Job::new(PathBuf::from(audio));
+            job.client_id = client;
+            store.save_job(&job).expect("job");
+        }
+
+        let detached = store.delete_client(client).expect("delete");
+        assert_eq!(detached, 2);
+        assert!(store.list_clients().expect("list").is_empty());
+        for audio in ["/media/one.flac", "/media/two.flac"] {
+            let job = store.job(Path::new(audio)).expect("job").expect("exists");
+            assert_eq!(job.client_id, 0, "job must be detached");
+        }
+        assert!(
+            store
+                .style(StyleType::Timestamp, style_id)
+                .expect("style")
+                .is_some(),
+            "style rows stay untouched and assignable"
+        );
+
+        let missing = store.delete_client(99).expect_err("missing must fail");
+        assert!(missing.to_string().contains("not found"), "{missing}");
+    }
+
+    #[test]
+    fn resolve_client_is_number_first_then_exact_name() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        store.add_client("2").expect("add"); // id 1, named "2"
+        store.add_client("Acme").expect("add"); // id 2
+        store.add_client("99").expect("add"); // id 3, no client #99
+
+        // Numeric "2" tries Client_id 2 first, even though client #1 is named "2".
+        assert_eq!(store.resolve_client("2").expect("resolve"), Some(2));
+        assert_eq!(store.resolve_client("Acme").expect("resolve"), Some(2));
+        assert_eq!(store.resolve_client("  Acme  ").expect("resolve"), Some(2));
+        // No client #99, so the exact-name fallback finds the client named "99".
+        assert_eq!(store.resolve_client("99").expect("resolve"), Some(3));
+        assert_eq!(store.resolve_client("42").expect("resolve"), None);
+        assert_eq!(store.resolve_client("nobody").expect("resolve"), None);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 mod app;
 mod browser;
+mod clients;
 mod command;
 mod input;
 mod stamps;
@@ -15,6 +16,7 @@ mod tests;
 mod theme;
 mod ui;
 
+pub use clients::{ClientForm, ClientsOverlay};
 pub use stamps::{StampForm, StampsOverlay};
 
 use std::io::{self, Stdout};
@@ -272,6 +274,10 @@ fn handle_input<P: Player, S: JobStore, C: Clock>(
     }
     if app.stamp_form.is_some() || app.stamps.is_some() {
         handle_stamp_form_key(engine, app, key)?;
+        return Ok(());
+    }
+    if app.client_form.is_some() || app.clients_overlay.is_some() {
+        handle_client_form_key(engine, app, key)?;
         return Ok(());
     }
     if app.browser.is_some() {
@@ -717,6 +723,13 @@ fn execute_command<P: Player, S: JobStore, C: Clock>(
                 }
             }
         }
+        UiCommand::Clients => match engine.handle(Command::Clients) {
+            Ok(events) => {
+                app.apply_events(&events);
+                app.open_clients();
+            }
+            Err(error) => app.report_error(error.to_string()),
+        },
         UiCommand::Quit => app.quit = true,
     }
     Ok(())
@@ -1006,6 +1019,197 @@ fn request_styles<P: Player, S: JobStore, C: Clock>(
 ) -> Result<(), TuiError> {
     match engine.handle(Command::Styles { kind }) {
         Ok(events) => app.apply_events(&events),
+        Err(error) => app.report_error(error.to_string()),
+    }
+    Ok(())
+}
+
+fn handle_client_form_key<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+    key: Key,
+) -> Result<(), TuiError> {
+    let plain = !key.ctrl && !key.alt;
+    // Inline delete confirmation wins over everything else on the surface.
+    if app
+        .client_form
+        .as_ref()
+        .is_some_and(|form| form.confirm_delete.is_some())
+    {
+        match key.kind {
+            KeyKind::Esc => {
+                if let Some(form) = app.client_form.as_mut() {
+                    form.cancel_delete();
+                }
+                app.dirty = true;
+            }
+            KeyKind::Enter | KeyKind::Char('y') | KeyKind::Char('Y') => {
+                let id = app
+                    .client_form
+                    .as_ref()
+                    .and_then(|form| form.confirm_delete.as_ref().map(|(id, _)| *id));
+                if let Some(client_id) = id {
+                    confirm_delete_client(engine, app, client_id)?;
+                }
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+    let editing = app.client_form.as_ref().is_some_and(|form| form.editing);
+    if editing {
+        match key.kind {
+            KeyKind::Esc => {
+                if let Some(form) = app.client_form.as_mut() {
+                    form.cancel_edit();
+                }
+                app.dirty = true;
+            }
+            KeyKind::Enter => {
+                save_client_form(engine, app)?;
+            }
+            KeyKind::Backspace => {
+                if let Some(form) = app.client_form.as_mut() {
+                    form.name.pop();
+                }
+                app.dirty = true;
+            }
+            KeyKind::Char(character) if plain => {
+                if let Some(form) = app.client_form.as_mut() {
+                    form.name.push(character);
+                }
+                app.dirty = true;
+            }
+            KeyKind::Space if plain => {
+                if let Some(form) = app.client_form.as_mut() {
+                    form.name.push(' ');
+                }
+                app.dirty = true;
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+    match key.kind {
+        KeyKind::Esc => app.close_clients(),
+        KeyKind::Char('q') if plain => app.close_clients(),
+        KeyKind::Char('j') if plain => {
+            if let Some(form) = app.client_form.as_mut() {
+                form.move_selection(1);
+            }
+            app.dirty = true;
+        }
+        KeyKind::Char('k') if plain => {
+            if let Some(form) = app.client_form.as_mut() {
+                form.move_selection(-1);
+            }
+            app.dirty = true;
+        }
+        KeyKind::Down => {
+            if let Some(form) = app.client_form.as_mut() {
+                form.move_selection(1);
+            }
+            app.dirty = true;
+        }
+        KeyKind::Up => {
+            if let Some(form) = app.client_form.as_mut() {
+                form.move_selection(-1);
+            }
+            app.dirty = true;
+        }
+        KeyKind::Enter => {
+            save_client_form(engine, app)?;
+        }
+        KeyKind::Char('i') if plain => {
+            if let Some(form) = app.client_form.as_mut() {
+                form.begin_add();
+            }
+            app.dirty = true;
+        }
+        KeyKind::Char('r') if plain => {
+            if let Some(form) = app.client_form.as_mut() {
+                form.begin_rename();
+            }
+            app.dirty = true;
+        }
+        KeyKind::Char('d') if plain => {
+            if let Some(form) = app.client_form.as_mut() {
+                form.request_delete();
+            }
+            app.dirty = true;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn save_client_form<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+) -> Result<(), TuiError> {
+    let Some(form) = app.client_form.clone() else {
+        return Ok(());
+    };
+    let name = form.name.clone();
+    let command = match form.rename_target {
+        Some(client_id) => Command::RenameClient { client_id, name },
+        None => Command::AddClient { name },
+    };
+    match engine.handle(command) {
+        Ok(events) => {
+            let refused = events.iter().any(|event| {
+                matches!(event, crate::engine::Event::Notice { message }
+                    if message.starts_with("add client refused")
+                        || message.starts_with("rename client refused"))
+            });
+            if refused {
+                // Stay in edit mode; the engine's notice names the rule.
+                if let Some(form) = app.client_form.as_mut() {
+                    let message = events.iter().find_map(|event| match event {
+                        crate::engine::Event::Notice { message }
+                            if message.starts_with("add client refused")
+                                || message.starts_with("rename client refused") =>
+                        {
+                            Some(message.clone())
+                        }
+                        _ => None,
+                    });
+                    if let Some(message) = message {
+                        let reason = message
+                            .split_once(": ")
+                            .map(|(_, reason)| reason.to_string())
+                            .unwrap_or(message);
+                        form.error = Some(reason);
+                    }
+                    form.editing = true;
+                }
+            } else if let Some(form) = app.client_form.as_mut() {
+                form.commit_edit();
+            }
+            app.apply_events(&events);
+            app.dirty = true;
+        }
+        Err(error) => app.report_error(error.to_string()),
+    }
+    Ok(())
+}
+
+fn confirm_delete_client<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+    client_id: i64,
+) -> Result<(), TuiError> {
+    // Clear the confirmation first; the delete only happens because the
+    // user pressed y/Enter on this keypress.
+    if let Some(form) = app.client_form.as_mut() {
+        form.confirm_delete = None;
+    }
+    match engine.handle(Command::DeleteClient { client_id }) {
+        Ok(events) => {
+            app.apply_events(&events);
+            // The window stays open and shows the updated list.
+            app.dirty = true;
+        }
         Err(error) => app.report_error(error.to_string()),
     }
     Ok(())

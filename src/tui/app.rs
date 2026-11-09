@@ -21,6 +21,7 @@ use crate::style::{StampKind, StyleResolution};
 use crate::time::Millis;
 
 use super::browser::{BrowserActivation, FileBrowser};
+use super::clients::{ClientForm, ClientsOverlay};
 use super::command::{self, Suggestion};
 use super::input::{InputEdit, TextInput};
 use super::stamps::{StampForm, StampsOverlay};
@@ -361,6 +362,15 @@ pub struct App {
     pub style_views: std::collections::HashMap<StampKind, StyleView>,
     pub stamp_form: Option<StampForm>,
     pub stamps_rect: Option<Rect>,
+    /// Clients known to the engine, ordered by id, for `:clients`.
+    pub clients: Vec<crate::style::ClientOption>,
+    /// The `:clients` overlay marker, when open.
+    pub clients_overlay: Option<ClientsOverlay>,
+    /// The unified `:clients` form (list + add/rename).
+    pub client_form: Option<ClientForm>,
+    pub clients_rect: Option<Rect>,
+    /// A client id to select on the next refreshed list.
+    pub pending_client_select: Option<i64>,
 }
 
 impl App {
@@ -423,6 +433,11 @@ impl App {
             style_views: std::collections::HashMap::new(),
             stamp_form: None,
             stamps_rect: None,
+            clients: Vec::new(),
+            clients_overlay: None,
+            client_form: None,
+            clients_rect: None,
+            pending_client_select: None,
         }
     }
 
@@ -679,6 +694,37 @@ impl App {
                 style_id,
             } => {
                 self.push_message(format!("deleted {style_type} style {style_id}"));
+            }
+            Event::Clients { clients } => {
+                self.clients = clients.clone();
+                let select = self.pending_client_select.take();
+                if let Some(form) = self.client_form.as_mut() {
+                    // A refreshed list after an add selects the new row.
+                    if select.is_some() {
+                        form.name.clear();
+                        form.editing = false;
+                        form.rename_target = None;
+                    }
+                    form.set_clients(clients.clone(), select);
+                }
+                self.push_message(format!("clients: {} entries", clients.len()));
+            }
+            Event::ClientAdded { client_id, name } => {
+                self.pending_client_select = Some(*client_id);
+                self.push_message(format!("added client #{client_id} {name}"));
+            }
+            Event::ClientRenamed { client_id, name } => {
+                self.pending_client_select = Some(*client_id);
+                self.push_message(format!("renamed client #{client_id} {name}"));
+            }
+            Event::ClientDeleted {
+                client_id,
+                name,
+                detached,
+            } => {
+                self.push_message(format!(
+                    "deleted client #{client_id} {name} (detached {detached})"
+                ));
             }
         }
         self.dirty = true;
@@ -1642,6 +1688,21 @@ impl App {
     pub fn close_stamps(&mut self) {
         self.stamps = None;
         self.stamp_form = None;
+        self.dirty = true;
+    }
+
+    /// Open `:clients` with the fresh list plus the add/rename form.
+    pub fn open_clients(&mut self) {
+        self.clients_overlay = Some(ClientsOverlay::new());
+        self.client_form = Some(ClientForm::new(self.clients.clone()));
+        self.dirty = true;
+    }
+
+    /// Close `:clients`, abandoning any open form, edit and confirmation.
+    pub fn close_clients(&mut self) {
+        self.clients_overlay = None;
+        self.client_form = None;
+        self.pending_client_select = None;
         self.dirty = true;
     }
 

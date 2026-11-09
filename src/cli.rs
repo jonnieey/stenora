@@ -56,6 +56,8 @@ pub enum Command {
     Db(DbArgs),
     /// Add, list, remove or clear files in the job queue.
     Queue(QueueArgs),
+    /// Create, list, rename or delete stamp-context clients.
+    Client(ClientArgs),
 }
 
 /// Arguments for the stateless queue commands.
@@ -91,6 +93,44 @@ pub enum QueueCommand {
     },
     /// Remove every entry from the queue.
     Clear,
+}
+
+/// Arguments for the stateless client commands.
+#[derive(Debug, Args)]
+pub struct ClientArgs {
+    /// SQLite database to use. Defaults to the configured `database.path`.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub database: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: ClientCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ClientCommand {
+    /// Add a client. The name is trimmed before storing.
+    Add {
+        /// Client name (multiple words are joined with a space).
+        #[arg(value_name = "NAME", required = true)]
+        name: Vec<String>,
+    },
+    /// List every client, ordered by id. Read-only safe.
+    List,
+    /// Rename a client (by id or exact name) in place.
+    Rename {
+        /// Client id or exact name.
+        #[arg(value_name = "ID_OR_NAME")]
+        target: String,
+        /// New client name (multiple words are joined with a space).
+        #[arg(value_name = "NEW_NAME", required = true)]
+        name: Vec<String>,
+    },
+    /// Delete a client, detaching its jobs (`Client_id -> NULL`).
+    Delete {
+        /// Client id or exact name.
+        #[arg(value_name = "ID_OR_NAME")]
+        target: String,
+    },
 }
 
 /// Arguments shared by `play` and `serve`.
@@ -505,6 +545,95 @@ pub fn run_queue(args: QueueArgs) -> Result<(), CliError> {
     }
 
     Ok(())
+}
+
+/// Run the stateless `client` commands.
+///
+/// `list` is read-only safe (it opens an existing database read-only and
+/// never creates or migrates one); the mutating commands open the store
+/// read-write and surface store errors (duplicates, missing clients,
+/// read-only/locked databases) as non-zero exits.
+pub fn run_client(args: ClientArgs) -> Result<(), CliError> {
+    use crate::style::StyleAdminStore;
+
+    let paths = ConfigPaths::platform()?;
+    let loaded = Config::load(&paths)?;
+    for issue in loaded.report.warnings() {
+        eprintln!("warning: {issue}");
+    }
+    let config = loaded.require_valid()?;
+    let database = args
+        .database
+        .unwrap_or_else(|| config.behaviour.database.path.clone());
+
+    match args.command {
+        ClientCommand::List => {
+            if !database.exists() {
+                return Ok(());
+            }
+            // A legacy file that predates the Clients table can only be read
+            // when the table is present; surface other failures plainly.
+            let store = SqliteJobStore::open_read_only(&database)?;
+            let clients = store.list_clients()?;
+            for client in &clients {
+                println!("#{}  {}", client.client_id, client.name);
+            }
+            Ok(())
+        }
+        ClientCommand::Add { name } => {
+            let mut store = SqliteJobStore::open(&database)?;
+            let name = name.join(" ");
+            let id = store.add_client(&name)?;
+            let stored = name.trim();
+            println!("added client #{id} {stored}");
+            Ok(())
+        }
+        ClientCommand::Rename { target, name } => {
+            let mut store = SqliteJobStore::open(&database)?;
+            let id = resolve_client_or_err(&store, &target)?;
+            let new_name = name.join(" ");
+            store.rename_client(id, &new_name)?;
+            println!("#{} {}", id, new_name.trim());
+            Ok(())
+        }
+        ClientCommand::Delete { target } => {
+            let mut store = SqliteJobStore::open(&database)?;
+            let id = resolve_client_or_err(&store, &target)?;
+            let name = store
+                .list_clients()?
+                .into_iter()
+                .find(|client| client.client_id == id)
+                .map(|client| client.name)
+                .unwrap_or_default();
+            let detached = store.delete_client(id)?;
+            println!("deleted client #{id} {name}");
+            if detached > 0 {
+                println!("detached {detached} job(s)");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn resolve_client_or_err(
+    store: &SqliteJobStore,
+    target: &str,
+) -> Result<i64, CliError> {
+    use crate::style::StyleAdminStore;
+
+    store
+        .resolve_client(target)?
+        .ok_or_else(|| {
+            StoreError::new(format!(
+                "client {} not found",
+                if target.trim().parse::<i64>().is_ok() {
+                    format!("#{}", target.trim())
+                } else {
+                    format!("{target:?}")
+                }
+            ))
+        })
+        .map_err(CliError::Store)
 }
 
 fn canonical_media_path(path: &Path) -> PathBuf {

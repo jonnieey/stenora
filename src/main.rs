@@ -16,6 +16,7 @@ fn main() -> ExitCode {
         Command::Tui(args) => stenora::cli::run_tui(args),
         Command::Db(args) => stenora::cli::run_db(args),
         Command::Queue(args) => stenora::cli::run_queue(args),
+        Command::Client(args) => stenora::cli::run_client(args),
     };
 
     match result {
