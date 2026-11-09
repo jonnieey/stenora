@@ -38,6 +38,25 @@ pub const FRIENDLY_LABELS: [&str; 13] = [
     "Precision",
 ];
 
+/// Common colours `space` cycles through on the colour fields (Text colour
+/// and Background). The leading empty value is "no colour"; any custom hex
+/// is still editable directly and the first `space` moves it to `#FFFFFF`.
+pub const COLOUR_PRESETS: [&str; 13] = [
+    "",
+    "#FFFFFF",
+    "#000000",
+    "#FF0000",
+    "#FFA500",
+    "#FFFF00",
+    "#00FF00",
+    "#00FFFF",
+    "#0000FF",
+    "#FF00FF",
+    "#808080",
+    "#800080",
+    "#FFC0CB",
+];
+
 /// Dim placeholder text shown inside `[ ]` when a text field is empty.
 const PLACEHOLDERS: [Option<&str>; 13] = [
     Some("e.g. ("),
@@ -243,14 +262,16 @@ impl StampForm {
     }
 
     /// Cycle the reference values for the focused enum field
-    /// (weight/slant/underline, Format 0–3, H:M format 0–6), or the Save
-    /// toggle (`Use now` at [`SAVE_FOCUS_START`], `Assign to` at
-    /// [`SAVE_FOCUS_START`] + 1) when a Save stop is focused.
+    /// (weight/slant/underline, Format 0–3, H:M format 0–6), the common
+    /// colours for the colour fields (8/9), or the Save toggle (`Use now`
+    /// at [`SAVE_FOCUS_START`], `Assign to` at [`SAVE_FOCUS_START`] + 1) when a
+    /// Save stop is focused.
     pub fn cycle_reference_value(&mut self) {
         let options: &[&str] = match self.focus {
             3 => &["Normal", "Bold"],
             4 => &["Normal", "Italic"],
             5 => &["Normal", "Underline"],
+            8 | 9 => &COLOUR_PRESETS,
             10 => &["0", "1", "2", "3"],
             11 => &["0", "1", "2", "3", "4", "5", "6"],
             focus if focus == SAVE_FOCUS_START => {
@@ -351,6 +372,11 @@ fn is_enum_field(index: usize) -> bool {
     matches!(index, 3 | 4 | 5 | 10 | 11)
 }
 
+/// Fields whose `space` cycles common presets (but still accept any hex).
+fn is_colour_field(index: usize) -> bool {
+    matches!(index, 8 | 9)
+}
+
 /// Spans for one of the 13 style fields (label + `[ … ]` input box).
 fn field_spans(form: &StampForm, index: usize) -> Vec<Span<'static>> {
     let marker = if form.focus == index {
@@ -393,22 +419,36 @@ fn field_spans(form: &StampForm, index: usize) -> Vec<Span<'static>> {
             spans.push(Span::styled(format!("{}|", value), box_style));
             spans.push(Span::styled(" ]".to_string(), bracket_style));
         } else if value.is_empty() && PLACEHOLDERS[index].is_some() {
+            let placeholder_style = if focused { box_style } else { dim() };
             spans.push(Span::styled(
                 "[ ".to_string(),
                 if focused { bracket_style } else { dim() },
             ));
             spans.push(Span::styled(
                 PLACEHOLDERS[index].unwrap().to_string(),
-                if focused { box_style } else { dim() },
+                placeholder_style,
             ));
+            if is_colour_field(index) {
+                spans.push(Span::styled(" ▾ ".to_string(), placeholder_style));
+            } else {
+                spans.push(Span::styled(" ".to_string(), placeholder_style));
+            }
             spans.push(Span::styled(
-                " ]".to_string(),
+                "]".to_string(),
                 if focused { bracket_style } else { dim() },
             ));
+        } else if is_colour_field(index) {
+            spans.push(Span::styled("[ ".to_string(), bracket_style));
+            spans.push(Span::styled(value, box_style));
+            spans.push(Span::styled(" ▾ ".to_string(), box_style));
+            spans.push(Span::styled("]".to_string(), bracket_style));
         } else {
             spans.push(Span::styled("[ ".to_string(), bracket_style));
             spans.push(Span::styled(value, box_style));
-            spans.push(Span::styled(" ]".to_string(), bracket_style));
+            spans.push(Span::styled(
+                if is_colour_field(index) { " ▾ ]".to_string() } else { " ]".to_string() },
+                box_style,
+            ));
         }
     }
     spans
@@ -554,19 +594,44 @@ pub fn form_lines(form: &StampForm, current_ms: f64) -> Vec<Line<'static>> {
             fg(FIELD_ACCENT),
         )));
     }
-    let preview = match form.current_style() {
-        Ok(style) => preview_stamps(&style, current_ms)
-            .iter()
-            .map(|(_, stamp)| stamp.timestamp.clone())
-            .collect::<Vec<_>>()
-            .join(" · "),
-        Err(_) => "unavailable".to_string(),
+    let preview_line = match form.current_style() {
+        Ok(style) => {
+            let stamps = preview_stamps(&style, current_ms);
+            let mut spans = vec![Span::styled("Preview: ".to_string(), fg(Color::Yellow))];
+            let fg_colour = colour(&style.textcolour);
+            let bg_colour = colour(&style.bgcolour);
+            for (index, (_, stamp)) in stamps.iter().enumerate() {
+                if index > 0 {
+                    spans.push(Span::styled(" · ".to_string(), fg(Color::Yellow)));
+                }
+                let mut style = Style::default();
+                if let Some(c) = fg_colour {
+                    style = style.fg(c);
+                }
+                if let Some(c) = bg_colour {
+                    style = style.bg(c);
+                }
+                spans.push(Span::styled(stamp.timestamp.clone(), style));
+            }
+            Line::from(spans)
+        }
+        Err(_) => Line::from(Span::styled("Preview: unavailable".to_string(), fg(Color::Yellow))),
     };
-    out.push(Line::from(Span::styled(
-        format!("Preview: {}", preview),
-        fg(Color::Yellow),
-    )));
+    out.push(preview_line);
     out
+}
+
+/// Parse a stored colour (`#RRGGBB`) into a terminal colour. Unknown or
+/// empty values render uncoloured.
+fn colour(value: &str) -> Option<Color> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(Color::Rgb(r, g, b))
 }
 
 
@@ -653,8 +718,8 @@ mod tests {
     fn empty_fields_show_dim_placeholders_and_enum_fields_show_cycle_boxes() {
         let text = joined(&form(), 0.0);
         assert!(text.contains("[ e.g. Arial ]"), "{text}");
-        assert!(text.contains("[ e.g. #FFFFFF ]"), "{text}");
-        assert!(text.contains("[ e.g. #000000 ]"), "{text}");
+        assert!(text.contains("[ e.g. #FFFFFF ▾ ]"), "{text}");
+        assert!(text.contains("[ e.g. #000000 ▾ ]"), "{text}");
         assert!(text.contains("[ Normal ▾ ]"), "{text}");
         assert!(text.contains("[ 0 ▾ ]"), "{text}");
         assert!(text.contains("space cycles ▾ fields · u/a on Save fields"), "{text}");
@@ -674,6 +739,33 @@ mod tests {
         assert_eq!(preview_line.matches("·").count(), 2, "{preview_line}");
         assert!(preview_line.contains("(00:00)"), "{preview_line}");
         assert!(preview_line.contains("(01:02:03)"), "{preview_line}");
+    }
+
+    #[test]
+    fn preview_applies_the_selected_colours() {
+        let mut form = form();
+        form.values[8] = "#FF0000".to_string();
+        form.values[9] = "#0000FF".to_string();
+        let lines = form_lines(&form, 0.0);
+        let preview = lines
+            .iter()
+            .find(|line| line.to_string().starts_with("Preview:"))
+            .expect("preview line");
+        let sample = preview
+            .spans
+            .iter()
+            .map(|span| span.content.clone())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(sample.contains("(00:00)"), "{sample}");
+        // The rendered stamps carry the selected fg/bg colours.
+        let stamp_span = preview
+            .spans
+            .iter()
+            .find(|span| span.content.contains("(00:00)"))
+            .expect("stamp span");
+        assert_eq!(stamp_span.style.fg, Some(Color::Rgb(0xFF, 0, 0)));
+        assert_eq!(stamp_span.style.bg, Some(Color::Rgb(0, 0, 0xFF)));
     }
 
     #[test]
@@ -727,6 +819,35 @@ mod tests {
         assert_eq!(form.focus, 0, "wraps back to Prefix");
         form.move_focus(-1);
         assert_eq!(form.focus, SAVE_FOCUS_START + 1, "wraps back to Assign to");
+    }
+
+    #[test]
+    fn colour_fields_cycle_common_colours_and_wrap_to_empty() {
+        let mut form = form();
+        form.focus = 8; // Text colour
+        form.values[8] = String::new();
+        let mut seen = Vec::new();
+        for _ in 0..20 {
+            form.cycle_reference_value();
+            seen.push(form.values[8].clone());
+            if form.values[8].is_empty() {
+                break;
+            }
+        }
+        assert!(seen.contains(&"#FFFFFF".to_string()), "should cycle white: {seen:?}");
+        assert!(seen.contains(&"#000000".to_string()), "should cycle black: {seen:?}");
+        assert!(seen.contains(&"#FF0000".to_string()), "should cycle red: {seen:?}");
+        assert!(seen.contains(&"#0000FF".to_string()), "should cycle blue: {seen:?}");
+        assert_eq!(form.values[8], "", "cycle must wrap back to empty");
+
+        form.focus = 9; // Background
+        form.values[9] = "#FFC0CB".to_string();
+        form.cycle_reference_value();
+        assert_eq!(form.values[9], "");
+        // A custom hex outside the presets cycles to the first preset.
+        form.values[9] = "#123456".to_string();
+        form.cycle_reference_value();
+        assert_eq!(form.values[9], "#FFFFFF");
     }
 
     #[test]

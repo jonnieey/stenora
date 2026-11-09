@@ -15,7 +15,7 @@
 │       │   Font size   [ 0 ]                                                              │       │
 │ Panes:│                                                                                  │       │
 │       │ COLOURS                                                                          │       │
-│       │   Text colour [ e.g. #FFFFFF ] |   Background  [ e.g. #000000 ]                  │       │
+│       │   Text colour [ e.g. #FFFFFF ▾ ] |   Background  [ e.g. #000000 ▾ ]              │       │
 │       │                                                                                  │       │
 │       │ TIME FORMAT                                                                      │       │
 │       │   Format      [ 0 ▾ ] |   H:M format  [ 0 ▾ ]                                    │       │

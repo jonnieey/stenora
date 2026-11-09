@@ -1281,7 +1281,7 @@ fn the_stamps_overlay_shows_the_resolved_format() {
     assert!(screen.contains("H:M format"), "{screen}");
     assert!(screen.contains("(00:00:00)"), "{screen}");
     assert!(screen.contains("[ e.g. Arial ]"), "{screen}");
-    assert!(screen.contains("[ e.g. #FFFFFF ]"), "{screen}");
+    assert!(screen.contains("[ e.g. #FFFFFF ▾ ]"), "{screen}");
     assert!(screen.contains("[ 1 ▾ ]"), "{screen}");
     assert!(screen.contains("space cycles ▾ fields · u/a on Save fields"), "{screen}");
     assert!(screen.contains("Preview:"), "{screen}");
@@ -1310,7 +1310,7 @@ fn the_stamps_overlay_shows_the_resolved_format() {
     let screen = render(&app, 100, 40);
     assert!(screen.contains("Stamps · Unclear"), "{screen}");
     assert!(screen.contains("[Unclear"), "{screen}");
-    assert!(screen.contains("[ e.g. #FFFFFF ]"), "{screen}");
+    assert!(screen.contains("[ e.g. #FFFFFF ▾ ]"), "{screen}");
     assert_snapshot("stamps-generated-default-100x40.txt", &screen);
 }
 
