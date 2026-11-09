@@ -1276,17 +1276,24 @@ fn the_stamps_overlay_shows_the_resolved_format() {
     let mut app = stamped_app();
     app.open_stamps(crate::style::StampKind::Standard);
     let screen = render(&app, 100, 40);
-    assert!(screen.contains("resolved_from: override"), "{screen}");
-    assert!(screen.contains("Stamp_format: 1"), "{screen}");
+    assert!(screen.contains("Stamps · Timestamp"), "{screen}");
+    assert!(screen.contains("Text colour"), "{screen}");
+    assert!(screen.contains("H:M format"), "{screen}");
     assert!(screen.contains("(00:00:00)"), "{screen}");
-    assert!(screen.contains("always HH:MM:SS"), "{screen}");
+    assert!(screen.contains("[ e.g. Arial ]"), "{screen}");
+    assert!(screen.contains("[ e.g. #FFFFFF ]"), "{screen}");
+    assert!(screen.contains("[ 1 ▾ ]"), "{screen}");
+    assert!(screen.contains("space cycles ▾ fields · u/a on Save fields"), "{screen}");
+    assert!(screen.contains("Preview:"), "{screen}");
     assert_snapshot("stamps-seeded-100x40.txt", &screen);
 
-    // The generated default renders the same shape without any rows.
+    // The generated default renders the same grouped form, cloned from the
+    // resolved style, even without a cached row.
     let mut app = playing_app();
     app.open_stamps(crate::style::StampKind::Unclear);
     let screen = render(&app, 100, 40);
-    assert!(screen.contains("asking the engine"), "{screen}");
+    assert!(screen.contains("Prefix"), "{screen}");
+    assert!(screen.contains("[Unclear"), "{screen}");
 
     let mut app = playing_app();
     let resolution = crate::style::generated_default(crate::style::StyleType::Unclear, vec![]);
@@ -1301,12 +1308,9 @@ fn the_stamps_overlay_shows_the_resolved_format() {
     );
     app.open_stamps(crate::style::StampKind::Unclear);
     let screen = render(&app, 100, 40);
-    assert!(screen.contains("generated default"), "{screen}");
-    assert!(
-        screen.contains("resolved_from: generated-default"),
-        "{screen}"
-    );
-    assert!(screen.contains("[Unclear "), "{screen}");
+    assert!(screen.contains("Stamps · Unclear"), "{screen}");
+    assert!(screen.contains("[Unclear"), "{screen}");
+    assert!(screen.contains("[ e.g. #FFFFFF ]"), "{screen}");
     assert_snapshot("stamps-generated-default-100x40.txt", &screen);
 }
 
@@ -1314,19 +1318,24 @@ fn the_stamps_overlay_shows_the_resolved_format() {
 fn the_stamp_form_names_invalid_fields_and_saves_valid_ones() {
     let mut app = stamped_app();
     app.open_stamps(crate::style::StampKind::Standard);
-    app.open_stamp_form(crate::style::StampKind::Standard, vec![]);
+    assert!(app.stamp_form.is_some(), "open_stamps builds the form");
 
     let mut form = app.stamp_form.clone().expect("form");
     form.values[2] = "::".to_string();
     let error = form.validate().expect_err("delimiter must be 1 char");
     assert!(error.contains("Stamp_delimiter"), "{error}");
+    form.error = Some(error);
+    app.stamp_form = Some(form);
     let screen = render(&app, 100, 40);
-    assert!(screen.contains("Stamp_delimiter"), "{screen}");
+    assert!(screen.contains("error: Delimiter must be exactly 1 character"), "{screen}");
+    assert!(!screen.contains("Stamp_delimiter"), "{screen}");
+    assert!(screen.contains("●"), "dirty dot on edit\n{screen}");
 
     let form = app.stamp_form.clone().expect("form");
     let view = app.style_views[&crate::style::StampKind::Standard].clone();
     let cloned = crate::style::stamp_style_fields(&view.resolution.style);
     assert_eq!(form.values[10], cloned[10].1);
+    assert_eq!(form.values[10], "1");
 }
 
 #[test]
@@ -1357,8 +1366,16 @@ fn stamps_commands_complete_and_help_covers_them() {
 
 #[test]
 fn stamps_keys_do_not_collide_with_the_t_and_u_timestamp_prefixes() {
-    use super::stamps::STORED_KINDS;
-    assert!(STORED_KINDS.iter().all(|kind| kind.style_type()
+    use crate::style::StampKind;
+    let kinds = [
+        StampKind::Standard,
+        StampKind::Unclear,
+        StampKind::Unclearends,
+        StampKind::User1,
+        StampKind::User2,
+        StampKind::User3,
+    ];
+    assert!(kinds.iter().all(|kind| kind.style_type()
         != crate::style::StyleType::Timestamp
         || *kind == crate::style::StampKind::Standard));
     // ':' opens the command palette; stamps is command-only (no new global

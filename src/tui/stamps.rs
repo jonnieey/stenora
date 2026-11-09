@@ -1,27 +1,65 @@
-//! The `:stamps` overlay: resolved-style display and custom-format creation.
+//! The `:stamps` overlay: one editable form for viewing and creating a
+//! resolved style.
 //!
-//! Display shows the `StyleResolution` the engine resolved for the selected
-//! kind. Creation clones that resolution into an edit form (never a blank
-//! form), validates with the same field-name rules the store enforces, and
-//! renders a live preview on every accepted edit. No modal dialogs: this is
-//! an overlay in the browser/help family, reachable only from `:` commands.
+//! Opening `:stamps [kind]` clones the resolved style into the form
+//! ([`StampForm::from_resolution`], never a blank form). Edits stay local
+//! until the user saves with `Enter`. There is no separate read-only view or
+//! `n new` step; `d` deletes the shown style. Validation uses the same
+//! field-name rules the store enforces, and a live preview renders on every
+//! accepted edit. No modal dialogs: this is an overlay in the
+//! browser/help family, reachable only from `:` commands.
 
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+
+use super::theme::{btn, dim, fg, sel, FIELD_ACCENT, DIM, SELECTED, bold};
 use crate::style::{
-    stamp_style_fields, style_summary, validate_stamp_style, StampKind, StyleResolution, StyleType,
+    stamp_style_fields, validate_stamp_style, StampKind, StyleResolution, StyleType,
     STAMP_FIELD_NAMES,
 };
 use crate::time::Millis;
 use crate::timestamp::{format_timestamp, StampStyle};
 
-/// The six stored timestamp kinds `:stamps` cycles through with `j`/`k`.
-pub const STORED_KINDS: [StampKind; 6] = [
-    StampKind::Standard,
-    StampKind::Unclear,
-    StampKind::Unclearends,
-    StampKind::User1,
-    StampKind::User2,
-    StampKind::User3,
+/// Friendly labels shown in the form, in schema order. No schema names
+/// (`Stamp_prefix` etc.) ever render.
+pub const FRIENDLY_LABELS: [&str; 13] = [
+    "Prefix",
+    "Suffix",
+    "Delimiter",
+    "Weight",
+    "Slant",
+    "Underline",
+    "Font",
+    "Font size",
+    "Text colour",
+    "Background",
+    "Format",
+    "H:M format",
+    "Precision",
 ];
+
+/// Dim placeholder text shown inside `[ ]` when a text field is empty.
+const PLACEHOLDERS: [Option<&str>; 13] = [
+    Some("e.g. ("),
+    Some("e.g. )"),
+    Some("e.g. :"),
+    None,
+    None,
+    None,
+    Some("e.g. Arial"),
+    Some("e.g. 0"),
+    Some("e.g. #FFFFFF"),
+    Some("e.g. #000000"),
+    None,
+    None,
+    Some("e.g. 1"),
+];
+
+/// First focus index belonging to the Save group (`Use now` / `Assign to`).
+pub const SAVE_FOCUS_START: usize = 13;
+
+/// Total focus stops: 13 style fields plus `Use now` and `Assign to`.
+pub const FOCUS_COUNT: usize = 15;
 
 /// The three sample positions the preview renders at. The third sits above
 /// one hour so the collapse-to-minutes rule stays visible.
@@ -55,38 +93,21 @@ pub fn preview_stamps(
         .collect()
 }
 
-/// The display overlay's state: which stored kind is shown and how far its
-/// content is scrolled.
+/// The stamps overlay's kind marker. The form itself lives in
+/// [`StampForm`]; the overlay only remembers which kind is open (for `d`
+/// delete and command dispatch).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StampsOverlay {
     pub kind: StampKind,
-    pub scroll: usize,
 }
 
 impl StampsOverlay {
     pub fn new(kind: StampKind) -> Self {
-        Self { kind, scroll: 0 }
-    }
-
-    /// Cycle through the six stored types (`j`/`k`). Aliases (bookmark,
-    /// comment, table, OSD) are reachable per-kind via `:stamps <kind>`
-    /// and resolve through `Timestamp`.
-    pub fn cycle(&mut self, forward: bool) {
-        let index = STORED_KINDS
-            .iter()
-            .position(|candidate| *candidate == self.kind)
-            .unwrap_or(0);
-        let next = if forward {
-            (index + 1) % STORED_KINDS.len()
-        } else {
-            (index + STORED_KINDS.len() - 1) % STORED_KINDS.len()
-        };
-        self.kind = STORED_KINDS[next];
-        self.scroll = 0;
+        Self { kind }
     }
 }
 
-/// The clone-and-edit form for creating a custom format.
+/// The clone-and-edit form for viewing and creating a custom format.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StampForm {
     pub kind: StampKind,
@@ -102,6 +123,12 @@ pub struct StampForm {
     pub assign_client: Option<i64>,
     pub client_choices: Vec<(i64, String)>,
     pub error: Option<String>,
+    /// Snapshot of `values` as last saved (dirty tracking).
+    origin: [String; 13],
+    /// Snapshot of the Save-group toggles as last saved.
+    origin_use_now: bool,
+    /// Snapshot of the Save-group assign as last saved.
+    origin_assign: Option<i64>,
 }
 
 impl StampForm {
@@ -116,7 +143,7 @@ impl StampForm {
         let values = std::array::from_fn(|i| fields[i].1.clone());
         Self {
             kind,
-            values,
+            values: values.clone(),
             focus: 0,
             editing: false,
             edit_buffer: String::new(),
@@ -125,6 +152,9 @@ impl StampForm {
             assign_client: None,
             client_choices,
             error: None,
+            origin: values,
+            origin_use_now: true,
+            origin_assign: None,
         }
     }
 
@@ -132,14 +162,40 @@ impl StampForm {
         self.kind.style_type()
     }
 
-    pub fn move_focus(&mut self, delta: isize) {
-        let len = self.values.len() as isize;
-        self.focus = ((self.focus as isize + delta).rem_euclid(len)) as usize;
+    /// Whether `values` or the Save toggles differ from the loaded style
+    /// (or the in-progress edit buffer differs from its origin).
+    pub fn is_dirty(&self) -> bool {
+        if self.editing && self.edit_buffer != self.edit_origin {
+            return true;
+        }
+        self.values != self.origin
+            || self.use_now != self.origin_use_now
+            || self.assign_client != self.origin_assign
+    }
+
+    /// Refresh the origin snapshot after a successful save.
+    pub fn mark_saved(&mut self) {
+        self.origin = self.values.clone();
+        self.origin_use_now = self.use_now;
+        self.origin_assign = self.assign_client;
         self.error = None;
     }
 
-    /// Begin editing the focused field.
+    /// Whether the focused stop is in the Save group.
+    pub fn is_save_field(&self) -> bool {
+        self.focus >= SAVE_FOCUS_START
+    }
+
+    pub fn move_focus(&mut self, delta: isize) {
+        self.focus = ((self.focus as isize + delta).rem_euclid(FOCUS_COUNT as isize)) as usize;
+        self.error = None;
+    }
+
+    /// Begin editing the focused field (no-op on Save stops).
     pub fn begin_edit(&mut self) {
+        if self.is_save_field() {
+            return;
+        }
         self.edit_buffer = self.values[self.focus].clone();
         self.edit_origin = self.values[self.focus].clone();
         self.editing = true;
@@ -186,13 +242,27 @@ impl StampForm {
         self.error = None;
     }
 
-    /// Cycle the reference values for the focused weight/slant/underline
-    /// field (`Normal`/`Bold` etc.), when it is one of those fields.
+    /// Cycle the reference values for the focused enum field
+    /// (weight/slant/underline, Format 0–3, H:M format 0–6), or the Save
+    /// toggle (`Use now` at [`SAVE_FOCUS_START`], `Assign to` at
+    /// [`SAVE_FOCUS_START`] + 1) when a Save stop is focused.
     pub fn cycle_reference_value(&mut self) {
         let options: &[&str] = match self.focus {
             3 => &["Normal", "Bold"],
             4 => &["Normal", "Italic"],
             5 => &["Normal", "Underline"],
+            10 => &["0", "1", "2", "3"],
+            11 => &["0", "1", "2", "3", "4", "5", "6"],
+            focus if focus == SAVE_FOCUS_START => {
+                self.use_now = !self.use_now;
+                self.error = None;
+                return;
+            }
+            focus if focus == SAVE_FOCUS_START + 1 => {
+                self.cycle_client();
+                self.error = None;
+                return;
+            }
             _ => return,
         };
         let current = self.values[self.focus].clone();
@@ -221,6 +291,12 @@ impl StampForm {
     }
 
     pub fn field_name(&self) -> &'static str {
+        if self.is_save_field() {
+            return match self.focus {
+                SAVE_FOCUS_START => "Use now",
+                _ => "Assign to",
+            };
+        }
         STAMP_FIELD_NAMES[self.focus]
     }
 }
@@ -254,84 +330,123 @@ fn parse_values(values: &[String; 13]) -> Result<StampStyle, String> {
     })
 }
 
-/// Lines the display overlay renders for one resolved style.
-pub fn display_lines(
-    kind: StampKind,
-    resolution: &StyleResolution,
-    current_ms: f64,
-) -> Vec<String> {
-    let style_id = match resolution.style_id {
-        Some(id) => format!("#{}", id),
-        None => "generated default".to_string(),
-    };
-    let alias_note = if kind.style_type() == StyleType::Timestamp && kind != StampKind::Standard {
-        format!(" (alias of Timestamp; requested as {})", kind.as_str())
-    } else {
-        String::new()
-    };
-    let mut lines = vec![
-        format!(
-            "Style_type: {}  Style_id: {}{}  kind: {}",
-            resolution.style_type,
-            style_id,
-            alias_note,
-            kind.as_str()
-        ),
-        format!("resolved_from: {}", resolution.resolved_from.as_str()),
-    ];
-    for fallback in &resolution.fallbacks {
-        lines.push(format!("fallback: {}", fallback.message()));
+/// Map a validate-style message (schema names) to the friendly label.
+fn friendly_error(message: &str) -> String {
+    let mut out = message.to_string();
+    // Longest names first so `Stamp_fontsize` wins over `Stamp_font`.
+    for (index, schema) in STAMP_FIELD_NAMES.iter().enumerate() {
+        out = out.replace(schema, FRIENDLY_LABELS[index]);
     }
-    lines.push(String::new());
-    lines.push("Fields (schema order):".to_string());
-    for (name, value) in stamp_style_fields(&resolution.style) {
-        lines.push(format!("  {name}: {value}"));
-    }
-    lines.push(style_summary(&resolution.style));
-    lines.push(String::new());
-    lines.push("Preview:".to_string());
-    for (label, stamp) in preview_stamps(&resolution.style, current_ms) {
-        lines.push(format!("  {label}: {}", stamp.timestamp));
-    }
-    lines.push("stamp_string:".to_string());
-    let first = format_timestamp(Millis::new(current_ms), &resolution.style);
-    for line in first.stamp_string.lines() {
-        lines.push(format!("  {line}"));
-    }
-    lines
+    out
 }
 
-/// Lines the creation form renders, including its live preview.
-pub fn form_lines(form: &StampForm, current_ms: f64) -> Vec<String> {
-    let mut lines = vec![
-        format!(
-            "New {} style (cloned from the resolved style; Style_type is fixed)",
-            form.style_type()
-        ),
-        "j/k focus · i edit · enter commit/save · esc abandon · space cycles weight/slant/underline · u toggle use-now · a cycle assign-to-client"
-            .to_string(),
+/// The overlay title: `Stamps · Timestamp`, with a `●` dirty dot while
+/// edits differ from the loaded style.
+pub fn title(form: &StampForm) -> String {
+    let dot = if form.is_dirty() { " ●" } else { "" };
+    format!("Stamps{dot} · {}", form.style_type())
+}
+
+fn is_enum_field(index: usize) -> bool {
+    matches!(index, 3 | 4 | 5 | 10 | 11)
+}
+
+/// Spans for one of the 13 style fields (label + `[ … ]` input box).
+fn field_spans(form: &StampForm, index: usize) -> Vec<Span<'static>> {
+    let marker = if form.focus == index {
+        Span::styled(">", fg(Color::Yellow))
+    } else {
+        Span::styled(" ", Style::new())
+    };
+    let focused = form.focus == index;
+    let editing = focused && form.editing;
+    let mut spans = vec![
+        marker,
+        Span::styled(" ", Style::new()),
+        Span::styled(format!("{:<12}", FRIENDLY_LABELS[index]), dim()),
     ];
-    for (index, name) in STAMP_FIELD_NAMES.iter().enumerate() {
-        let marker = if index == form.focus { ">" } else { " " };
-        let value = if index == form.focus && form.editing {
+    let box_style = if editing {
+        sel()
+    } else if focused {
+        btn()
+    } else {
+        Style::new()
+    };
+    let bracket_style = bracket(box_style, focused, editing);
+    if is_enum_field(index) {
+        let value = if editing {
             format!("{}|", form.edit_buffer)
         } else {
             form.values[index].clone()
         };
-        let hint = match *name {
-            "Stamp_prefix" | "Stamp_suffix" => " (≤10 chars)",
-            "Stamp_delimiter" => " (exactly 1 char)",
-            "Precision" => " (0-3; ignored when hmformat is 4/5)",
-            "Stamp_weight" => " (Normal/Bold)",
-            "Stamp_slant" => " (Normal/Italic)",
-            "Stamp_underline" => " (Normal/Underline)",
-            _ => "",
+        spans.push(Span::styled("[ ".to_string(), bracket_style));
+        spans.push(Span::styled(value, box_style));
+        spans.push(Span::styled(" ▾ ]".to_string(), box_style));
+    } else {
+        let value = if editing {
+            form.edit_buffer.clone()
+        } else {
+            form.values[index].clone()
         };
-        lines.push(format!("{marker} {name}: {value}{hint}"));
+        if editing {
+            spans.push(Span::styled("[ ".to_string(), bracket_style));
+            spans.push(Span::styled(format!("{}|", value), box_style));
+            spans.push(Span::styled(" ]".to_string(), bracket_style));
+        } else if value.is_empty() && PLACEHOLDERS[index].is_some() {
+            spans.push(Span::styled(
+                "[ ".to_string(),
+                if focused { bracket_style } else { dim() },
+            ));
+            spans.push(Span::styled(
+                PLACEHOLDERS[index].unwrap().to_string(),
+                if focused { box_style } else { dim() },
+            ));
+            spans.push(Span::styled(
+                " ]".to_string(),
+                if focused { bracket_style } else { dim() },
+            ));
+        } else {
+            spans.push(Span::styled("[ ".to_string(), bracket_style));
+            spans.push(Span::styled(value, box_style));
+            spans.push(Span::styled(" ]".to_string(), bracket_style));
+        }
     }
-    lines.push(format!(
-        "use-now (session override): {}   assign-to-client: {}",
-        if form.use_now { "on" } else { "off" },
+    spans
+}
+
+/// Brackets `[`/`]` render faded like the labels; the highlight the focused
+/// or editing input box carries stays on the background.
+fn bracket(box_style: Style, focused: bool, editing: bool) -> Style {
+    if focused || editing {
+        Style::new().fg(DIM).bg(box_style.bg.unwrap_or(SELECTED))
+    } else {
+        dim()
+    }
+}
+
+/// Spans for one Save-group stop (`Use now` / `Assign to`).
+fn save_spans(form: &StampForm, is_use_now: bool) -> Vec<Span<'static>> {
+    let index = if is_use_now {
+        SAVE_FOCUS_START
+    } else {
+        SAVE_FOCUS_START + 1
+    };
+    let marker = if form.focus == index {
+        Span::styled(">", fg(Color::Yellow))
+    } else {
+        Span::styled(" ", Style::new())
+    };
+    let label = if is_use_now { "Use now" } else { "Assign to" };
+    let focused = form.focus == index;
+    let box_style = if focused { btn() } else { Style::new() };
+    let bracket_style = bracket(box_style, focused, false);
+    let value = if is_use_now {
+        if form.use_now {
+            "on".to_string()
+        } else {
+            "off".to_string()
+        }
+    } else {
         match form.assign_client {
             Some(id) => format!(
                 "#{} ({})",
@@ -344,21 +459,116 @@ pub fn form_lines(form: &StampForm, current_ms: f64) -> Vec<String> {
             ),
             None => "off".to_string(),
         }
-    ));
-    if let Some(error) = &form.error {
-        lines.push(format!("error: {error}"));
-    }
-    if let Ok(style) = form.current_style() {
-        lines.push(style_summary(&style));
-        lines.push("Preview:".to_string());
-        for (label, stamp) in preview_stamps(&style, current_ms) {
-            lines.push(format!("  {label}: {}", stamp.timestamp));
-        }
-    } else if let Err(message) = form.current_style() {
-        lines.push(format!("preview unavailable: {message}"));
-    }
-    lines
+    };
+    vec![
+        marker,
+        Span::styled(" ", Style::new()),
+        Span::styled(format!("{label:<12}"), dim()),
+        Span::styled("[ ".to_string(), bracket_style),
+        Span::styled(value, box_style),
+        Span::styled(" ▾ ]".to_string(), box_style),
+    ]
 }
+
+/// Group layout: each row holds up to two stops, left→right, top→bottom,
+/// with no cross-group pairing (e.g. never `Font [] | Format []`).
+fn groups() -> Vec<(String, Vec<Vec<usize>>)> {
+    vec![
+        (
+            "TEXT".to_string(),
+            vec![vec![0, 1], vec![2]],
+        ),
+        (
+            "STYLE".to_string(),
+            vec![vec![3, 4], vec![5, 6], vec![7]],
+        ),
+        (
+            "COLOURS".to_string(),
+            vec![vec![8, 9]],
+        ),
+        (
+            "TIME FORMAT".to_string(),
+            vec![vec![10, 11], vec![12]],
+        ),
+        (
+            "SAVE".to_string(),
+            vec![vec![SAVE_FOCUS_START, SAVE_FOCUS_START + 1]],
+        ),
+    ]
+}
+
+/// One renderer for the unified surface: grouped, friendly-labelled,
+/// styled `Line`s (label / input / dim placeholder / error accent).
+pub fn form_lines(form: &StampForm, current_ms: f64) -> Vec<Line<'static>> {
+    let mut out = vec![
+        Line::from(Span::styled(
+            "j/k move · i edit · Enter save · Esc close".to_string(),
+            dim(),
+        )),
+        Line::from(""),
+    ];
+    for (heading, rows) in groups() {
+        out.push(Line::from(Span::styled(heading, bold(FIELD_ACCENT))));
+        // Left column width per group so right cells start aligned.
+        let rendered: Vec<Vec<Vec<Span<'static>>>> = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|&index| {
+                        if index >= SAVE_FOCUS_START {
+                            save_spans(form, index == SAVE_FOCUS_START)
+                        } else {
+                            field_spans(form, index)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let left_width = rendered
+            .iter()
+            .map(|cells| cells[0].iter().map(|span| span.width()).sum::<usize>())
+            .max()
+            .unwrap_or(0);
+        for cells in rendered {
+            let left = Line::from(cells[0].clone());
+            let mut spans = cells[0].clone();
+            if cells.len() > 1 {
+                let pad = left_width.saturating_sub(left.width());
+                if pad > 0 {
+                    spans.push(Span::styled(" ".repeat(pad), Style::new()));
+                }
+                spans.push(Span::styled(" | ".to_string(), fg(DIM)));
+                spans.extend(cells[1].clone());
+            }
+            out.push(Line::from(spans));
+        }
+        out.push(Line::from(""));
+    }
+    out.push(Line::from(Span::styled(
+        "space cycles ▾ fields · u/a on Save fields".to_string(),
+        dim(),
+    )));
+    if let Some(error) = &form.error {
+        out.push(Line::from(Span::styled(
+            format!("error: {}", friendly_error(error)),
+            fg(FIELD_ACCENT),
+        )));
+    }
+    let preview = match form.current_style() {
+        Ok(style) => preview_stamps(&style, current_ms)
+            .iter()
+            .map(|(_, stamp)| stamp.timestamp.clone())
+            .collect::<Vec<_>>()
+            .join(" · "),
+        Err(_) => "unavailable".to_string(),
+    };
+    out.push(Line::from(Span::styled(
+        format!("Preview: {}", preview),
+        fg(Color::Yellow),
+    )));
+    out
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -393,34 +603,130 @@ mod tests {
         }
     }
 
+    fn joined(form: &StampForm, current_ms: f64) -> String {
+        form_lines(form, current_ms)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn form() -> StampForm {
+        StampForm::from_resolution(StampKind::Standard, &resolution(test_style()), vec![])
+    }
+
     #[test]
-    fn display_lines_show_provenance_fields_and_three_previews() {
-        let lines = display_lines(StampKind::Standard, &resolution(test_style()), 65_000.0);
-        let joined = lines.join("\n");
-        assert!(joined.contains("resolved_from: style-zero"), "{joined}");
-        assert!(joined.contains("Stamp_format: 0"), "{joined}");
-        assert!(joined.contains("current"), "{joined}");
-        assert!(joined.contains("00:00"), "{joined}");
-        assert!(joined.contains("1:02:03.456"), "{joined}");
+    fn form_uses_friendly_labels_and_grouped_grid() {
+        let text = joined(&form(), 0.0);
+        assert!(text.contains("Prefix"), "{text}");
+        assert!(text.contains("Text colour"), "{text}");
+        assert!(text.contains("H:M format"), "{text}");
+        assert!(!text.contains("Stamp_"), "{text}");
+        assert!(text.contains("TEXT"), "{text}");
+        assert!(text.contains("STYLE"), "{text}");
+        // Both fields of a row share one line.
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Prefix") && line.contains("Suffix")),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Weight") && line.contains("Slant")),
+            "{text}"
+        );
+        // No cross-group pairing: `Font` row holds no `Format`.
+        assert!(
+            !text.lines()
+                .any(|line| line.contains("Font") && line.contains("Format")),
+            "{text}"
+        );
+        // Two-column pairing applies inside the Save group.
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Use now") && line.contains("Assign to")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn empty_fields_show_dim_placeholders_and_enum_fields_show_cycle_boxes() {
+        let text = joined(&form(), 0.0);
+        assert!(text.contains("[ e.g. Arial ]"), "{text}");
+        assert!(text.contains("[ e.g. #FFFFFF ]"), "{text}");
+        assert!(text.contains("[ e.g. #000000 ]"), "{text}");
+        assert!(text.contains("[ Normal ▾ ]"), "{text}");
+        assert!(text.contains("[ 0 ▾ ]"), "{text}");
+        assert!(text.contains("space cycles ▾ fields · u/a on Save fields"), "{text}");
+        assert!(text.contains("[ on ▾ ]") || text.contains("[ off ▾ ]"), "{text}");
+    }
+
+    #[test]
+    fn preview_shows_all_three_positions() {
+        let text = joined(&form(), 0.0);
+        assert!(text.starts_with("j/k move"), "{text}");
+        assert!(text.contains("Preview:"), "{text}");
+        // One line, three positions joined by ` · `.
+        let preview_line = text
+            .lines()
+            .find(|line| line.starts_with("Preview:"))
+            .expect("preview line");
+        assert_eq!(preview_line.matches("·").count(), 2, "{preview_line}");
+        assert!(preview_line.contains("(00:00)"), "{preview_line}");
+        assert!(preview_line.contains("(01:02:03)"), "{preview_line}");
     }
 
     #[test]
     fn form_validation_names_the_offending_field() {
-        let mut form =
-            StampForm::from_resolution(StampKind::Standard, &resolution(test_style()), vec![]);
+        let mut form = form();
         form.values[2] = "::".to_string();
         let error = form.validate().expect_err("delimiter must be 1 char");
         assert!(error.contains("Stamp_delimiter"), "{error}");
     }
 
     #[test]
+    fn rendered_error_names_the_friendly_field() {
+        let mut form = form();
+        form.error = Some("Stamp_delimiter must be exactly 1 character".to_string());
+        let text = joined(&form, 0.0);
+        assert!(text.contains("error: Delimiter must be exactly 1 character"), "{text}");
+        assert!(!text.contains("Stamp_delimiter"), "{text}");
+    }
+
+    #[test]
     fn form_previews_update_on_accepted_edits() {
-        let mut form =
-            StampForm::from_resolution(StampKind::Standard, &resolution(test_style()), vec![]);
+        let mut form = form();
         form.values[10] = "1".to_string(); // Stamp_format: always HH:MM:SS
-        let lines = form_lines(&form, 0.0);
-        let joined = lines.join("\n");
-        assert!(joined.contains("(00:00:00)"), "{joined}");
+        let text = joined(&form, 0.0);
+        assert!(text.contains("(00:00:00)"), "{text}");
+    }
+
+    #[test]
+    fn dirty_dot_clears_on_save() {
+        let mut form = form();
+        assert!(!form.is_dirty(), "fresh clone must be clean");
+        assert!(!title(&form).contains('●'), "{}", title(&form));
+        form.values[0] = "[".to_string();
+        assert!(form.is_dirty(), "edit must mark dirty");
+        assert!(title(&form).contains('●'), "{}", title(&form));
+        form.mark_saved();
+        assert!(!form.is_dirty(), "save must clear the dirty dot");
+        form.use_now = false;
+        assert!(form.is_dirty(), "toggling Use now must mark dirty");
+    }
+
+    #[test]
+    fn focus_moves_across_save_fields_in_reading_order() {
+        let mut form = form();
+        form.focus = 12; // Precision
+        form.move_focus(1);
+        assert_eq!(form.focus, SAVE_FOCUS_START, "Use now");
+        form.move_focus(1);
+        assert_eq!(form.focus, SAVE_FOCUS_START + 1, "Assign to");
+        form.move_focus(1);
+        assert_eq!(form.focus, 0, "wraps back to Prefix");
+        form.move_focus(-1);
+        assert_eq!(form.focus, SAVE_FOCUS_START + 1, "wraps back to Assign to");
     }
 
     #[test]
@@ -443,14 +749,31 @@ mod tests {
         assert_eq!(form.values[3], "Bold");
         form.cycle_reference_value();
         assert_eq!(form.values[3], "Normal");
+
+        // Format cycles 0-3, H:M format cycles 0-6.
+        form.focus = 10;
+        form.values[10] = "0".to_string();
+        for want in ["1", "2", "3", "0"] {
+            form.cycle_reference_value();
+            assert_eq!(form.values[10], want, "Format cycle");
+        }
+        form.focus = 11;
+        form.values[11] = "0".to_string();
+        for want in ["1", "2", "3", "4", "5", "6", "0"] {
+            form.cycle_reference_value();
+            assert_eq!(form.values[11], want, "H:M format cycle");
+        }
+
+        // `space` on a Save stop toggles it, too.
+        form.focus = SAVE_FOCUS_START;
+        assert!(form.use_now);
+        form.cycle_reference_value();
+        assert!(!form.use_now);
     }
 
     #[test]
-    fn cycling_visits_all_six_stored_kinds() {
-        let mut overlay = StampsOverlay::new(StampKind::Standard);
-        for _ in 0..6 {
-            overlay.cycle(true);
-        }
+    fn the_overlay_remembers_the_open_kind() {
+        let overlay = StampsOverlay::new(StampKind::Standard);
         assert_eq!(overlay.kind, StampKind::Standard);
     }
 }

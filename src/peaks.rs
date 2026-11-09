@@ -437,13 +437,13 @@ fn run_decode(
             // Upsample the per-second RMS values to BUCKET_COUNT.
             let seconds = per_second.len();
             let mut out = vec![0u8; BUCKET_COUNT];
-            for bucket in 0..BUCKET_COUNT {
+            for (bucket, slot) in out.iter_mut().enumerate() {
                 let start = bucket * seconds / BUCKET_COUNT;
                 let end = ((bucket + 1) * seconds / BUCKET_COUNT)
                     .max(start + 1)
                     .min(seconds);
                 let mean = per_second[start..end].iter().sum::<f32>() / (end - start) as f32;
-                out[bucket] = quantize(mean);
+                *slot = quantize(mean);
             }
             out
         }

@@ -1,40 +1,40 @@
-  1 Tran╭ Stamps · unclear ────────────────────────────────────────────────────────────────╮ORMAL ▾
-────────│ Style_type: Unclear  Style_id: generated default  kind: unclear                  │────────
-╭───────│ resolved_from: generated-default                                                 │───────╮
-│ ▤ inte│                                                                                  │       │
-│  ▶   ▮│ Fields (schema order):                                                           │  2.6% │
-│▁  ┃   │   Stamp_prefix: [Unclear                                                         │   ▁▃▅▆│
-│█▇▆┃▃▃▃│   Stamp_suffix: ]                                                                │▃▄▇████│
-│▇  ┃   │   Stamp_delimiter: :                                                             │   ▇▅▃▂│
-╰───────│   Stamp_weight: Normal                                                           │───────╯
-╭─ ⓘ Sta│   Stamp_slant: Normal                                                            │ ◉  ▾ ─╮
-│ Mode: │   Stamp_underline: Normal                                                        │       │
-│ State:│   Stamp_font:                                                                    │       │
-│ Extens│   Stamp_fontsize: 0                                                              │       │
-│ Messag│   Stamp_textcolour:                                                              │       │
-│       │   Stamp_bgcolour:                                                                │       │
-│ Panes:│   Stamp_format: 0                                                                │       │
-│       │   Stamp_hmformat: 0                                                              │       │
-│       │   Precision: 1                                                                   │       │
-│       │ format=0 (collapse to minutes) · hmformat=0 (no tenths) · precision=1            │       │
+  1 Transcription   2 Files   3 Settings   4 About                               vim-like: NORMAL ▾
+────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ▤ interview.flac                                                                                 │
+│  ▶   ▮╭ Stamps · Unclear ────────────────────────────────────────────────────────────────╮  2.6% │
+│▁  ┃   │ j/k move · i edit · Enter save · Esc close                                       │   ▁▃▅▆│
+│█▇▆┃▃▃▃│                                                                                  │▃▄▇████│
+│▇  ┃   │ TEXT                                                                             │   ▇▅▃▂│
+╰───────│ > Prefix      [ [Unclear  ] |   Suffix      [ ] ]                                │───────╯
+╭─ ⓘ Sta│   Delimiter   [ : ]                                                              │ ◉  ▾ ─╮
+│ Mode: │                                                                                  │       │
+│ State:│ STYLE                                                                            │       │
+│ Extens│   Weight      [ Normal ▾ ] |   Slant       [ Normal ▾ ]                          │       │
+│ Messag│   Underline   [ Normal ▾ ] |   Font        [ e.g. Arial ]                        │       │
+│       │   Font size   [ 0 ]                                                              │       │
+│ Panes:│                                                                                  │       │
+│       │ COLOURS                                                                          │       │
+│       │   Text colour [ e.g. #FFFFFF ] |   Background  [ e.g. #000000 ]                  │       │
 │       │                                                                                  │       │
-│       │ Preview:                                                                         │       │
-│       │   current (01:33.250): [Unclear 01:33]                                           │       │
-│       │   00:00: [Unclear 00:00]                                                         │       │
-│       │   1:02:03.456: [Unclear 01:02:03]                                                │       │
-│       │ stamp_string:                                                                    │       │
-│       │   [Unclear 01:33]                                                                │       │
-│       │   Normal                                                                         │       │
-│       │   Normal                                                                         │       │
-│       │   Normal                                                                         │       │
-│       │   TextColour                                                                     │       │
+│       │ TIME FORMAT                                                                      │       │
+│       │   Format      [ 0 ▾ ] |   H:M format  [ 0 ▾ ]                                    │       │
+│       │   Precision   [ 1 ]                                                              │       │
 │       │                                                                                  │       │
-│       │   TextBgColour                                                                   │       │
+│       │ SAVE                                                                             │       │
+│       │   Use now     [ on ▾ ] |   Assign to   [ off ▾ ]                                 │       │
+│       │                                                                                  │       │
+│       │ space cycles ▾ fields · u/a on Save fields                                       │       │
+│       │ Preview: [Unclear 01:33] · [Unclear 00:00] · [Unclear 01:02:03]                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
-│       │ j/k cycle standard/unclear/unclearends/user1/user2/user3 · n new · d delete show │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│  ?  fo╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│       ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│                                                          ││                                      │
+│                                                          ││                                      │
+│                                                          ││                                      │
+│                                                          ││                                      │
+│                                                          ││                                      │
+│                                                          ││                                      │
+│  ?  for help   :  for command menu                       ││                                      │
 ╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
   NORMAL    Space  Play/Pause   s  Stop   H/L  Seek   j/k  Move         ◉ Status  ◉ Recent  ● Ready

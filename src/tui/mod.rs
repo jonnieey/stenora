@@ -270,12 +270,8 @@ fn handle_input<P: Player, S: JobStore, C: Clock>(
         handle_help_key(app, key);
         return Ok(());
     }
-    if app.stamp_form.is_some() {
+    if app.stamp_form.is_some() || app.stamps.is_some() {
         handle_stamp_form_key(engine, app, key)?;
-        return Ok(());
-    }
-    if app.stamps.is_some() {
-        handle_stamps_key(engine, app, key)?;
         return Ok(());
     }
     if app.browser.is_some() {
@@ -697,24 +693,11 @@ fn execute_command<P: Player, S: JobStore, C: Clock>(
                 .or_else(|| app.stamps.as_ref().map(|overlay| overlay.kind))
                 .unwrap_or(crate::style::StampKind::Standard);
             match action {
-                StampsAction::Show => {
-                    app.open_stamps(kind);
+                StampsAction::Show | StampsAction::New => {
+                    // One surface: always the editable form, cloned from the
+                    // fresh resolution. `new` is kept as a harmless alias.
                     request_styles(engine, app, kind)?;
-                }
-                StampsAction::New => {
                     app.open_stamps(kind);
-                    request_styles(engine, app, kind)?;
-                    let clients = app
-                        .style_views
-                        .get(&kind)
-                        .map(|view| {
-                            view.clients
-                                .iter()
-                                .map(|c| (c.client_id, c.name.clone()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    app.open_stamp_form(kind, clients);
                 }
                 StampsAction::Delete(id) => {
                     // An explicit kind always wins; without one, the open
@@ -805,89 +788,34 @@ fn handle_browser_key<P: Player, S: JobStore, C: Clock>(
     Ok(())
 }
 
-fn handle_stamps_key<P: Player, S: JobStore, C: Clock>(
+fn delete_stamp_style<P: Player, S: JobStore, C: Clock>(
     engine: &mut Engine<P, S, C>,
     app: &mut App,
-    key: Key,
 ) -> Result<(), TuiError> {
-    let plain = !key.ctrl && !key.alt;
-    match key.kind {
-        KeyKind::Esc => app.close_stamps(),
-        KeyKind::Char('q') if plain => app.close_stamps(),
-        KeyKind::Char('j') if plain => {
-            if let Some(kind) = app.cycle_stamps(true) {
-                request_styles(engine, app, kind)?;
-            }
-        }
-        KeyKind::Char('k') if plain => {
-            if let Some(kind) = app.cycle_stamps(false) {
-                request_styles(engine, app, kind)?;
-            }
-        }
-        KeyKind::Down => stamps_scroll(app, 1),
-        KeyKind::Up => stamps_scroll(app, -1),
-        KeyKind::PageDown => stamps_scroll(app, PAGE_ROWS as isize),
-        KeyKind::PageUp => stamps_scroll(app, -(PAGE_ROWS as isize)),
-        KeyKind::Char('n') if plain => {
-            let kind = app
-                .stamps
-                .as_ref()
-                .map(|o| o.kind)
-                .unwrap_or(crate::style::StampKind::Standard);
-            // Ensure the clone source is fresh before opening the form.
+    let kind = match app.stamp_form.as_ref().map(|form| form.kind) {
+        Some(kind) => kind,
+        None => match app.stamps.as_ref().map(|o| o.kind) {
+            Some(kind) => kind,
+            None => return Ok(()),
+        },
+    };
+    let Some(view) = app.style_views.get(&kind).cloned() else {
+        app.report("stamps: the style is still loading".to_string());
+        return Ok(());
+    };
+    let Some(id) = view.resolution.style_id else {
+        app.report("cannot delete the generated default".to_string());
+        return Ok(());
+    };
+    match engine.handle(Command::DeleteStyle { kind, style_id: id }) {
+        Ok(events) => {
+            app.apply_events(&events);
             request_styles(engine, app, kind)?;
-            let clients = app
-                .style_views
-                .get(&kind)
-                .map(|view| {
-                    view.clients
-                        .iter()
-                        .map(|c| (c.client_id, c.name.clone()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            app.open_stamp_form(kind, clients);
+            app.open_stamps(kind);
         }
-        KeyKind::Char('d') if plain => {
-            let Some(kind) = app.stamps.as_ref().map(|o| o.kind) else {
-                return Ok(());
-            };
-            let Some(view) = app.style_views.get(&kind).cloned() else {
-                app.report("stamps: the style is still loading".to_string());
-                return Ok(());
-            };
-            let Some(id) = view.resolution.style_id else {
-                app.report("cannot delete the generated default".to_string());
-                return Ok(());
-            };
-            match engine.handle(Command::DeleteStyle { kind, style_id: id }) {
-                Ok(events) => app.apply_events(&events),
-                Err(error) => app.report_error(error.to_string()),
-            }
-        }
-        KeyKind::Char('g') | KeyKind::Home if plain => {
-            if let Some(overlay) = app.stamps.as_mut() {
-                overlay.scroll = 0;
-            }
-            app.dirty = true;
-        }
-        KeyKind::Char('G') | KeyKind::End if plain => {
-            if let Some(overlay) = app.stamps.as_mut() {
-                overlay.scroll = usize::MAX;
-            }
-            app.dirty = true;
-        }
-        _ => {}
+        Err(error) => app.report_error(error.to_string()),
     }
     Ok(())
-}
-
-fn stamps_scroll(app: &mut App, delta: isize) {
-    if let Some(overlay) = app.stamps.as_mut() {
-        let next = overlay.scroll as isize + delta;
-        overlay.scroll = next.clamp(0, 10_000) as usize;
-        app.dirty = true;
-    }
 }
 
 fn handle_stamp_form_key<P: Player, S: JobStore, C: Clock>(
@@ -929,8 +857,25 @@ fn handle_stamp_form_key<P: Player, S: JobStore, C: Clock>(
     }
     match key.kind {
         KeyKind::Esc => {
-            app.stamp_form = None;
+            app.close_stamps();
+        }
+        KeyKind::Char('q') if plain => {
+            app.close_stamps();
+        }
+        KeyKind::Char('g') | KeyKind::Home if plain => {
+            if let Some(form) = app.stamp_form.as_mut() {
+                form.focus = 0;
+            }
             app.dirty = true;
+        }
+        KeyKind::Char('G') | KeyKind::End if plain => {
+            if let Some(form) = app.stamp_form.as_mut() {
+                form.focus = stamps::FOCUS_COUNT - 1;
+            }
+            app.dirty = true;
+        }
+        KeyKind::Char('d') if plain => {
+            delete_stamp_style(engine, app)?;
         }
         KeyKind::Char('j') if plain => {
             if let Some(form) = app.stamp_form.as_mut() {
@@ -960,7 +905,11 @@ fn handle_stamp_form_key<P: Player, S: JobStore, C: Clock>(
             if key.kind == KeyKind::Enter {
                 save_stamp_form(engine, app)?;
             } else if let Some(form) = app.stamp_form.as_mut() {
-                form.begin_edit();
+                if form.is_save_field() {
+                    form.cycle_reference_value();
+                } else {
+                    form.begin_edit();
+                }
                 app.dirty = true;
             }
         }
@@ -1010,9 +959,24 @@ fn save_stamp_form<P: Player, S: JobStore, C: Clock>(
                         crate::engine::Event::Notice { message } if message.starts_with("create style refused") || message.starts_with("assign to client refused")
                     ));
                     if !failed {
-                        // Return to the display surface showing the new row.
-                        app.stamp_form = None;
-                        app.open_stamps(form.kind);
+                        // Stay on the unified form with the saved values;
+                        // refresh the origin snapshot so the dirty dot clears.
+                        request_styles(engine, app, form.kind)?;
+                        if let Some(form) = app.stamp_form.as_mut() {
+                            let clients = app
+                                .style_views
+                                .get(&form.kind)
+                                .map(|view| {
+                                    view.clients
+                                        .iter()
+                                        .map(|c| (c.client_id, c.name.clone()))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            form.client_choices = clients;
+                            form.mark_saved();
+                        }
+                        app.dirty = true;
                     }
                 }
                 Err(error) => app.report_error(error.to_string()),

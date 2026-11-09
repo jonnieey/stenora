@@ -5,8 +5,9 @@
 //! without depending on the whole application state.
 
 /// The four global tabs in the header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GlobalTab {
+    #[default]
     Transcription,
     Files,
     Settings,
@@ -64,12 +65,6 @@ impl GlobalTab {
             "about" | "4" => Some(Self::About),
             _ => None,
         }
-    }
-}
-
-impl Default for GlobalTab {
-    fn default() -> Self {
-        Self::Transcription
     }
 }
 

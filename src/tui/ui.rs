@@ -210,8 +210,6 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     if app.help.is_some() {
         draw_help(f, app, area);
-    } else if app.stamp_form.is_some() {
-        draw_stamp_form(f, app, area);
     } else if app.stamps.is_some() {
         draw_stamps(f, app, area);
     } else if app.view.mode == Mode::Command {
@@ -1442,61 +1440,29 @@ fn draw_stamps(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     };
     let current_ms = app.view.position_ms;
-    let lines = match app.current_style_view() {
-        Some(view) => super::stamps::display_lines(view.kind, &view.resolution, current_ms),
-        None => vec![
-            format!("stamps: {} — asking the engine…", overlay.kind),
-            String::new(),
-            "esc close · j/k cycle kinds · n new style · d delete shown style".to_string(),
-        ],
-    };
-    let lines = {
-        let mut with_hints = lines;
-        with_hints.push(String::new());
-        with_hints.push(
-            "j/k cycle standard/unclear/unclearends/user1/user2/user3 · n new · d delete shown (custom only) · esc close"
-                .to_string(),
-        );
-        with_hints
+    let (lines, title) = match app.stamp_form.clone() {
+        Some(form) => {
+            let lines = super::stamps::form_lines(&form, current_ms);
+            let title = super::stamps::title(&form);
+            (lines, title)
+        }
+        None => (
+            vec![
+                Line::from(format!("stamps: {} — asking the engine…", overlay.kind)),
+                Line::from(""),
+                Line::from("esc close · j/k move · d delete shown style".to_string()),
+            ],
+            format!("Stamps · {}", overlay.kind),
+        ),
     };
     let r = centered(area, 84, (lines.len() as u16 + 4).min(area.height));
     app.stamps_rect = Some(r);
-    let title = format!("Stamps · {}", overlay.kind);
     let inner = overlay_block(f, app, r, &title);
     if inner.height == 0 {
         return;
     }
-    let scroll = overlay.scroll.min(lines.len().saturating_sub(1));
-    let visible: Vec<Line<'static>> = lines
-        .into_iter()
-        .skip(scroll)
-        .take(inner.height as usize)
-        .map(|line| Line::from(sp(line, fg(app.theme.fg))))
-        .collect();
-    f.render_widget(Paragraph::new(visible), inner);
-}
-
-fn draw_stamp_form(f: &mut Frame, app: &mut App, area: Rect) {
-    app.hits.clear();
-    let Some(form) = app.stamp_form.clone() else {
-        return;
-    };
-    let current_ms = app.view.position_ms;
-    let lines = super::stamps::form_lines(&form, current_ms);
-    let r = centered(area, 84, (lines.len() as u16 + 4).min(area.height));
-    app.stamps_rect = Some(r);
-    let title = format!("New {} style", form.style_type());
-    let inner = overlay_block(f, app, r, &title);
-    if inner.height == 0 {
-        return;
-    }
-    let scroll = app.form_scroll.min(lines.len().saturating_sub(1));
-    let visible: Vec<Line<'static>> = lines
-        .into_iter()
-        .skip(scroll)
-        .take(inner.height as usize)
-        .map(|line| Line::from(sp(line, fg(app.theme.fg))))
-        .collect();
+    let visible: Vec<Line<'static>> =
+        lines.into_iter().take(inner.height as usize).collect();
     f.render_widget(Paragraph::new(visible), inner);
 }
 
@@ -1571,10 +1537,9 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
         body("  esc or q          close".to_string()),
         body(String::new()),
         heading("STAMPS"),
-        body("  :stamps [kind]    show the resolved timestamp format for standard, unclear, unclearends, user1, user2 or user3".to_string()),
-        body("  :stamps new [kind] clone the resolved style and create a custom format".to_string()),
+        body("  :stamps [kind]    edit the resolved timestamp format for standard, unclear, unclearends, user1, user2 or user3".to_string()),
         body("  :stamps delete ID delete a custom style (style 0 is never deletable)".to_string()),
-        body("  j/k in overlay    cycle kinds · n new · d delete shown custom style · esc close".to_string()),
+        body("  j/k in overlay    revisit a field · d delete shown custom style · esc close".to_string()),
         body("  j/k in form       focus a field · i edit · enter commit/save · esc abandon · u use-now · a assign-to-client".to_string()),
         body(String::new()),
         heading("MOUSE"),

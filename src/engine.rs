@@ -1555,7 +1555,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         let mut events = Vec::new();
         // Take the receiver out so the loop can borrow the job immutably
         // while still mutating engine state for finished runs.
-        let Some(mut job) = self.silence_job.take() else {
+        let Some(job) = self.silence_job.take() else {
             return Ok(events);
         };
         let mut finished = false;

@@ -361,7 +361,6 @@ pub struct App {
     pub style_views: std::collections::HashMap<StampKind, StyleView>,
     pub stamp_form: Option<StampForm>,
     pub stamps_rect: Option<Rect>,
-    pub form_scroll: usize,
 }
 
 impl App {
@@ -424,7 +423,6 @@ impl App {
             style_views: std::collections::HashMap::new(),
             stamp_form: None,
             stamps_rect: None,
-            form_scroll: 0,
         }
     }
 
@@ -1613,13 +1611,34 @@ impl App {
     // Stamps overlay and creation form
     // ------------------------------------------------------------------
 
-    /// Open the stamps overlay for one kind.
+    /// Open the stamps form for one kind, cloned from the resolved style
+    /// (never a blank form; the generated default when the engine has not
+    /// answered yet).
     pub fn open_stamps(&mut self, kind: StampKind) {
+        let clients = self
+            .style_views
+            .get(&kind)
+            .map(|view| {
+                view.clients
+                    .iter()
+                    .map(|c| (c.client_id, c.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let resolution = self
+            .style_views
+            .get(&kind)
+            .map(|view| view.resolution.clone());
+        let resolution = match resolution {
+            Some(resolution) => resolution,
+            None => crate::style::generated_default(kind.style_type(), Vec::new()),
+        };
         self.stamps = Some(StampsOverlay::new(kind));
+        self.stamp_form = Some(StampForm::from_resolution(kind, &resolution, clients));
         self.dirty = true;
     }
 
-    /// Close the stamps overlay (and abandon any open form with it).
+    /// Close the stamps form (and abandon any open form with it).
     pub fn close_stamps(&mut self) {
         self.stamps = None;
         self.stamp_form = None;
@@ -1636,30 +1655,6 @@ impl App {
     /// The resolved style for a kind, when cached.
     pub fn cached_resolution(&self, kind: StampKind) -> Option<&StyleResolution> {
         self.style_views.get(&kind).map(|view| &view.resolution)
-    }
-
-    /// Cycle the overlay through kinds and ask the engine for the new kind.
-    /// Returns the kind to request, if the overlay is open.
-    pub fn cycle_stamps(&mut self, forward: bool) -> Option<StampKind> {
-        self.stamps.as_mut()?.cycle(forward);
-        self.dirty = true;
-        self.stamps.as_ref().map(|overlay| overlay.kind)
-    }
-
-    /// Start the clone-and-edit form for the overlay's kind. When the
-    /// engine has not answered yet, the generated default is cloned.
-    pub fn open_stamp_form(&mut self, kind: StampKind, clients: Vec<(i64, String)>) {
-        let resolution = self
-            .style_views
-            .get(&kind)
-            .map(|view| view.resolution.clone());
-        let resolution = match resolution {
-            Some(resolution) => resolution,
-            None => crate::style::generated_default(kind.style_type(), Vec::new()),
-        };
-        self.stamp_form = Some(StampForm::from_resolution(kind, &resolution, clients));
-        self.form_scroll = 0;
-        self.dirty = true;
     }
 
     fn push_message(&mut self, message: String) {

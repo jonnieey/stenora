@@ -13,6 +13,7 @@ pub const BORDER: Color = Color::Rgb(59, 66, 97);
 pub const FG: Color = Color::Rgb(192, 202, 245);
 pub const DIM: Color = Color::Rgb(86, 95, 137);
 pub const PURPLE: Color = Color::Rgb(187, 154, 247);
+pub const FIELD_ACCENT: Color = Color::Rgb(187, 154, 247);
 pub const BLUE: Color = Color::Rgb(122, 162, 247);
 pub const CYAN: Color = Color::Rgb(125, 207, 255);
 pub const YELLOW: Color = Color::Rgb(224, 175, 104);
