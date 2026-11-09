@@ -15,7 +15,7 @@ stenora tui --start-dir /docs                # browser start dir (or $STENORA_ST
 - **Recent pane:** recent files with resume positions; `enter` reopens a recent entry at its saved position. `:recent` / `R` reloads the queue and recent lists.
 - **Queue pane:** queued files with job-status labels and client chips; `enter` opens, `d` removes the selected entry, `Q` adds the current file, `C` cycles the focused row's client (last stop: unassigned).
 - **Log pane:** independently scrolling session notices, protocol requests and errors (`j`/`k` scroll the focused pane, `gg`/`G` first/last row).
-- **Waveform deck:** whole-file overview decoded in the background by ffmpeg (2048 RMS buckets at 11 025 Hz, downsampled/averaged per column, loudest column normalised for display). Until peaks arrive a placeholder envelope is shown. Clicking the deck seeks; the toggle is in the minimal view and `layout` settings.
+- **Waveform deck:** whole-file overview decoded in the background by ffmpeg (2048 RMS buckets at 11 025 Hz, downsampled/averaged per column, loudest column normalised for display). Until peaks arrive a placeholder envelope is shown. Clicking the deck seeks; the toggle is in the minimal view and `layout` settings. The deck's top row also carries the `EQ: <preset> ▾` chip (next to the file name, so it survives narrow terminals where the control row drops chips): clicking it — or pressing `e` — cycles the equaliser preset (see [Audio processing](audio-processing.md#presets)).
 
 Commands to reshape the screen: `:pane status|recent show|hide|toggle|collapse`, `:panes` (show all), `:minimal`, `:mouse on|off|toggle`.
 
@@ -80,7 +80,11 @@ A prefix (`T`, `z`, `g`) opens the which-key bar listing valid continuations; `E
 
 ## File browser
 
-Entirely keyboard-driven (`e`): `j`/`k` move, `enter`/`l` open a directory or choose a file, `h` goes to the parent, `.` toggles dotfiles, `a` adds the file to the queue, `Esc` closes. It starts in `--start-dir` / `$STENORA_START_DIR` / the working directory (the LibreOffice `StenoraStart` macro passes the Writer document's folder), then `$HOME`.
+Entirely keyboard-driven (`e`): `j`/`k` move, `enter`/`l` open a directory or choose a file, `h` goes to the parent, `.` toggles dotfiles, `a` adds the file to the queue, `Esc` closes. It starts in `--start-dir` / `$STENORA_START_DIR` / the working directory (the LibreOffice `StStart` macro passes the Writer document's folder), then `$HOME`.
+
+## Help overlay
+
+`?` (or `:help`) opens the help overlay: every mode, key sequence and command in one scrollable list (`j`/`k`, `PgUp`/`PgDn`, `gg`/`G`; `Esc`, `q` or `?` closes). Inside help, `/` or `Ctrl+F` opens a case-insensitive search: typing live-filters the help to matching lines (keeping each match's section heading) and highlights every match, with a match count in the search bar. `Enter` applies the filter so `j`/`k` scroll the narrowed list; `Esc` cancels and clears the filter (a second `Esc` closes help).
 
 ## Mouse
 

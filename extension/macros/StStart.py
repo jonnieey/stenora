@@ -15,7 +15,7 @@
 # to the one you want.
 #
 # The browser starts from the directory containing the Writer document
-# StenoraStart was launched from (not $HOME / LibreOffice's working directory):
+# StStart was launched from (not $HOME / LibreOffice's working directory):
 # the document's folder is passed as the terminal's cwd, as
 # $STENORA_START_DIR and as `stenora tui --start-dir` so it survives
 # terminal emulators that reset their cwd to $HOME.

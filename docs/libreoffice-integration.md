@@ -38,4 +38,4 @@ Starting a second session while the port is held prints a warning and continues 
 
 Key capture lives in the LibreOffice extension, not in Stenora ([extension and monitoring](extension-and-monitoring.md)). The session only records state (`monitor`, `shortcuts`, `trackon`/`trackoff`) and serves `get_monitoring`, `sentence`, `search` and `shortcut` for it. A session runs normally when the extension is not installed.
 
-> **Next:** [Extension and monitoring](extension-and-monitoring.md) — installing the two added macros, sentence logging, search-and-seek and shortcut expansion.
+> **Next:** [Extension and monitoring](extension-and-monitoring.md) — generating the standalone `stenora.oxt`, the three added macros, sentence logging, search-and-seek and shortcut expansion.

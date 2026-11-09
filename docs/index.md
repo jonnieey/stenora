@@ -25,7 +25,7 @@ Every Markdown file in this repository, grouped by the context you are in. Each 
 
 - [LibreOffice integration](libreoffice-integration.md) — what Writer macros can do in a session (timestamps, transport, `link`/`load`, invoices/clients) at usage level.
 - [Foot pedal](pedal.md) — Linux `evdev` device resolution, bindings with modifiers, classic hold modes, failure messages and the VEC quirk.
-- [Extension and monitoring](extension-and-monitoring.md) — the two added macros, installing them onto the base `.oxt`, sentence logging, search-and-seek, shortcuts and tracked keys.
+- [Extension and monitoring](extension-and-monitoring.md) — the three added macros (`StWriterMonitor`, `StSentenceSearch`, `StStart`), generating the standalone `stenora.oxt` with `generate-oxt`, sentence logging, search-and-seek, shortcuts and tracked keys.
 - [protocol.md](protocol.md) — the byte-level wire contract (every command's bytes, reply/silence/crash matrix, quirks, replay corpus). Reference depth; read after the integration guide.
 
 ## Notes and records
@@ -46,7 +46,7 @@ Every Markdown file in this repository, grouped by the context you are in. Each 
 - `docs/agents/domain.md` — domain-model conventions for agents.
 - `docs/agents/issue-tracker.md` — issue tracker layout (`.scratch/`).
 - `docs/agents/triage-labels.md` — canonical triage roles.
-- `extension/README.md` — packaging the two added macros onto the base `.oxt`.
+- `extension/README.md` — packaging the three added macros into the standalone `stenora.oxt` (embedded in the binary, written out by `generate-oxt`).
 - `fixtures/protocol/README.md` — transcript corpus format and rules.
 - `guide.md` (repository root) — live LibreOffice transcription test walk-through.
 - `AGENTS.md` (repository root) — agent skills entry point.

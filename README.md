@@ -200,7 +200,10 @@ silences. `preset = "classic"` switches to the historical function keys
 normal-mode sequences override the preset in `[keys]`; an empty action unbinds
 one, and invalid or conflicting sequences are reported by
 `stenora config check` and when the screen starts. `?` lists every mode, key
-sequence and command in one place.
+sequence and command in one place; inside help, `/` or `Ctrl+F` opens a
+case-insensitive search that live-filters the help to matching lines and
+highlights every match (`Enter` applies the filter for scrolling, `Esc`
+clears it).
 
 The file browser is entirely keyboard-driven: `j`/`k` move, `enter` or `l`
 opens a directory or chooses a file, `h` goes to the parent, `.` toggles
@@ -309,7 +312,7 @@ continues without the protocol, so a stray process never blocks transcription.
 ## Monitored logging and shortcuts
 
 Key capture lives in the LibreOffice extension, not in Stenora (ADR-0005).
-The two added macros in `extension/macros/` install the same
+The three added macros in `extension/macros/` install the same
 `com.sun.star.awt.XKeyHandler` the shipped tracker already uses:
 
 - `StWriterMonitor` accumulates sentences, sends each finished sentence with
@@ -318,12 +321,15 @@ The two added macros in `extension/macros/` install the same
   and fires a timestamp for a configured tracked character.
 - `StSentenceSearch` asks the session for logged sentences, lists them, and
   sends an ordinary `seek<N>` when a row is chosen.
+- `StStart` launches `stenora tui` in a terminal emulator from Writer,
+  passing the document's folder via `--start-dir` / `$STENORA_START_DIR`.
 
 Stenora never captures keys itself: `monitor`, `shortcuts`, `trackon` and
 `trackoff` only record state and emit a status notice, and the extension reads
 its configuration through `get_monitoring`. A session runs normally when the
-extension is not installed. See `extension/README.md` for packaging the two
-new macros onto the base `stenora.oxt`.
+extension is not installed. The complete standalone extension is committed at
+`extension/stenora.oxt`, embedded in the binary, and written out verbatim by
+`stenora generate-oxt <output>` — see `extension/README.md` for packaging.
 
 ## Foot pedal
 

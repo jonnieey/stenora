@@ -71,7 +71,7 @@ pub struct TuiOptions {
     /// screen starts (for example rejected key bindings).
     pub notices: Vec<String>,
     /// Browser start directory (the Writer document's folder when launched
-    /// via LibreOffice's `StenoraStart` macro).
+    /// via LibreOffice's `StStart` macro).
     pub start_dir: Option<PathBuf>,
 }
 

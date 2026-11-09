@@ -189,7 +189,7 @@ pub struct TuiArgs {
     pub mpv: Option<PathBuf>,
 
     /// Directory the file browser starts in when no file is open (the
-    /// LibreOffice `StenoraStart` macro passes the Writer document's folder).
+    /// LibreOffice `StStart` macro passes the Writer document's folder).
     /// Falls back to `$STENORA_START_DIR`, the working directory, then `$HOME`.
     #[arg(long, value_name = "DIR")]
     pub start_dir: Option<PathBuf>,

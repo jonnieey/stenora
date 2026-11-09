@@ -25,7 +25,7 @@ That suite drives `fixtures/media/` (synthetic tones) through a real mpv and ass
 | --- | --- |
 | `src/` | Rust library + binary: formatter, config, action vocabulary, session engine, mpv adapter |
 | `src/action.rs` | The single playback verb vocabulary and its parser (one dispatcher, no I/O) |
-| `src/cli.rs` | `clap` surface: `ts`, `config`, `play`, `serve`, `tui`, `db`, `queue`, `client` |
+| `src/cli.rs` | `clap` surface: `ts`, `config`, `play`, `serve`, `tui`, `db`, `queue`, `client`, `generate-oxt` |
 | `src/engine.rs` / `src/session.rs` | Engine + the `play`/`serve` loop (human lines vs NDJSON) |
 | `src/tui/` | ratatui/crossterm screen, modes, browser, command palette, stamps/clients overlays |
 | `src/proto/` | LibreOffice protocol server, speaker table, replay corpus harness |
@@ -52,7 +52,7 @@ The derivation harness reproduced all 2016 golden rows (0 mismatches) before gen
 
 - **Single action vocabulary.** Keyboard, pedal, `:` and protocol resolve to one `Action`. Control words (`quit`, `help`, `status`) belong to the session driver, not playback.
 - **Engine over observations.** The TUI renders purely from engine events, which is why a paused file leaves the screen still while all inputs stay responsive.
-- **Read-only stateless inspection.** `db list/show`, `ts` and `client list` open an existing database read-only; only playback write-opens upgrade the schema (see [Jobs, queue and clients](jobs-queue-and-clients.md#database-lifecycle)).
+- **Read-only stateless inspection.** `db list/show`, `ts` and `client list` open an existing database read-only; only playback write-opens upgrade the schema (see [Jobs, queue and clients](jobs-queue-and-clients.md#database-lifecycle)). `generate-oxt` is the other stateless command: it writes the embedded `extension/stenora.oxt` to the given path verbatim (see [Extension and monitoring](extension-and-monitoring.md#packaging)).
 - **INSTRUCTIONS.md / AGENTS.md** point agents at the issue tracker (`.scratch/`), triage labels and domain docs. `guide.md` is the live LibreOffice test walk-through.
 
 ## ADRs worth reading first
