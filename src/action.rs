@@ -207,6 +207,8 @@ pub struct ActionDefaults {
     pub long_jump: Secs,
     /// `playback.volume_step`.
     pub volume_step: i64,
+    /// `playback.rate_step`: one faster/slower notch.
+    pub rate_step: f64,
     /// `playback.instant_loop_seconds`.
     pub instant_loop: Secs,
 }
@@ -222,8 +224,14 @@ impl ActionDefaults {
             jump: Secs::new(jump_seconds),
             long_jump: Secs::new(10.0),
             volume_step,
+            rate_step: DEFAULT_RATE_STEP,
             instant_loop: Secs::new(10.0),
         }
+    }
+
+    pub fn with_rate_step(mut self, rate_step: f64) -> Self {
+        self.rate_step = rate_step;
+        self
     }
 
     pub fn with_long_jump(mut self, seconds: f64) -> Self {
@@ -298,14 +306,14 @@ pub fn parse_action(line: &str, defaults: &ActionDefaults) -> Result<Action, Act
             &verb,
             &args,
             Action::AdjustRate {
-                delta: DEFAULT_RATE_STEP,
+                delta: defaults.rate_step,
             },
         ),
         "slower" | "speed-down" => no_args(
             &verb,
             &args,
             Action::AdjustRate {
-                delta: -DEFAULT_RATE_STEP,
+                delta: -defaults.rate_step,
             },
         ),
         "normal" | "reset-speed" => no_args(&verb, &args, Action::SetRate { rate: 1.0 }),
@@ -871,10 +879,10 @@ mod tests {
         assert_eq!(action("speed 0.75"), Action::SetRate { rate: 0.75 });
         assert_eq!(action("rate +0.25"), Action::AdjustRate { delta: 0.25 });
         assert_eq!(action("rate -0.5"), Action::AdjustRate { delta: -0.5 });
-        assert_eq!(action("faster"), Action::AdjustRate { delta: 0.10 });
-        assert_eq!(action("slower"), Action::AdjustRate { delta: -0.10 });
-        assert_eq!(action("speed-up"), Action::AdjustRate { delta: 0.10 });
-        assert_eq!(action("speed-down"), Action::AdjustRate { delta: -0.10 });
+        assert_eq!(action("faster"), Action::AdjustRate { delta: DEFAULT_RATE_STEP });
+        assert_eq!(action("slower"), Action::AdjustRate { delta: -DEFAULT_RATE_STEP });
+        assert_eq!(action("speed-up"), Action::AdjustRate { delta: DEFAULT_RATE_STEP });
+        assert_eq!(action("speed-down"), Action::AdjustRate { delta: -DEFAULT_RATE_STEP });
         assert_eq!(action("normal"), Action::SetRate { rate: 1.0 });
         assert_eq!(action("reset-speed"), Action::SetRate { rate: 1.0 });
     }

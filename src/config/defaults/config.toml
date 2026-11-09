@@ -22,6 +22,9 @@ pause_jump_seconds = 2.0
 # Reference VOLUME and VOLUME_ADJ.
 volume = 100
 volume_step = 20
+# The reference's faster/slower notch: one notch steps this much off the
+# current rate in either direction.
+rate_step = 0.10
 # Reference INSTANTLOOPLENGTH, INSTANTLOOPSPEED, INSTANTSPEED and
 # FASTFORWARDSPEED.
 instant_loop_seconds = 10.0

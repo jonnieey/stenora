@@ -320,6 +320,7 @@ pub struct PlaybackConfig {
     pub pause_jump_seconds: f64,
     pub volume: i64,
     pub volume_step: i64,
+    pub rate_step: f64,
     pub instant_loop_seconds: f64,
     pub instant_loop_speed: f64,
     pub instant_speed: f64,
@@ -769,6 +770,7 @@ fn read_behaviour(
             pause_jump_seconds: reader.float("playback.pause_jump_seconds", 0.0..=3600.0),
             volume: reader.integer("playback.volume", 0..=100),
             volume_step: reader.integer("playback.volume_step", 1..=100),
+            rate_step: reader.float("playback.rate_step", 0.01..=2.0),
             instant_loop_seconds: reader.float("playback.instant_loop_seconds", 0.1..=3600.0),
             instant_loop_speed: reader.float("playback.instant_loop_speed", 0.1..=4.0),
             instant_speed: reader.float("playback.instant_speed", 0.1..=4.0),
@@ -1536,6 +1538,7 @@ mod tests {
         assert_eq!(behaviour.playback.pause_jump_seconds, 2.0);
         assert_eq!(behaviour.playback.volume, 100);
         assert_eq!(behaviour.playback.volume_step, 20);
+        assert_eq!(behaviour.playback.rate_step, 0.10);
         assert_eq!(behaviour.playback.instant_loop_seconds, 10.0);
         assert_eq!(behaviour.playback.instant_loop_speed, 1.0);
         assert_eq!(behaviour.playback.instant_speed, 0.75);

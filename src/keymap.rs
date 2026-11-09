@@ -16,7 +16,7 @@ use std::fmt;
 
 use crossterm::event::{KeyCode as TerminalKeyCode, KeyEvent, KeyModifiers};
 
-use crate::action::{parse_action, Action, ActionDefaults, DEFAULT_RATE_STEP};
+use crate::action::{parse_action, Action, ActionDefaults};
 use crate::config::KeybindPreset;
 use crate::style::StampKind;
 use crate::tui::{GlobalTab, PaneId};
@@ -1243,6 +1243,7 @@ const CLASSIC_SPEC: &[(Mode, &str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::action::DEFAULT_RATE_STEP;
     use crate::time::{Millis, Secs};
 
     fn defaults() -> ActionDefaults {

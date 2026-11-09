@@ -209,7 +209,7 @@ fn handle_line<P: Player, S: JobStore, C: Clock>(
         "quit" | "exit" | "q" => Ok(LineOutcome::Quit),
         "help" | "?" => {
             match mode {
-                Mode::Interactive => write_line(&help_text())?,
+                Mode::Interactive => write_line(&help_text(defaults))?,
                 Mode::Serve => emit_error("help is not available in serve mode")?,
             }
             Ok(LineOutcome::Continue)
@@ -500,14 +500,18 @@ fn output_error(error: io::Error) -> SessionError {
     }
 }
 
-fn help_text() -> String {
+fn help_text(defaults: &ActionDefaults) -> String {
+    let rate_line = format!(
+        "  rate SPEED                 e.g. `rate 1.5`; `rate +{:.2}` steps",
+        defaults.rate_step
+    );
     [
         "commands:",
         "  play | pause | play-pause | stop",
         "  seek POSITION              absolute seek, e.g. `seek 1:02:03.5`",
         "  jump OFFSET                relative jump, e.g. `jump -4`",
         "  back [SECONDS] | forward [SECONDS]",
-        "  rate SPEED                 e.g. `rate 1.5`; `rate +0.10` steps",
+        rate_line.as_str(),
         "  faster | slower | normal",
         "  volume N | volume +N | volume -N | volume-up | volume-down",
         "  mute [on|off|toggle]",

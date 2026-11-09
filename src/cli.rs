@@ -651,6 +651,7 @@ fn action_defaults(config: &Config) -> ActionDefaults {
         config.behaviour.playback.jump_seconds,
         config.behaviour.playback.volume_step,
     )
+    .with_rate_step(config.behaviour.playback.rate_step)
     .with_long_jump(config.behaviour.playback.long_jump_seconds)
     .with_instant_loop(config.behaviour.playback.instant_loop_seconds)
 }

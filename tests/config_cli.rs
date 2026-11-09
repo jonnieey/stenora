@@ -91,6 +91,7 @@ fn first_run_creates_three_files_and_show_labels_defaults() {
         "playback.pause_jump_seconds = 2.0 [default]",
         "playback.volume = 100 [default]",
         "playback.volume_step = 20 [default]",
+        "playback.rate_step = 0.1 [default]",
         "playback.instant_speed = 0.75 [default]",
         "playback.fast_forward_speed = 10.0 [default]",
         "playback.max_recent = 50 [default]",
