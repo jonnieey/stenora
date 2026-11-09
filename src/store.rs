@@ -1023,7 +1023,60 @@ fn ensure_invoice_row(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Commit d2ed6cf renamed the job table `Fs3` to `Stenora` (and its
+/// triggers `Fs3*` to `Stenora*`) without a schema-version bump, so a
+/// database written by an older build sits at the current `user_version`
+/// with no `Stenora` table. `ALTER TABLE … RENAME` also repoints the
+/// triggers' `ON` clause, but not their names; the triggers are therefore
+/// recreated under the new names with the canonical bodies.
+fn rename_legacy_fs3(conn: &Connection) -> Result<(), StoreError> {
+    let has = |name: &str| -> Result<bool, StoreError> {
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count > 0)
+        .map_err(SqliteJobStore::error)
+    };
+    if !has("Fs3")? || has("Stenora")? {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "ALTER TABLE Fs3 RENAME TO Stenora;
+         DROP TRIGGER IF EXISTS \"main\".\"Fs3RecentT1\";
+         DROP TRIGGER IF EXISTS \"main\".\"Fs3QueueT1\";
+         DROP TRIGGER IF EXISTS \"main\".\"Fs3NotesT1\";
+         DROP TRIGGER IF EXISTS \"main\".\"Fs3silenceT1\";
+         DROP TRIGGER IF EXISTS \"main\".\"Fs3encryptedT1\";
+         DROP TRIGGER IF EXISTS \"main\".\"Fs3BookmarkT1\";
+         DROP TRIGGER IF EXISTS \"main\".\"Fs3WordsT1\";
+         DROP TRIGGER IF EXISTS \"main\".\"Fs3PeaksT1\";
+         CREATE TRIGGER IF NOT EXISTS \"main\".\"StenoraRecentT1\" AFTER DELETE ON \"Stenora\"
+         FOR EACH ROW BEGIN delete from Recent where Filename=OLD.AudioFile; END;
+         CREATE TRIGGER IF NOT EXISTS \"main\".\"StenoraQueueT1\" AFTER DELETE ON \"Stenora\"
+         FOR EACH ROW BEGIN delete from Queue where Filename=OLD.AudioFile; END;
+         CREATE TRIGGER IF NOT EXISTS \"main\".\"StenoraNotesT1\" AFTER DELETE ON \"Stenora\"
+         FOR EACH ROW BEGIN delete from Notes where AudioFile=OLD.AudioFile; END;
+         CREATE TRIGGER IF NOT EXISTS \"main\".\"StenorasilenceT1\" AFTER DELETE ON \"Stenora\"
+         FOR EACH ROW BEGIN delete from silence where AudioFile=OLD.AudioFile; END;
+         CREATE TRIGGER IF NOT EXISTS \"main\".\"StenoraencryptedT1\" AFTER DELETE ON \"Stenora\"
+         FOR EACH ROW BEGIN delete from encrypted where AudioFile=OLD.AudioFile; END;
+         CREATE TRIGGER IF NOT EXISTS \"main\".\"StenoraBookmarkT1\" AFTER DELETE ON \"Stenora\"
+         FOR EACH ROW BEGIN delete from Bookmark where Filename=OLD.AudioFile; END;
+         CREATE TRIGGER IF NOT EXISTS \"main\".\"StenoraWordsT1\" AFTER DELETE ON \"Stenora\"
+         FOR EACH ROW BEGIN delete from Words where filename=OLD.AudioFile; END;
+         CREATE TRIGGER IF NOT EXISTS \"main\".\"StenoraPeaksT1\" AFTER DELETE ON \"Stenora\"
+         FOR EACH ROW BEGIN delete from Peaks where AudioFile=OLD.AudioFile; END;",
+    )
+    .map_err(SqliteJobStore::error)?;
+    Ok(())
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
+    // The Fs3 → Stenora rename predates any user_version gate; a database
+    // at the current version may still carry the old table name.
+    rename_legacy_fs3(conn)?;
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(SqliteJobStore::error)?;
@@ -1433,6 +1486,75 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn opening_an_fs3_database_renames_it_to_stenora_and_keeps_rows() {
+        // Commit d2ed6cf renamed the Fs3 table to Stenora without a
+        // migration; databases written by older builds still carry Fs3
+        // (with Fs3* triggers) at the current user_version, so opening
+        // must rename rather than fail with "no such table: Stenora".
+        let (_directory, path) = database();
+        let legacy = Connection::open(&path).expect("legacy db");
+        legacy
+            .execute_batch(
+                "CREATE TABLE Fs3 (AudioFile CHAR(150) PRIMARY KEY NOT NULL, \
+                                   Start_date INT DEFAULT CURRENT_DATE, Last_date INT DEFAULT CURRENT_DATE, \
+                                   Run_time INT, Work_time NUMERIC, Pause INT, Jump_fwd INT, Jump_bwd INT, \
+                                   Time_stamp INT, Level NUMERIC, Client_id INT, Rate INT DEFAULT 0, \
+                                   Status INT DEFAULT 0, InvoiceNo INT DEFAULT 0, \
+                                   Timecode_diff INT DEFAULT 0, Eq_setting TEXT DEFAULT '', Volume INT DEFAULT 0, \
+                                   Style_id INT DEFAULT 0, Document TEXT DEFAULT ''); \
+                 CREATE TRIGGER Fs3RecentT1 AFTER DELETE ON Fs3 \
+                 FOR EACH ROW BEGIN delete from Recent where Filename=OLD.AudioFile; END; \
+                 CREATE TABLE Invoices (InvoiceNo INT PRIMARY KEY DEFAULT 10000, \
+                                        Doc_Tablename TEXT, Doc_Cell TEXT, Calc_Cell TEXT, \
+                                        Inv_name TEXT, Inv_addr1 TEXT, Inv_addr2 TEXT, \
+                                        Inv_addr3 TEXT, Inv_addr4 TEXT, Inv_postcode TEXT, \
+                                        Inv_Pay_days INT); \
+                 CREATE TABLE Queue (Filename TEXT); \
+                 CREATE TABLE Notes (AudioFile CHAR PRIMARY KEY); \
+                 CREATE TABLE silence (AudioFile TEXT, silence_start TEXT, silence_end TEXT, \
+                                     jump NUMERIC, duration NUMERIC, \
+                                     PRIMARY KEY (AudioFile, silence_start)); \
+                 CREATE TABLE encrypted (AudioFile TEXT PRIMARY KEY, DecryptedFile TEXT, Key TEXT); \
+                 CREATE TABLE Bookmark (Filename TEXT, TimeStamp TEXT, Tag TEXT); \
+                 CREATE TABLE Words (filename TEXT NOT NULL, timestamp TEXT, words TEXT NOT NULL); \
+                 CREATE TABLE Peaks (AudioFile TEXT PRIMARY KEY NOT NULL, \
+                                     size INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL DEFAULT 0, \
+                                     data BLOB); \
+                 CREATE TABLE Recent (Filename TEXT, TimeStamp TEXT, Icon TEXT); \
+                 INSERT INTO Fs3 (AudioFile, Start_date, Last_date, Run_time, Work_time, Pause, \
+                                  Jump_fwd, Jump_bwd, Time_stamp, Level, Client_id, Rate, Status, InvoiceNo) \
+                 VALUES ('/old/job.mp3', 20240115, 20240122, 100, 20.5, 3, 4, 5, 0, 0.1, 2, 1, 2, 0); \
+                 INSERT INTO Recent (Filename, TimeStamp, Icon) VALUES ('/old/job.mp3', '00:00', 'audio'); \
+                 PRAGMA user_version = 4;",
+            )
+            .expect("legacy rows");
+        drop(legacy);
+
+        let mut store = SqliteJobStore::open(&path).expect("open fs3 legacy");
+        let jobs = store.list_jobs().expect("list jobs");
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].audio_file, PathBuf::from("/old/job.mp3"));
+        assert_eq!(jobs[0].work_time, 20.5);
+
+        let tables = schema_shape(&store.conn);
+        assert!(tables.contains_key("Stenora"), "{tables:?}");
+        assert!(!tables.contains_key("Fs3"), "{tables:?}");
+        let triggers = trigger_names(&store.conn);
+        assert!(
+            triggers.contains(&"StenoraRecentT1".to_string()),
+            "{triggers:?}"
+        );
+        assert!(
+            !triggers.iter().any(|name| name.starts_with("Fs3")),
+            "{triggers:?}"
+        );
+
+        // The renamed cascade still fires.
+        assert!(store.delete_job(Path::new("/old/job.mp3")).expect("delete"));
+        assert!(store.recent(10).expect("recent").is_empty());
     }
 
     #[test]

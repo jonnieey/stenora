@@ -327,15 +327,32 @@ pub fn run_db(args: DbArgs) -> Result<(), CliError> {
     let database = args
         .database
         .unwrap_or_else(|| config.behaviour.database.path.clone());
-    // Inspection must not rewrite an old database, and must work on a
-    // read-only file. Deleting is a mutation, so it opens read-write and
-    // migrates the file just as a playback session would. Only a missing
-    // database is created (with the fresh legacy schema).
-    let writes = matches!(&args.command, DbCommand::Delete { .. });
-    let mut store = if writes {
-        SqliteJobStore::open(&database)?
-    } else if database.exists() {
-        SqliteJobStore::open_read_only(&database)?
+    // Inspection never rewrites an already-readable database (and keeps
+    // working on read-only files). A database that still carries the
+    // pre-rename Fs3 job table — or any other shape the reader cannot
+    // query — is migrated first, including the Fs3 → Stenora rename; a
+    // missing database is created with the fresh legacy schema.
+    let delete = matches!(args.command, DbCommand::Delete { .. });
+    let inspection_readable = !delete
+        && database.exists()
+        && rusqlite::Connection::open_with_flags(
+            &database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .and_then(|connection| {
+            connection.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'Stenora'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+        })
+        .map(|count| count > 0)
+        .unwrap_or(false);
+    let mut store = if inspection_readable {
+        match SqliteJobStore::open_read_only(&database) {
+            Ok(store) => store,
+            Err(_) => SqliteJobStore::open(&database)?,
+        }
     } else {
         SqliteJobStore::open(&database)?
     };
