@@ -229,15 +229,22 @@ impl Silence {
         Millis::new(self.jump_ms)
     }
 
-    /// The position the reference seeks to for "previous/next silence".
+    /// The position "previous/next silence" and `silence-goto` seek to:
+    /// the registered (adjusted) start.
     ///
-    /// It subtracts the whole-second duration from the jump point, leaving a
-    /// guard before the silence so the first word is not clipped. Python's
-    /// `int()` truncates, so a 10.9-second gap subtracts 10 seconds.
+    /// `start_ms` already carries the one-second forward word-cutoff guard
+    /// from detection, so seeking there lands at/just inside the gap
+    /// (within 1 s of the raw boundary). Deriving the target as
+    /// `jump - int(duration)` instead lands 2 s before the registered
+    /// start: `duration` is the *raw* gap length while `jump` is the
+    /// *adjusted* end (raw end - 1 s); a raw 10.2-20.8 s gap registers
+    /// as 11/19 s and the old arithmetic gave 19 - int(10.6) = 9 s.
+    /// Legacy rows whose stored duration is the adjusted length already
+    /// satisfied `jump - duration == start`, so using `start` directly
+    /// fixes fresh rows (10.6 s vs 8 s adjusted) without changing legacy
+    /// landings.
     pub fn jump_target(&self) -> Millis {
-        let jump_seconds = (self.jump_ms / 1000.0) as i64;
-        let duration_seconds = (self.duration_ms / 1000.0) as i64;
-        Millis::new((jump_seconds - duration_seconds).max(0) as f64 * 1000.0)
+        self.start()
     }
 
     /// The whole second the reference uses as the automatic-skip lookup key.
@@ -623,17 +630,21 @@ mod tests {
     }
 
     #[test]
-    fn a_silence_jump_target_keeps_the_reference_guard_before_the_gap() {
+    fn a_silence_jump_target_lands_on_the_adjusted_start() {
         let silence = Silence::new(11_000.0, 19_000.0, 10_900.0);
-        // jump (19 s) - int(duration) (10 s) = 9 s, one second before the
-        // adjusted start at 11 s.
-        assert_eq!(silence.jump_target(), Millis::new(9_000.0));
+        // Arriving at `start` puts playback at/just inside the registered
+        // gap (the start already carries the +1 s word-cutoff guard).
+        // The old `jump - int(duration)` landed 2 s before it, e.g. 9 s,
+        // because `duration` is the raw gap while `jump` is the adjusted
+        // end (raw end - 1 s): raw 10.2-20.8 registers 11/19 and the old
+        // target was 19 - int(10.6) = 9 s.
+        assert_eq!(silence.jump_target(), Millis::new(11_000.0));
         assert_eq!(silence.start_seconds(), 11);
         assert_eq!(silence.start_text(), "00:11");
         assert_eq!(silence.end_text(), "00:19");
 
         let at_the_start = Silence::new(1_000.0, 2_000.0, 5_000.0);
-        assert_eq!(at_the_start.jump_target(), Millis::ZERO);
+        assert_eq!(at_the_start.jump_target(), Millis::new(1_000.0));
         assert_eq!(at_the_start.duration_text(), "5.000");
     }
 

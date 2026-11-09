@@ -1514,7 +1514,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 ),
             }]);
         };
-        self.seek(silence.start())
+        self.seek(silence.jump_target())
     }
 
     /// Enable or disable automatic silence skipping.
@@ -1891,10 +1891,12 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
 
     /// The position automatic skipping should move to for `position`, if any.
     ///
-    /// The reference keys its silence dictionary on the whole-second start
-    /// timestamp, so a gap is skipped when playback reaches its start second.
-    /// Seeking to the stored jump point (the adjusted end) cannot loop because
-    /// the start and end whole seconds are guaranteed to differ.
+    /// This shares the corrected target's trigger (`start_seconds`, i.e.
+    /// `jump_target()`'s whole second) but deliberately lands past the gap
+    /// on `jump()` (the adjusted end) — seeking to the start instead would
+    /// loop inside the silence. Issue 22's fix to prev/next/goto therefore
+    /// does not change this landing; it aligns the trigger with the same
+    /// corrected start instead of the old `jump - int(duration)` value.
     fn auto_skip_target(&self, position: Millis) -> Option<Millis> {
         if !self.silence_jump || self.state != PlaybackState::Playing {
             return None;
@@ -4163,7 +4165,7 @@ mod tests {
     }
 
     #[test]
-    fn previous_and_next_silence_seek_to_the_guarded_target() {
+    fn previous_and_next_silence_seek_to_the_registered_start() {
         let store = SharedJobStore::default();
         store.set_silences("/media/tone.flac", two_silences());
         let runner = SharedRunner::default();
@@ -4180,7 +4182,7 @@ mod tests {
         let previous = engine
             .handle(Command::Action(Action::PreviousSilence))
             .expect("previous");
-        assert_eq!(positions(&previous), vec![9_000.0]);
+        assert_eq!(positions(&previous), vec![11_000.0]);
 
         engine
             .handle(Command::Action(Action::Seek {
@@ -4190,7 +4192,7 @@ mod tests {
         let next = engine
             .handle(Command::Action(Action::NextSilence))
             .expect("next");
-        assert_eq!(positions(&next), vec![29_000.0]);
+        assert_eq!(positions(&next), vec![31_000.0]);
     }
 
     #[test]
@@ -4353,9 +4355,9 @@ mod tests {
             .expect("previous after end");
 
         assert!(states(&events).contains(&PlaybackState::Playing));
-        assert_eq!(positions(&events).last(), Some(&29_000.0));
+        assert_eq!(positions(&events).last(), Some(&31_000.0));
         assert_eq!(engine.status().state, PlaybackState::Playing);
-        assert_eq!(engine.status().position_ms, 29_000.0);
+        assert_eq!(engine.status().position_ms, 31_000.0);
     }
 
     #[test]
@@ -4380,6 +4382,38 @@ mod tests {
             matches!(&missing[..], [Event::Notice { message }] if message.contains("no silence 9")),
             "{missing:?}"
         );
+    }
+
+    #[test]
+    fn a_detection_derived_silence_lands_on_its_registered_start() {
+        // Raw ffmpeg gap 10.2-20.8 s (duration 10.6 s) registers as
+        // start 11 s / end 19 s. The old jump-int(duration) target was
+        // 9 s, 2 s before the registered start.
+        let store = SharedJobStore::default();
+        store.set_silences(
+            "/media/tone.flac",
+            vec![Silence::new(11_000.0, 19_000.0, 10_600.0)],
+        );
+        let runner = SharedRunner::default();
+        let mut engine = silence_engine(&store, &runner);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::Seek {
+                position: Millis::ZERO,
+            }))
+            .expect("position");
+
+        let next = engine
+            .handle(Command::Action(Action::NextSilence))
+            .expect("next");
+        assert_eq!(positions(&next), vec![11_000.0]);
+
+        let goto = engine
+            .handle(Command::Action(Action::JumpToSilence { index: 1 }))
+            .expect("goto");
+        assert_eq!(positions(&goto), vec![11_000.0]);
     }
 
     #[test]
