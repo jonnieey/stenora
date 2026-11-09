@@ -399,7 +399,8 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
             client_id,
             name,
             detached,
-        } => format!("deleted client #{client_id} {name} (detached {detached})"),
+            detached_recents,
+        } => format!("deleted client #{client_id} {name} (detached {detached}, {detached_recents} recent(s))"),
         Event::Status { status } => status_line(status),
     };
     write_line(&line)

@@ -1847,3 +1847,98 @@ fn client_assign_palette_and_c_key_cycle_assign_and_unassign() {
     super::refresh_lists(&mut engine, &mut app, true).expect("refresh");
     assert_eq!(app.panels.queue[2].client_id, 0);
 }
+
+#[test]
+fn reopening_via_recent_restores_the_recorded_client() {
+    use crate::engine::{Command, Engine, EngineSettings};
+    use crate::player::{FakePlayer, PlayerEvent};
+    use crate::store::SqliteJobStore;
+    use crate::time::Millis;
+
+    let directory = tempfile::TempDir::new().expect("temp dir");
+    let path = directory.path().join("stenora.db");
+    let store = SqliteJobStore::open(&path).expect("store");
+    let mut engine = Engine::with_jobs(
+        FakePlayer::new(),
+        100,
+        store,
+        crate::clock::SystemClock::new(),
+        EngineSettings {
+            recent_max: 50,
+            ..EngineSettings::default()
+        },
+    );
+    engine.set_style_store(Box::new(SqliteJobStore::open(&path).expect("style store")));
+    engine
+        .handle(Command::AddClient {
+            name: "Acme".to_string(),
+        })
+        .expect("add client");
+    let file = PathBuf::from("/media/tone.flac");
+    engine
+        .handle(Command::AssignClient {
+            client: "Acme".to_string(),
+            files: vec![file.clone()],
+        })
+        .expect("assign");
+    engine.handle(Command::Open(file.clone())).expect("open");
+    engine
+        .handle(Command::Action(crate::action::Action::Seek {
+            position: Millis::new(65_000.0),
+        }))
+        .expect("seek");
+    engine.handle(Command::Close).expect("close");
+
+    // Reopen via Recent: the resumed job must carry the recorded client so
+    // :stamps resolves through it.
+    let recents = engine.handle(Command::Recent).expect("recent");
+    let entry = match &recents[0] {
+        crate::engine::Event::Recent { entries } => entries
+            .iter()
+            .find(|entry| entry.filename == file)
+            .cloned()
+            .expect("recent entry"),
+        other => panic!("expected Recent: {other:?}"),
+    };
+    assert_eq!(entry.client_id, 1, "recent must carry the play-time client");
+
+    let mut reopened = Engine::with_jobs(
+        FakePlayer::new(),
+        100,
+        SqliteJobStore::open(&path).expect("reopen store"),
+        crate::clock::SystemClock::new(),
+        EngineSettings {
+            recent_max: 50,
+            ..EngineSettings::default()
+        },
+    );
+    reopened.set_style_store(Box::new(SqliteJobStore::open(&path).expect("style store")));
+    let mut app = base_app();
+    app.apply_event(&crate::engine::Event::Recent {
+        entries: vec![entry.clone()],
+    });
+    app.apply_events(&reopened.handle(Command::Clients).expect("clients"));
+    app.focus(crate::tui::app::Pane::Recent);
+    app.panels.recent_selected = 0;
+    super::activate_pane(&mut reopened, &mut app).expect("activate recent");
+
+    assert_eq!(
+        reopened.current_job_settings().map(|settings| settings.client_id),
+        Some(1),
+        "resume must set the job's client from the recent row"
+    );
+    // A fresh Styles view (what :stamps shows) must resolve with the client.
+    app.open_stamps(crate::style::StampKind::Standard);
+    super::open_file(&mut reopened, &mut app, file.clone()).expect("reopen noop");
+    let styles = reopened
+        .handle(Command::Styles {
+            kind: crate::style::StampKind::Standard,
+        })
+        .expect("styles");
+    let crate::engine::Event::Styles { view } = &styles[0] else {
+        panic!("expected Styles: {styles:?}");
+    };
+    assert_eq!(view.client.as_ref().map(|client| client.client_id), Some(1));
+    app.apply_event(&styles[0].clone());
+    assert_eq!(app.current_client.as_ref().map(|client| client.client_id), Some(1));
+}

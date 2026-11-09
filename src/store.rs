@@ -30,13 +30,14 @@ use crate::timestamp::StampStyle;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The schema version this build understands.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_V1: &str = include_str!("schema.sql");
 const SCHEMA_V2: &str = include_str!("schema_v2.sql");
 const SCHEMA_V3: &str = include_str!("schema_v3.sql");
 const SCHEMA_V4: &str = include_str!("schema_v4.sql");
 const SCHEMA_V5: &str = include_str!("schema_v5.sql");
+const SCHEMA_V6: &str = include_str!("schema_v6.sql");
 
 /// Columns the reference adds with `ALTER TABLE` on older databases. A fresh
 /// database already has them; this keeps a 6.0/8.0-era file readable.
@@ -284,8 +285,16 @@ impl StyleAdminStore for SqliteJobStore {
                 "cannot delete style 0 or the generated default; only custom styles (Style_id > 0) can be deleted",
             ));
         }
-        let deleted = self
-            .conn
+        // Reset every client column pointing at the deleted id to style 0 in
+        // the same transaction, so no client column dangles at a missing id.
+        // `Unclearends` reads the Unclear column, so both types reset it.
+        let transaction = self.conn.transaction().map_err(Self::error)?;
+        let column = style_type.client_column();
+        let sql = format!("UPDATE Clients SET {column} = 0 WHERE {column} = ?1");
+        transaction
+            .execute(&sql, [style_id])
+            .map_err(Self::error)?;
+        let deleted = transaction
             .execute(
                 "DELETE FROM TimeStampStyles WHERE Style_type = ?1 AND Style_id = ?2",
                 rusqlite::params![style_type.as_str(), style_id],
@@ -296,6 +305,7 @@ impl StyleAdminStore for SqliteJobStore {
                 "style {style_type} #{style_id} not found"
             )));
         }
+        transaction.commit().map_err(Self::error)?;
         Ok(())
     }
 
@@ -392,15 +402,28 @@ impl StyleAdminStore for SqliteJobStore {
         }
     }
 
-    fn delete_client(&mut self, client_id: i64) -> Result<usize, StoreError> {
+    fn delete_client(&mut self, client_id: i64) -> Result<(usize, usize), StoreError> {
         let transaction = self.conn.transaction().map_err(Self::error)?;
         // Detach jobs first: Stenora.Client_id -> NULL. Style rows stay.
-        let detached = transaction
+        let detached_jobs = transaction
             .execute(
                 "UPDATE Stenora SET Client_id = NULL WHERE Client_id = ?1",
                 [client_id],
             )
             .map_err(Self::error)?;
+        // Detach recents recorded with this client: Recent.client_id -> NULL.
+        // Guarded so a pre-v6 read-only-shaped layout without the column
+        // still deletes the client instead of failing the open.
+        let detached_recents = if Self::row_has_column_in(&transaction, "Recent", "client_id") {
+            transaction
+                .execute(
+                    "UPDATE Recent SET client_id = NULL WHERE client_id = ?1",
+                    [client_id],
+                )
+                .map_err(Self::error)?
+        } else {
+            0
+        };
         let deleted = transaction
             .execute("DELETE FROM Clients WHERE Client_id = ?1", [client_id])
             .map_err(Self::error)?;
@@ -408,7 +431,7 @@ impl StyleAdminStore for SqliteJobStore {
             return Err(StoreError::new(format!("client #{client_id} not found")));
         }
         transaction.commit().map_err(Self::error)?;
-        Ok(detached)
+        Ok((detached_jobs, detached_recents))
     }
 
     fn resolve_client(&self, token: &str) -> Result<Option<i64>, StoreError> {
@@ -463,6 +486,20 @@ impl SqliteJobStore {
 
     fn is_unique_violation(error: &rusqlite::Error) -> bool {
         error.to_string().to_ascii_lowercase().contains("unique")
+    }
+
+    /// Whether `table` carries `column` (for read-only opens of pre-v6 DBs).
+    fn row_has_column(conn: &Connection, table: &str, column: &str) -> bool {
+        Self::row_has_column_in(conn, table, column)
+    }
+
+    fn row_has_column_in(conn: &Connection, table: &str, column: &str) -> bool {
+        let sql = "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2";
+        conn.query_row(sql, rusqlite::params![table, column], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+            > 0
     }
 }
 
@@ -666,10 +703,13 @@ impl JobStore for SqliteJobStore {
                 rusqlite::params![key, uri, entry.position],
             )
             .map_err(Self::error)?;
+        // The row is stamped with the job's client at play time (0/unassigned
+        // stays NULL); a later reassignment keeps this value until replay.
+        let client_id_param = (entry.client_id != 0).then_some(entry.client_id);
         transaction
             .execute(
-                "INSERT INTO Recent (Filename, TimeStamp, Icon) VALUES (?1, ?2, ?3)",
-                rusqlite::params![key, entry.position, entry.icon],
+                "INSERT INTO Recent (Filename, TimeStamp, Icon, client_id) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![key, entry.position, entry.icon, client_id_param],
             )
             .map_err(Self::error)?;
         let limit = i64::try_from(max_entries).unwrap_or(i64::MAX);
@@ -685,28 +725,33 @@ impl JobStore for SqliteJobStore {
 
     fn recent(&self, limit: usize) -> Result<Vec<RecentEntry>, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut statement = self
-            .conn
-            .prepare_cached(
-                "SELECT r.Filename, r.TimeStamp, r.Icon, \
-                        (SELECT COALESCE(f.Client_id, 0) FROM Stenora f \
-                           WHERE f.AudioFile = r.Filename \
-                              OR f.AudioFile = CASE \
-                                   WHEN r.Filename LIKE 'file://%' \
-                                   THEN substr(r.Filename, 8) \
-                                   ELSE 'file://' || r.Filename \
-                                 END \
-                           LIMIT 1) \
-                  FROM Recent r ORDER BY r.rowid DESC LIMIT ?1",
+        // `Recent.client_id` is the recorded client at play time, not a live
+        // join with `Stenora`. Old rows (NULL) resume unassigned. A database
+        // opened read-only without the v6 column (pre-migration) still lists
+        // recents as unassigned instead of failing.
+        let (sql, has_column) = if Self::row_has_column(&self.conn, "Recent", "client_id") {
+            (
+                "SELECT Filename, TimeStamp, Icon, client_id FROM Recent ORDER BY rowid DESC LIMIT ?1",
+                true,
             )
-            .map_err(Self::error)?;
+        } else {
+            (
+                "SELECT Filename, TimeStamp, Icon, NULL FROM Recent ORDER BY rowid DESC LIMIT ?1",
+                false,
+            )
+        };
+        let mut statement = self.conn.prepare_cached(sql).map_err(Self::error)?;
         let rows = statement
             .query_map([limit], |row| {
                 Ok(RecentEntry {
                     filename: PathBuf::from(value_string(row, 0)),
                     position: value_string(row, 1),
                     icon: value_string(row, 2),
-                    client_id: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    client_id: if has_column {
+                        row.get::<_, Option<i64>>(3)?.unwrap_or(0)
+                    } else {
+                        0
+                    },
                 })
             })
             .map_err(Self::error)?
@@ -1288,6 +1333,9 @@ fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     if version < 5 {
         apply_schema_v5(&transaction)?;
     }
+    if version < 6 {
+        apply_schema_v6(&transaction)?;
+    }
     transaction
         .pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(SqliteJobStore::error)?;
@@ -1328,6 +1376,36 @@ fn apply_schema_v5(transaction: &Connection) -> Result<(), StoreError> {
     drop(statement);
     transaction
         .execute_batch(SCHEMA_V5)
+        .map_err(SqliteJobStore::error)?;
+    Ok(())
+}
+
+/// Apply the v6 `Recent.client_id` column. Guarded like v5: a database
+/// without a `Recent` table (or one that already has the column) still
+/// opens; old rows read NULL and resume unassigned.
+fn apply_schema_v6(transaction: &Connection) -> Result<(), StoreError> {
+    let has_recent: i64 = transaction
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'Recent'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(SqliteJobStore::error)?;
+    if has_recent == 0 {
+        return Ok(());
+    }
+    let has_column: i64 = transaction
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('Recent') WHERE name = 'client_id'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(SqliteJobStore::error)?;
+    if has_column > 0 {
+        return Ok(());
+    }
+    transaction
+        .execute_batch(SCHEMA_V6)
         .map_err(SqliteJobStore::error)?;
     Ok(())
 }
@@ -1636,8 +1714,24 @@ mod tests {
         let fresh = schema_shape(&store.conn);
         let legacy = schema_shape(&fixture);
         for (table, columns) in &legacy {
+            if table == "Recent" {
+                // v6 adds Recent.client_id; the legacy fixture stays 3-column.
+                let mut expected = columns.clone();
+                expected.push("client_id".to_string());
+                assert_eq!(fresh.get(table), Some(&expected), "{table} changed");
+                continue;
+            }
             assert_eq!(fresh.get(table), Some(columns), "{table} changed");
         }
+        assert_eq!(
+            fresh.get("Recent"),
+            Some(&vec![
+                "Filename".to_string(),
+                "TimeStamp".to_string(),
+                "Icon".to_string(),
+                "client_id".to_string()
+            ])
+        );
         // The monitoring (v2) and peaks (v3) tables are deliberate additions;
         // the legacy fixture stays a pure 8.6.0 layout.
         assert_eq!(
@@ -2567,8 +2661,9 @@ mod tests {
             store.save_job(&job).expect("job");
         }
 
-        let detached = store.delete_client(client).expect("delete");
+        let (detached, detached_recents) = store.delete_client(client).expect("delete");
         assert_eq!(detached, 2);
+        assert_eq!(detached_recents, 0);
         assert!(store.list_clients().expect("list").is_empty());
         for audio in ["/media/one.flac", "/media/two.flac"] {
             let job = store.job(Path::new(audio)).expect("job").expect("exists");
@@ -2670,9 +2765,11 @@ mod tests {
         store
             .assign_client_to_job(client, Path::new("/media/song.mp3"))
             .expect("assign");
-        store
-            .record_recent(&RecentEntry::new(Path::new("/media/song.mp3"), "00:00"), 10)
-            .expect("recent");
+        // Record at play time: the recent row is stamped with the job's
+        // client, not recomputed at read time.
+        let mut entry = RecentEntry::new(Path::new("/media/song.mp3"), "00:00");
+        entry.client_id = client;
+        store.record_recent(&entry, 10).expect("recent");
         store
             .add_to_queue(Path::new("/media/song.mp3"))
             .expect("queue");
@@ -2685,11 +2782,16 @@ mod tests {
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].client_id, client);
 
+        // The queue is a live join, the recent a recorded value.
         store
             .unassign_job(Path::new("/media/song.mp3"))
             .expect("unassign");
         assert_eq!(store.queue().expect("queue")[0].client_id, 0);
-        assert_eq!(store.recent(10).expect("recent")[0].client_id, 0);
+        assert_eq!(
+            store.recent(10).expect("recent")[0].client_id,
+            client,
+            "the recorded value persists until the file plays again"
+        );
     }
 
     #[test]
@@ -2726,5 +2828,199 @@ mod tests {
             error.to_string().contains("newer than this build"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_fresh_database_has_recent_client_id_column() {
+        let (_directory, path) = database();
+        let store = SqliteJobStore::open(&path).expect("open");
+        let shape = schema_shape(&store.conn);
+        assert_eq!(
+            shape.get("Recent"),
+            Some(&vec![
+                "Filename".to_string(),
+                "TimeStamp".to_string(),
+                "Icon".to_string(),
+                "client_id".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn a_legacy_database_without_recent_client_id_migrates_and_old_rows_read_unassigned() {
+        let (_directory, path) = database();
+        let legacy = Connection::open(&path).expect("legacy db");
+        // v5-shaped: Recent(Filename, TimeStamp, Icon), no client_id.
+        legacy
+            .execute_batch(
+                "CREATE TABLE Stenora (AudioFile CHAR(150) PRIMARY KEY NOT NULL, \
+                                      Start_date INT DEFAULT CURRENT_DATE, \
+                                      Last_date INT DEFAULT CURRENT_DATE, \
+                                      Run_time INT, Work_time NUMERIC, Pause INT, \
+                                      Jump_fwd INT, Jump_bwd INT, Time_stamp INT, \
+                                      Level NUMERIC, Client_id INT, Rate INT DEFAULT 0, \
+                                      Status INT DEFAULT 0, InvoiceNo INT DEFAULT 0); \
+                 CREATE TABLE Clients (Client_id INT PRIMARY KEY NOT NULL, \
+                                        Client_name TEXT NOT NULL, \
+                                        Timestamp_style INT, Unclear_style INT, \
+                                        User1_style INT, User2_style INT, User3_style INT, \
+                                        Doc_format TEXT DEFAULT ''); \
+                 CREATE TABLE Invoices (InvoiceNo INT PRIMARY KEY DEFAULT 10000, \
+                                        Doc_Tablename TEXT, Doc_Cell TEXT, Calc_Cell TEXT, \
+                                        Inv_name TEXT, Inv_addr1 TEXT, Inv_addr2 TEXT, \
+                                        Inv_addr3 TEXT, Inv_addr4 TEXT, Inv_postcode TEXT, \
+                                        Inv_Pay_days INT); \
+                 CREATE TABLE Recent (Filename TEXT, TimeStamp TEXT, Icon TEXT); \
+                 CREATE TABLE Queue (Filename TEXT); \
+                 CREATE TABLE TimeStampStyles (Style_type CHAR NOT NULL, \
+                                               Style_id INTEGER NOT NULL, \
+                                               Stamp_prefix CHAR, Stamp_suffix CHAR, \
+                                               PRIMARY KEY (Style_type, Style_id)); \
+                 INSERT INTO Clients (Client_id, Client_name) VALUES (1, 'Acme'); \
+                 INSERT INTO Stenora (AudioFile, Client_id) VALUES ('/old/job.mp3', 1); \
+                 INSERT INTO Recent (Filename, TimeStamp, Icon) \
+                 VALUES ('/old/job.mp3', '00:00', 'audio'); \
+                 PRAGMA user_version = 5;",
+            )
+            .expect("legacy rows");
+        drop(legacy);
+
+        let store = match SqliteJobStore::open(&path) {
+            Ok(store) => store,
+            Err(error) => panic!("legacy DB must migrate: {error}"),
+        };
+        let version: i64 = store
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let entries = store.recent(10).expect("recent after migration");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].client_id, 0, "old recents resume with no client");
+        // The old job row is untouched: it still points at client 1, but the
+        // recent does not recompute it at read time.
+        let job = store.job(Path::new("/old/job.mp3")).expect("job").expect("exists");
+        assert_eq!(job.client_id, 1);
+    }
+
+    #[test]
+    fn record_recent_stamps_the_client_and_unassigned_stays_null() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let client = store.add_client("Acme").expect("add");
+
+        let mut assigned = RecentEntry::new(Path::new("/media/a.flac"), "00:00");
+        assigned.client_id = client;
+        store.record_recent(&assigned, 10).expect("assigned");
+
+        let unassigned = RecentEntry::new(Path::new("/media/b.flac"), "00:00");
+        store.record_recent(&unassigned, 10).expect("unassigned");
+
+        let raw: i64 = store
+            .conn
+            .query_row(
+                "SELECT client_id FROM Recent WHERE Filename = '/media/a.flac'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("raw assigned client");
+        assert_eq!(raw, client);
+        let is_null: i64 = store
+            .conn
+            .query_row(
+                "SELECT client_id IS NULL FROM Recent WHERE Filename = '/media/b.flac'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("raw unassigned client");
+        assert_eq!(is_null, 1, "0/unassigned stays SQL NULL");
+
+        let entries = store.recent(10).expect("recent");
+        assert_eq!(entries.len(), 2);
+    }
+
+    #[test]
+    fn delete_client_detaches_jobs_and_recents_in_one_transaction() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let client = store.add_client("Acme").expect("add");
+        for audio in ["/media/one.flac", "/media/two.flac"] {
+            let mut job = Job::new(PathBuf::from(audio));
+            job.client_id = client;
+            store.save_job(&job).expect("job");
+            let mut entry = RecentEntry::new(Path::new(audio), "00:00");
+            entry.client_id = client;
+            store.record_recent(&entry, 10).expect("recent");
+        }
+        let mut other = Job::new(PathBuf::from("/media/other.flac"));
+        store.save_job(&other).expect("other job");
+        let mut other_recent = RecentEntry::new(Path::new("/media/other.flac"), "00:00");
+        other_recent.client_id = 0;
+        store.record_recent(&other_recent, 10).expect("other recent");
+
+        let (detached_jobs, detached_recents) = store.delete_client(client).expect("delete");
+        assert_eq!(detached_jobs, 2);
+        assert_eq!(detached_recents, 2);
+        for audio in ["/media/one.flac", "/media/two.flac"] {
+            assert_eq!(
+                store.job(Path::new(audio)).expect("job").expect("exists").client_id,
+                0
+            );
+        }
+        for entry in store.recent(10).expect("recent") {
+            assert_eq!(entry.client_id, 0, "recent detaches to NULL/unassigned");
+        }
+    }
+
+    #[test]
+    fn delete_style_resets_the_client_column_to_zero_in_the_same_transaction() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let client = store.add_client("Acme").expect("add");
+        let style_id = store
+            .create_style(StyleType::Timestamp, &stamp_style("(C "))
+            .expect("create");
+        store
+            .assign_client_style(client, StyleType::Timestamp, style_id)
+            .expect("assign");
+        let before = crate::style::resolve_style(
+            &store,
+            StyleType::Timestamp,
+            0,
+            Some(client),
+        )
+        .expect("resolve before");
+        assert_eq!(before.style_id, Some(style_id));
+
+        store
+            .delete_style(StyleType::Timestamp, style_id)
+            .expect("delete");
+
+        let column: i64 = store
+            .conn
+            .query_row(
+                "SELECT Timestamp_style FROM Clients WHERE Client_id = ?1",
+                [client],
+                |row| row.get(0),
+            )
+            .expect("client column");
+        assert_eq!(column, 0, "deleting a style resets the client column to 0");
+
+        let after = crate::style::resolve_style(
+            &store,
+            StyleType::Timestamp,
+            0,
+            Some(client),
+        )
+        .expect("resolve after");
+        assert_eq!(after.resolved_from, crate::style::ResolvedFrom::GeneratedDefault);
+        assert!(after.fallbacks.iter().any(|fallback| matches!(
+            fallback,
+            crate::style::Fallback::ClientStyleMissing {
+                style_id: 0,
+                ..
+            }
+        )), "the reset resolves through the silent fallback path: {:?}", after.fallbacks);
     }
 }

@@ -517,8 +517,9 @@ pub trait StyleAdminStore: StyleStore {
     fn rename_client(&mut self, client_id: i64, name: &str) -> Result<(), StoreError>;
 
     /// Delete a client, detaching its jobs (`Stenora.Client_id -> NULL`) and
-    /// leaving all style rows untouched. Returns how many jobs were detached.
-    fn delete_client(&mut self, client_id: i64) -> Result<usize, StoreError>;
+    /// its recents (`Recent.client_id -> NULL`) and leaving all style rows
+    /// untouched. Returns the detached `(jobs, recents)` counts.
+    fn delete_client(&mut self, client_id: i64) -> Result<(usize, usize), StoreError>;
 
     /// Resolve a CLI/TUI token to a client id: number-first, so a numeric
     /// token tries `Client_id` and falls back to the exact (trimmed) name.

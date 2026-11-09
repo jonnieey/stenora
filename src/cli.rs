@@ -623,10 +623,13 @@ pub fn run_client(args: ClientArgs) -> Result<(), CliError> {
                 .find(|client| client.client_id == id)
                 .map(|client| client.name)
                 .unwrap_or_default();
-            let detached = store.delete_client(id)?;
+            let (detached, detached_recents) = store.delete_client(id)?;
             println!("deleted client #{id} {name}");
             if detached > 0 {
                 println!("detached {detached} job(s)");
+            }
+            if detached_recents > 0 {
+                println!("detached {detached_recents} recent(s)");
             }
             Ok(())
         }

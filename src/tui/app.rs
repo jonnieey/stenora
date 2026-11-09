@@ -735,6 +735,7 @@ impl App {
                 client_id,
                 name,
                 detached,
+                detached_recents,
             } => {
                 if self
                     .current_client
@@ -754,7 +755,7 @@ impl App {
                     }
                 }
                 self.push_message(format!(
-                    "deleted client #{client_id} {name} (detached {detached})"
+                    "deleted client #{client_id} {name} (detached {detached}, {detached_recents} recent(s))"
                 ));
             }
             Event::ClientAssigned {

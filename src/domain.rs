@@ -316,9 +316,9 @@ pub struct RecentEntry {
     pub position: String,
     /// `audio` or `video`, matching the reference's icon categories.
     pub icon: String,
-    /// The job's `Stenora.Client_id` at read time (`0` = unassigned, SQL
-    /// `NULL`). `Recent` itself carries no client column (#31); this is a
-    /// read-time join so rows can show the owner's chip.
+    /// `Recent.client_id` stamped at play time (`0` = unassigned, SQL
+    /// `NULL`). Old rows are NULL and resume unassigned; a file reassigned
+    /// after recording keeps this value until it plays again.
     #[serde(default)]
     pub client_id: i64,
 }

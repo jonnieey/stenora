@@ -236,11 +236,13 @@ pub enum Event {
     ClientAdded { client_id: i64, name: String },
     /// A client was renamed.
     ClientRenamed { client_id: i64, name: String },
-    /// A client was deleted; `detached` jobs now have a NULL client.
+    /// A client was deleted; `detached` jobs and `detached_recents` recents
+    /// now have a NULL client.
     ClientDeleted {
         client_id: i64,
         name: String,
         detached: usize,
+        detached_recents: usize,
     },
     /// One file was assigned to a client.
     ClientAssigned {
@@ -835,7 +837,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             store.delete_client(client_id)
         };
         match deleted {
-            Ok(detached) => {
+            Ok((detached, detached_recents)) => {
                 // Keep the in-memory record in step with the detached row so
                 // style resolution and the stamps title fall through.
                 if let Some(session) = self.job.as_mut() {
@@ -847,6 +849,7 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                     client_id,
                     name,
                     detached,
+                    detached_recents,
                 }];
                 events.extend(self.clients_view()?);
                 Ok(events)
@@ -1212,10 +1215,9 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         let record = session.record.clone();
 
         self.store.save_job(&record)?;
-        self.store.record_recent(
-            &RecentEntry::new(&record.audio_file, "00:00"),
-            self.settings.recent_max,
-        )?;
+        let mut recent = RecentEntry::new(&record.audio_file, "00:00");
+        recent.client_id = record.client_id;
+        self.store.record_recent(&recent, self.settings.recent_max)?;
         if let Some(session) = self.job.as_mut() {
             session.persisted = true;
         }
@@ -1288,13 +1290,12 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         // positions that truncate to `00:00`; that replaces the opening entry
         // rather than adding a duplicate.
         if position.as_f64() > 0.0 {
-            self.store.record_recent(
-                &RecentEntry::new(
-                    &record.audio_file,
-                    format_resume(position, self.settings.resume_display),
-                ),
-                self.settings.recent_max,
-            )?;
+            let mut recent = RecentEntry::new(
+                &record.audio_file,
+                format_resume(position, self.settings.resume_display),
+            );
+            recent.client_id = record.client_id;
+            self.store.record_recent(&recent, self.settings.recent_max)?;
         }
 
         let session = self.job.as_mut().expect("checked above");
@@ -4026,6 +4027,40 @@ mod tests {
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].position, "02:05");
         assert_eq!(recent[1].position, "00:00");
+    }
+
+    #[test]
+    fn playing_an_assigned_file_stamps_the_recent_with_its_client() {
+        let store = SharedJobStore::default();
+        let clock = FakeClock::new(0);
+        // Pre-seed an assigned job so the open loads its client.
+        let mut job = Job::new(PathBuf::from("/media/tone.flac"));
+        job.client_id = 7;
+        job.status = JobStatus::InProgress;
+        store.0.borrow_mut().jobs.insert(job.audio_file.clone(), job);
+        let mut engine = tracked(&store, &clock, 50);
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::Seek {
+                position: Millis::new(65_000.0),
+            }))
+            .expect("seek");
+        engine.handle(Command::Action(Action::Stop)).expect("stop");
+
+        let recent = store.recent();
+        assert!(!recent.is_empty());
+        assert!(
+            recent.iter().all(|entry| entry.client_id == 7),
+            "recent rows must carry the play-time client: {recent:?}"
+        );
+        assert_eq!(
+            engine
+                .current_job_settings()
+                .map(|settings| settings.client_id),
+            Some(7)
+        );
     }
 
     #[test]

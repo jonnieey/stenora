@@ -21,7 +21,7 @@ pub use stamps::{StampForm, StampsOverlay};
 
 use std::io::{self, Stdout};
 use std::panic;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crossterm::cursor::{Hide, Show};
@@ -462,6 +462,49 @@ fn open_file<P: Player, S: JobStore, C: Clock>(
     Ok(())
 }
 
+/// Resume the client recorded with a recent entry.
+///
+/// The recent row was stamped at play time; it wins over the current
+/// `Stenora` assignment. A NULL/unassigned entry resumes unassigned, and a
+/// recorded id that no longer exists also resumes unassigned (the row is
+/// left as-is). Styles then resolve with the restored client.
+fn resume_client_from_recent<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+    path: &Path,
+    recorded: i64,
+) -> Result<(), TuiError> {
+    // Refresh the client list so the dangling check is current.
+    if let Ok(events) = engine.handle(Command::Clients) {
+        app.apply_events(&events);
+    }
+    let exists = recorded != 0 && app.clients.iter().any(|client| client.client_id == recorded);
+    let current = engine
+        .current_job_settings()
+        .map(|settings| settings.client_id)
+        .unwrap_or(0);
+    if exists {
+        if current != recorded {
+            match engine.handle(Command::AssignClient {
+                client: recorded.to_string(),
+                files: vec![path.to_path_buf()],
+            }) {
+                Ok(events) => app.apply_events(&events),
+                Err(error) => app.report_error(error.to_string()),
+            }
+        }
+    } else if current != 0 {
+        match engine.handle(Command::UnassignJobs {
+            files: vec![path.to_path_buf()],
+        }) {
+            Ok(events) => app.apply_events(&events),
+            Err(error) => app.report_error(error.to_string()),
+        }
+    }
+    refresh_lists(engine, app, true)?;
+    Ok(())
+}
+
 fn refresh_lists<P: Player, S: JobStore, C: Clock>(
     engine: &mut Engine<P, S, C>,
     app: &mut App,
@@ -525,7 +568,10 @@ fn activate_pane<P: Player, S: JobStore, C: Clock>(
         Pane::Recent => {
             if let Some(entry) = app.selected_recent().cloned() {
                 let resume = parse_position(&entry.position).ok();
-                open_file(engine, app, entry.filename)?;
+                let target = entry.filename.clone();
+                let recorded_client = entry.client_id;
+                open_file(engine, app, target.clone())?;
+                resume_client_from_recent(engine, app, &target, recorded_client)?;
                 if let Some(position) = resume {
                     dispatch_action(engine, app, Action::Seek { position })?;
                 }
