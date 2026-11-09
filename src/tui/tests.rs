@@ -1315,11 +1315,69 @@ fn the_stamps_overlay_shows_the_resolved_format() {
 }
 
 #[test]
+fn space_cycles_colours_through_the_normalized_key() {
+    use crate::engine::Engine;
+    use crate::player::FakePlayer;
+
+    // The terminal normalizes space to KeyKind::Space (keymap::Key::from_event),
+    // so the form must cycle on that kind, not Char(' ').
+    let mut engine = Engine::new(FakePlayer::new(), 100);
+    let mut app = stamped_app();
+    app.open_stamps(crate::style::StampKind::Standard);
+    {
+        let form = app.stamp_form.as_mut().expect("form");
+        form.focus = 8; // Text colour
+        form.values[8] = String::new();
+    }
+    super::handle_stamp_form_key(
+        &mut engine,
+        &mut app,
+        crate::keymap::Key::plain(KeyKind::Space),
+    )
+    .expect("space");
+    assert_eq!(
+        app.stamp_form.as_ref().expect("form").values[8],
+        "#FFFFFF",
+        "space must land on the first preset"
+    );
+    super::handle_stamp_form_key(
+        &mut engine,
+        &mut app,
+        crate::keymap::Key::plain(KeyKind::Space),
+    )
+    .expect("space");
+    assert_eq!(
+        app.stamp_form.as_ref().expect("form").values[8],
+        "#000000",
+        "second space cycles to the next preset"
+    );
+
+    // Typing a space inside a text field (editing) inserts a space, too,
+    // because the normalized key is KeyKind::Space there as well.
+    {
+        let form = app.stamp_form.as_mut().expect("form");
+        form.focus = 6; // Font
+        form.values[6] = String::new();
+        form.begin_edit();
+    }
+    super::handle_stamp_form_key(
+        &mut engine,
+        &mut app,
+        crate::keymap::Key::plain(KeyKind::Space),
+    )
+    .expect("space in edit");
+    assert_eq!(
+        app.stamp_form.as_ref().expect("form").edit_buffer,
+        " ",
+        "space while editing must insert a space"
+    );
+}
+
+#[test]
 fn the_stamp_form_names_invalid_fields_and_saves_valid_ones() {
     let mut app = stamped_app();
     app.open_stamps(crate::style::StampKind::Standard);
     assert!(app.stamp_form.is_some(), "open_stamps builds the form");
-
     let mut form = app.stamp_form.clone().expect("form");
     form.values[2] = "::".to_string();
     let error = form.validate().expect_err("delimiter must be 1 char");

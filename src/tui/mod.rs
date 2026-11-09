@@ -851,6 +851,13 @@ fn handle_stamp_form_key<P: Player, S: JobStore, C: Clock>(
                 }
                 app.dirty = true;
             }
+            // Space normalizes to KeyKind::Space (keymap::Key::from_event).
+            KeyKind::Space if plain => {
+                if let Some(form) = app.stamp_form.as_mut() {
+                    form.edit_buffer.push(' ');
+                }
+                app.dirty = true;
+            }
             _ => {}
         }
         return Ok(());
@@ -913,7 +920,7 @@ fn handle_stamp_form_key<P: Player, S: JobStore, C: Clock>(
                 app.dirty = true;
             }
         }
-        KeyKind::Char(' ') if plain => {
+        KeyKind::Char(' ') | KeyKind::Space if plain => {
             if let Some(form) = app.stamp_form.as_mut() {
                 form.cycle_reference_value();
             }
