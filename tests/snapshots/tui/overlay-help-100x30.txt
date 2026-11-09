@@ -1,7 +1,7 @@
   1 Tran╭ Keyboard ────────────────────────────────────────────────────────────────────────╮ORMAL ▾
 ────────│ TABS                                                                             │────────
 ╭───────│   1 / 2 / 3 / 4        Transcription · Files · Settings · About                  │───────╮
-│ ▤ inte│   gt / gT              next / previous tab                                       │       │
+│ ▤ inte│   gt / gT              next / previous tab                                       │ult ▾  │
 │  ▶   ▮│   click the header     every tab is also a footer and palette action             │  2.6% │
 │▁  ┃   │                                                                                  │   ▁▃▅▆│
 │█▇▆┃▃▃▃│ WORKSPACE                                                                        │▃▄▇████│

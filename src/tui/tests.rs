@@ -129,6 +129,27 @@ fn playing_screen_renders_at_80x24() {
 }
 
 #[test]
+fn the_eq_preset_chip_is_visible_at_narrow_widths() {
+    // Regression: the EQ chip sat last in the deck's drop-if-it-does-not-fit
+    // control chain, so it disappeared at ordinary (80-column) widths.
+    for (width, height) in [(80, 24), (100, 30), (160, 48)] {
+        let mut app = playing_app();
+        app.view.eq_preset = "Telephone".to_string();
+        let screen = render(&app, width, height);
+        assert!(
+            screen.contains("EQ: Telephone"),
+            "EQ chip must show at {width}x{height}\n{screen}"
+        );
+        // Exactly one chip: it must not be duplicated on the control row.
+        assert_eq!(
+            screen.matches("EQ: Telephone").count(),
+            1,
+            "EQ chip shown once at {width}x{height}\n{screen}"
+        );
+    }
+}
+
+#[test]
 fn paused_screen_renders_at_80x24() {
     let app = paused_app();
     let screen = render(&app, 80, 24);

@@ -295,10 +295,23 @@ fn draw_deck(f: &mut Frame, app: &mut App, area: Rect) {
     ])
     .areas(inner);
 
-    // file path
+    // file path, with the EQ preset chip on the same row.
+    //
+    // The control row below drops chips that do not fit (silence, speed,
+    // volume, loop), so a preset chip placed there — last in the chain —
+    // vanished on ordinary terminal widths. The path row is mostly empty
+    // on the right, so the EQ chip lives there and survives narrow decks.
+    let eq_txt = format!(" EQ: {} ▾ ", shorten(&app.view.eq_preset, 12));
+    let eq_w = eq_txt.chars().count() as u16;
+    let show_eq = path_r.width >= eq_w + 12;
+    let eq_x = if show_eq {
+        path_r.right().saturating_sub(eq_w + 1)
+    } else {
+        path_r.right()
+    };
     let mut x = path_r.x + 1;
     x += put(f, app, x, path_r.y, "▤ ", fg(app.theme.blue), None);
-    let avail = path_r.right().saturating_sub(x + 1) as usize;
+    let avail = eq_x.saturating_sub(x + 1) as usize;
     let name = app
         .view
         .file
@@ -307,6 +320,17 @@ fn draw_deck(f: &mut Frame, app: &mut App, area: Rect) {
         .unwrap_or_else(|| "No file loaded".to_string());
     let path = shorten(&name, avail);
     put(f, app, x, path_r.y, &path, fg(app.theme.fg), None);
+    if show_eq {
+        put(
+            f,
+            app,
+            eq_x,
+            path_r.y,
+            &eq_txt,
+            btn(),
+            Some(UiAction::CycleEq),
+        );
+    }
 
     // timing, right-aligned
     let time = Line::from(vec![
@@ -335,7 +359,6 @@ fn draw_deck(f: &mut Frame, app: &mut App, area: Rect) {
     let vol_txt = format!("{:>3}%", app.view.volume.clamp(0, 100));
     let loop_on = app.view.loop_start_ms.is_some() || app.view.loop_end_ms.is_some();
     let loop_txt = format!(" ↻ Loop: {} ▾ ", if loop_on { "Track" } else { "Off" });
-    let eq_txt = format!(" EQ: {} ▾ ", shorten(&app.view.eq_preset, 12));
     let silence_on = app.view.silence_jump;
     let silence_txt = format!(" ⏭ {} ▾ ", app.silence_jump_label());
     let sep = move || Line::from(sp("│", fg(border)));
@@ -437,15 +460,6 @@ fn draw_deck(f: &mut Frame, app: &mut App, area: Rect) {
             y,
             Line::from(sp(loop_txt, btn())),
             Some(UiAction::ToggleLoop),
-        )
-        && place(
-            f,
-            app,
-            &mut x,
-            limit,
-            y,
-            Line::from(sp(eq_txt, btn())),
-            Some(UiAction::CycleEq),
         );
 
     draw_wave(f, app, wave_r);

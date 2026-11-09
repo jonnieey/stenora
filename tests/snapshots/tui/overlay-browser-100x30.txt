@@ -1,7 +1,7 @@
   1 Transcription   2 Files   3 Settings   4 About                               vim-like: NORMAL ▾
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭──────────╭ Files · fixtures/media ────────────────────────────────────────────────────╮──────────╮
-│ ▤ intervi│   README.md                                                                │          │
+│ ▤ intervi│   README.md                                                                │efault ▾  │
 │  ▶   ▮▮  │   tone-3s.flac                                                             │000  2.6% │
 │▁  ┃      │   tone-6s.flac                                                             │      ▁▃▅▆│
 │█▇▆┃▃▃▃▃▃▃│                                                                            │▆▄▃▃▄▇████│
