@@ -22,7 +22,7 @@ use crate::time::Millis;
 /// A timestamp style, mirroring the legacy `TimeStampStyles` columns.
 ///
 /// Field names follow the legacy schema (`Stamp_*`) deliberately.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct StampStyle {
     pub prefix: String,
     pub suffix: String,

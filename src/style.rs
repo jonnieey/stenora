@@ -25,6 +25,7 @@
 use std::fmt;
 
 use clap::ValueEnum;
+use serde::{Serialize, Serializer};
 
 use crate::domain::StoreError;
 use crate::timestamp::StampStyle;
@@ -72,6 +73,23 @@ impl fmt::Display for StyleType {
         f.write_str(self.as_str())
     }
 }
+
+macro_rules! serialize_as_str {
+    ($ty:ty, $method:expr) => {
+        impl Serialize for $ty {
+            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                serializer.serialize_str(($method)(self))
+            }
+        }
+    };
+}
+
+serialize_as_str!(StyleType, |this: &Self| this.as_str());
+serialize_as_str!(StampKind, |this: &Self| this.as_str());
+serialize_as_str!(ResolvedFrom, |this: &Self| this.as_str());
 
 /// The kind of timestamp a caller asks for.
 ///
@@ -154,6 +172,161 @@ impl fmt::Display for StampKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+impl StampKind {
+    /// Parse a command-line / `:stamps` word, accepting CLI aliases.
+    pub fn parse_word(word: &str) -> Option<Self> {
+        let lower = word.to_ascii_lowercase();
+        Some(match lower.as_str() {
+            "standard" | "timestamp" | "s" => Self::Standard,
+            "unclear" | "u" => Self::Unclear,
+            "unclearends" | "unclear-end" | "ue" => Self::Unclearends,
+            "user1" | "user-1" | "usr1" => Self::User1,
+            "user2" | "user-2" | "usr2" => Self::User2,
+            "user3" | "user-3" | "usr3" => Self::User3,
+            "bookmark" | "b" => Self::Bookmark,
+            "comment" | "annotation" | "a" => Self::Comment,
+            "table" | "t" => Self::Table,
+            "on-screen-display" | "osd" | "timecode" => Self::OnScreenDisplay,
+            _ => return None,
+        })
+    }
+}
+
+impl StyleType {
+    /// The six stored timestamp types, in cycling order.
+    pub const ALL: [Self; 6] = [
+        Self::Timestamp,
+        Self::Unclear,
+        Self::Unclearends,
+        Self::User1,
+        Self::User2,
+        Self::User3,
+    ];
+
+    /// Parse a `:stamps` kind word to its stored type.
+    pub fn parse_word(word: &str) -> Option<Self> {
+        StampKind::parse_word(word).map(|kind| kind.style_type())
+    }
+
+    /// The canonical kind name used by `:stamps` for this stored type.
+    pub fn kind(self) -> StampKind {
+        match self {
+            Self::Timestamp => StampKind::Standard,
+            Self::Unclear => StampKind::Unclear,
+            Self::Unclearends => StampKind::Unclearends,
+            Self::User1 => StampKind::User1,
+            Self::User2 => StampKind::User2,
+            Self::User3 => StampKind::User3,
+        }
+    }
+}
+
+/// Field names in schema order, shared by the display overlay and the form.
+pub const STAMP_FIELD_NAMES: [&str; 13] = [
+    "Stamp_prefix",
+    "Stamp_suffix",
+    "Stamp_delimiter",
+    "Stamp_weight",
+    "Stamp_slant",
+    "Stamp_underline",
+    "Stamp_font",
+    "Stamp_fontsize",
+    "Stamp_textcolour",
+    "Stamp_bgcolour",
+    "Stamp_format",
+    "Stamp_hmformat",
+    "Precision",
+];
+
+/// The 13 stored fields of a style, in schema order.
+pub fn stamp_style_fields(style: &StampStyle) -> [(String, String); 13] {
+    let values = [
+        style.prefix.clone(),
+        style.suffix.clone(),
+        style.delimiter.clone(),
+        style.weight.clone(),
+        style.slant.clone(),
+        style.underline.clone(),
+        style.font.clone(),
+        style.fontsize.to_string(),
+        style.textcolour.clone(),
+        style.bgcolour.clone(),
+        style.format.to_string(),
+        style.hmformat.to_string(),
+        style.precision.to_string(),
+    ];
+    std::array::from_fn(|i| (STAMP_FIELD_NAMES[i].to_string(), values[i].clone()))
+}
+
+/// Validate a style exactly as the read-side `ranged()` contract requires.
+///
+/// Every rejection names the offending field so the TUI status line can
+/// report it, mirroring `config check` errors.
+pub fn validate_stamp_style(style: &StampStyle) -> Result<(), String> {
+    if style.format > 3 {
+        return Err(format!("Stamp_format must be 0-3, got {}", style.format));
+    }
+    if style.hmformat > 6 {
+        return Err(format!(
+            "Stamp_hmformat must be 0-6, got {}",
+            style.hmformat
+        ));
+    }
+    if style.precision > 3 {
+        return Err(format!("Precision must be 0-3, got {}", style.precision));
+    }
+    if style.fontsize < 0 {
+        return Err(format!(
+            "Stamp_fontsize must be >= 0, got {}",
+            style.fontsize
+        ));
+    }
+    if style.prefix.chars().count() > 10 {
+        return Err("Stamp_prefix must be at most 10 characters".to_string());
+    }
+    if style.suffix.chars().count() > 10 {
+        return Err("Stamp_suffix must be at most 10 characters".to_string());
+    }
+    if style.delimiter.chars().count() != 1 {
+        return Err("Stamp_delimiter must be exactly 1 character".to_string());
+    }
+    Ok(())
+}
+
+/// One-line plain-language summary of the effective rendering knobs.
+pub fn style_summary(style: &StampStyle) -> String {
+    let format_label = match style.format {
+        0 => "collapse to minutes",
+        1 => "always HH:MM:SS",
+        2 => "hours unshortened",
+        _ => "collapse with unshortened hours",
+    };
+    let hm_label = match style.hmformat {
+        0 => "no tenths",
+        1 => "minutes total, no tenths",
+        2 => "tenths",
+        3 => "minutes total, tenths",
+        4 => "subrip ms (comma)",
+        5 => "webvtt ms",
+        _ => "total seconds",
+    };
+    let precision_note = if matches!(style.hmformat, 4 | 5) {
+        " (precision ignored: hmformat 4/5 always renders ms)"
+    } else {
+        ""
+    };
+    format!(
+        "format={} ({}) · hmformat={} ({}) · precision={}{}",
+        style.format, format_label, style.hmformat, hm_label, style.precision, precision_note
+    )
+}
+
+/// Human label for a resolution provenance.
+#[allow(dead_code)]
+pub fn resolved_from_label(resolved_from: ResolvedFrom) -> &'static str {
+    resolved_from.as_str()
 }
 
 /// Where the resolved style came from.
@@ -242,8 +415,17 @@ impl Fallback {
     }
 }
 
+impl Serialize for Fallback {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&self.message())
+    }
+}
+
 /// A style plus provenance.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StyleResolution {
     pub style: StampStyle,
     pub style_type: StyleType,
@@ -265,6 +447,46 @@ pub trait StyleStore {
         client_id: i64,
         style_type: StyleType,
     ) -> Result<ClientStyle, StoreError>;
+}
+
+/// A client row offered as a target for "assign to client".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClientOption {
+    pub client_id: i64,
+    pub name: String,
+}
+
+/// Read-write style administration: list, create, delete, client assignment.
+///
+/// Read-only consumers (`stenora ts`, the protocol) never use this trait;
+/// session surfaces (play/serve/tui) attach it so a style created in the
+/// TUI is visible to already-open read-only connections via SQLite WAL.
+pub trait StyleAdminStore: StyleStore {
+    /// Every stored row for one type, ordered by `Style_id`.
+    fn list_styles(&self, style_type: StyleType) -> Result<Vec<(i64, StampStyle)>, StoreError>;
+
+    /// Validate, allocate the next free id for the type, and insert in one
+    /// transaction. Returns the new `Style_id` (always > 0).
+    fn create_style(
+        &mut self,
+        style_type: StyleType,
+        style: &StampStyle,
+    ) -> Result<i64, StoreError>;
+
+    /// Delete a custom row. Style 0 and generated defaults are never
+    /// deletable.
+    fn delete_style(&mut self, style_type: StyleType, style_id: i64) -> Result<(), StoreError>;
+
+    /// Clients known for "assign to client".
+    fn list_clients(&self) -> Result<Vec<ClientOption>, StoreError>;
+
+    /// Point one client's column for `style_type` at `style_id`.
+    fn assign_client_style(
+        &mut self,
+        client_id: i64,
+        style_type: StyleType,
+        style_id: i64,
+    ) -> Result<(), StoreError>;
 }
 
 /// A store with no rows; used when no database exists yet.

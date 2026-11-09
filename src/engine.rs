@@ -26,7 +26,9 @@ use crate::pedal::{
 };
 use crate::player::{EndReason, Player, PlayerCommand, PlayerError};
 use crate::silence::{self, DetectionError, NoopProcessRunner, ProcessRunner, ReduceError};
+use crate::style::{resolve_style, EmptyStyleStore, StampKind, StyleAdminStore, StyleResolution};
 use crate::time::{Millis, Secs};
+use crate::timestamp::StampStyle;
 
 /// The player's observable state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -105,6 +107,19 @@ pub struct QueueState {
     pub order: QueueOrder,
     /// Whether end-of-file advances to the next queued file.
     pub play_through: bool,
+}
+
+/// The resolved style for one requested kind, as the stamps overlay shows it.
+///
+/// This is the same shape `stenora ts --json` reports: the resolved style
+/// plus where it came from and every fallback the resolver took.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StyleView {
+    pub kind: StampKind,
+    pub resolution: StyleResolution,
+    pub position_ms: f64,
+    /// Known clients for the form's "assign to client" cycle, when available.
+    pub clients: Vec<crate::style::ClientOption>,
 }
 
 /// File-specific settings the protocol surface reads from the job record.
@@ -195,6 +210,18 @@ pub enum Event {
         #[serde(flatten)]
         status: Status,
     },
+    /// The resolved timestamp style for one kind (the `:stamps` overlay).
+    Styles { view: StyleView },
+    /// A custom style row was created with this id.
+    StyleCreated {
+        style_type: crate::style::StyleType,
+        style_id: i64,
+    },
+    /// A custom style row was deleted.
+    StyleDeleted {
+        style_type: crate::style::StyleType,
+        style_id: i64,
+    },
 }
 
 /// One input to the engine.
@@ -225,6 +252,21 @@ pub enum Command {
         fingerprint: crate::domain::FileFingerprint,
         peaks: Vec<u8>,
     },
+    /// Resolve and report the timestamp style for one kind.
+    Styles { kind: StampKind },
+    /// Clone-and-edit save: insert a new style row for `kind`'s stored type.
+    ///
+    /// When `use_now` is set, the session override is pointed at the new id
+    /// (the reference's `timestamp<N>` semantics); when `assign_client` is
+    /// set, that client's column is updated too.
+    CreateStyle {
+        kind: StampKind,
+        style: StampStyle,
+        use_now: bool,
+        assign_client: Option<i64>,
+    },
+    /// Delete a custom style row (`Style_id > 0` only).
+    DeleteStyle { kind: StampKind, style_id: i64 },
     /// Finish the session, writing accumulated job statistics and the resume
     /// position. Safe to call more than once.
     Close,
@@ -299,6 +341,11 @@ pub struct Engine<P: Player, S: JobStore = NoopJobStore, C: Clock = SystemClock>
     eq: EqualizerSettings,
     eq_config: EqConfig,
     eq_presets: PresetLibrary,
+    /// Read-write style store for `:stamps` display/creation. `None` resolves
+    /// through the generated default, as `EmptyStyleStore` does.
+    styles: Option<Box<dyn StyleAdminStore>>,
+    /// Session style override used when no job is open (`0` = none).
+    style_override: i64,
 }
 
 struct AttachedPedal {
@@ -414,6 +461,8 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             eq: EqualizerSettings::default(),
             eq_config: EqConfig::default(),
             eq_presets: PresetLibrary::shipped(),
+            styles: None,
+            style_override: 0,
         }
     }
 
@@ -463,6 +512,13 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         self.pedal_controller = Some(controller);
     }
 
+    /// Attach the read-write style store used by `:stamps` display and
+    /// creation. Session surfaces pass a store already opened read-write
+    /// (creating the database when missing); `stenora ts` never does.
+    pub fn set_style_store(&mut self, styles: Box<dyn StyleAdminStore>) {
+        self.styles = Some(styles);
+    }
+
     /// The single engine entry point.
     pub fn handle(&mut self, command: Command) -> Result<Vec<Event>, EngineError> {
         match command {
@@ -481,6 +537,14 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 fingerprint,
                 peaks,
             } => self.store_peaks(path, fingerprint, peaks),
+            Command::Styles { kind } => self.styles_view(kind),
+            Command::CreateStyle {
+                kind,
+                style,
+                use_now,
+                assign_client,
+            } => self.create_style(kind, style, use_now, assign_client),
+            Command::DeleteStyle { kind, style_id } => self.delete_style(kind, style_id),
             Command::Close => self.close(),
         }
     }
@@ -503,8 +567,125 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         if let Some(session) = self.job.as_mut() {
             session.record.style_id = style_id;
             self.persist_job()?;
+        } else {
+            self.style_override = style_id;
         }
         Ok(Vec::new())
+    }
+
+    /// The override and client the resolver should use for the current job.
+    fn style_context(&self) -> (i64, Option<i64>) {
+        match self.job.as_ref() {
+            Some(session) => (
+                session.record.style_id,
+                (session.record.client_id != 0).then_some(session.record.client_id),
+            ),
+            None => (self.style_override, None),
+        }
+    }
+
+    fn resolve_kind(&self, kind: StampKind) -> Result<StyleResolution, EngineError> {
+        let (override_id, client_id) = self.style_context();
+        let style_type = kind.style_type();
+        match self.styles.as_deref() {
+            Some(store) => Ok(resolve_style(store, style_type, override_id, client_id)?),
+            None => Ok(resolve_style(
+                &EmptyStyleStore,
+                style_type,
+                override_id,
+                client_id,
+            )?),
+        }
+    }
+
+    fn styles_view(&self, kind: StampKind) -> Result<Vec<Event>, EngineError> {
+        let resolution = self.resolve_kind(kind)?;
+        let clients = self
+            .styles
+            .as_deref()
+            .and_then(|store| store.list_clients().ok())
+            .unwrap_or_default();
+        Ok(vec![Event::Styles {
+            view: StyleView {
+                kind,
+                resolution,
+                position_ms: self.position.as_f64(),
+                clients,
+            },
+        }])
+    }
+
+    fn create_style(
+        &mut self,
+        kind: StampKind,
+        style: StampStyle,
+        use_now: bool,
+        assign_client: Option<i64>,
+    ) -> Result<Vec<Event>, EngineError> {
+        let style_type = kind.style_type();
+        let Some(store) = self.styles.as_mut() else {
+            return Ok(vec![Event::Notice {
+                message: "cannot create style: no database is attached to this session".to_string(),
+            }]);
+        };
+        let new_id = match store.create_style(style_type, &style) {
+            Ok(id) => id,
+            Err(error) => {
+                return Ok(vec![Event::Notice {
+                    message: format!("create style refused: {error}"),
+                }]);
+            }
+        };
+        if let Some(client_id) = assign_client {
+            if let Some(store) = self.styles.as_mut() {
+                if let Err(error) = store.assign_client_style(client_id, style_type, new_id) {
+                    return Ok(vec![
+                        Event::StyleCreated {
+                            style_type,
+                            style_id: new_id,
+                        },
+                        Event::Notice {
+                            message: format!("assign to client refused: {error}"),
+                        },
+                    ]);
+                }
+            }
+        }
+        if use_now {
+            self.set_style_override(new_id)?;
+        }
+        let mut events = vec![Event::StyleCreated {
+            style_type,
+            style_id: new_id,
+        }];
+        events.push(Event::Notice {
+            message: format!("created {style_type} style {new_id}"),
+        });
+        events.extend(self.styles_view(kind)?);
+        Ok(events)
+    }
+
+    fn delete_style(&mut self, kind: StampKind, style_id: i64) -> Result<Vec<Event>, EngineError> {
+        let style_type = kind.style_type();
+        let Some(store) = self.styles.as_mut() else {
+            return Ok(vec![Event::Notice {
+                message: "cannot delete style: no database is attached to this session".to_string(),
+            }]);
+        };
+        match store.delete_style(style_type, style_id) {
+            Ok(()) => {}
+            Err(error) => {
+                return Ok(vec![Event::Notice {
+                    message: format!("delete style refused: {error}"),
+                }]);
+            }
+        }
+        let mut events = vec![Event::StyleDeleted {
+            style_type,
+            style_id,
+        }];
+        events.extend(self.styles_view(kind)?);
+        Ok(events)
     }
 
     /// Store or clear the document paired with the current job.
@@ -885,9 +1066,10 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Action::ClearLoop => self.clear_loop(),
             Action::ToggleZoom => self.toggle_zoom(),
             Action::MarkFinished => self.mark_finished(),
-            Action::DetectSilences { min_seconds, db_modifier } => {
-                self.detect_silences(min_seconds, db_modifier)
-            }
+            Action::DetectSilences {
+                min_seconds,
+                db_modifier,
+            } => self.detect_silences(min_seconds, db_modifier),
             Action::ListSilences => self.list_silences(),
             Action::PreviousSilence => self.jump_to_silence(true),
             Action::NextSilence => self.jump_to_silence(false),
@@ -1402,31 +1584,29 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                             break;
                         }
                         match result {
-                            Ok(detected) => {
-                                match self.store.replace_silences(&path, &detected) {
-                                    Ok(()) => {
-                                        self.silences = detected.clone();
-                                        events.push(Event::SilenceDetectionFinished {
-                                            path: path.display().to_string(),
-                                            silences: detected,
-                                        });
-                                        if self.silences.is_empty() {
-                                            events.push(Event::Notice {
-                                                message: format!(
+                            Ok(detected) => match self.store.replace_silences(&path, &detected) {
+                                Ok(()) => {
+                                    self.silences = detected.clone();
+                                    events.push(Event::SilenceDetectionFinished {
+                                        path: path.display().to_string(),
+                                        silences: detected,
+                                    });
+                                    if self.silences.is_empty() {
+                                        events.push(Event::Notice {
+                                            message: format!(
                                                 "no silences detected in {} (minimum length {} s)",
                                                 path.display(),
                                                 self.settings.silence_min_seconds
                                             ),
-                                            });
-                                        }
-                                    }
-                                    Err(error) => {
-                                        events.push(Event::Notice {
-                                            message: format!("silence detection failed: {error}"),
                                         });
                                     }
                                 }
-                            }
+                                Err(error) => {
+                                    events.push(Event::Notice {
+                                        message: format!("silence detection failed: {error}"),
+                                    });
+                                }
+                            },
                             Err(SilenceJobError::Cancelled) => {}
                             Err(SilenceJobError::Failed(message)) => {
                                 events.push(Event::Notice {
@@ -1445,8 +1625,9 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                     // the user waiting forever.
                     if self.media.as_ref() == Some(&job.path) {
                         events.push(Event::Notice {
-                            message: "silence detection failed: background worker exited unexpectedly"
-                                .to_string(),
+                            message:
+                                "silence detection failed: background worker exited unexpectedly"
+                                    .to_string(),
                         });
                     }
                     break;
@@ -2611,7 +2792,9 @@ mod tests {
         );
         let events = engine2.handle(Command::Open(audio)).expect("reopen open");
         assert!(
-            !events.iter().any(|event| matches!(event, Event::Peaks { .. })),
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Peaks { .. })),
             "{events:?}"
         );
     }
@@ -2625,7 +2808,10 @@ mod tests {
         let error = engine
             .handle(Command::Open(PathBuf::from("/media/notes.txt")))
             .expect_err("the txt load must fail");
-        assert!(error.to_string().contains("mpv rejected loadfile"), "{error}");
+        assert!(
+            error.to_string().contains("mpv rejected loadfile"),
+            "{error}"
+        );
         assert_eq!(engine.status().path.as_deref(), Some("/media/tone.flac"));
         assert_eq!(engine.status().state, PlaybackState::Playing);
         // The surviving session still accepts playback actions.
@@ -3960,7 +4146,10 @@ mod tests {
         assert_eq!(requests.len(), 2);
         let detect = &requests[1];
         assert!(
-            detect.args.iter().any(|arg| arg == "silencedetect=noise=-15dB:d=3"),
+            detect
+                .args
+                .iter()
+                .any(|arg| arg == "silencedetect=noise=-15dB:d=3"),
             "mean -20 minus modifier -5, min 3: {detect:?}"
         );
     }
@@ -3980,7 +4169,10 @@ mod tests {
 
         // The runner is still blocked here; dispatch must return at once.
         let started = engine
-            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
+            .handle(Command::Action(Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None,
+            }))
             .expect("detect");
         assert_eq!(
             started,
@@ -3995,7 +4187,10 @@ mod tests {
         assert!(matches!(paused[0], Event::State { .. }), "{paused:?}");
 
         let refused = engine
-            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
+            .handle(Command::Action(Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None,
+            }))
             .expect("second detect");
         assert!(
             matches!(&refused[..], [Event::Notice { message }] if message.contains("already running")),
@@ -4030,7 +4225,10 @@ mod tests {
             .handle(Command::Open(PathBuf::from("/media/tone.flac")))
             .expect("open");
         engine
-            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
+            .handle(Command::Action(Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None,
+            }))
             .expect("detect");
 
         engine
@@ -4060,11 +4258,12 @@ mod tests {
             .handle(Command::Open(PathBuf::from("/media/tone.flac")))
             .expect("open");
         engine
-            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
+            .handle(Command::Action(Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None,
+            }))
             .expect("detect");
-        engine
-            .handle(Command::Action(Action::Stop))
-            .expect("stop");
+        engine.handle(Command::Action(Action::Stop)).expect("stop");
         runner.release();
         for _ in 0..50 {
             engine.handle(Command::Poll).expect("poll");
@@ -4084,7 +4283,10 @@ mod tests {
             .expect("open");
 
         engine
-            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
+            .handle(Command::Action(Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None,
+            }))
             .expect("detect");
         let events = poll_until_detection_finishes(&mut engine);
         let notices: Vec<&Event> = events
@@ -4116,7 +4318,10 @@ mod tests {
             "silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n",
         );
         let started = engine
-            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
+            .handle(Command::Action(Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None,
+            }))
             .expect("detect");
         assert_eq!(
             started,
@@ -4158,7 +4363,10 @@ mod tests {
             "silence_start: 30.0\nsilence_end: 40.0 | silence_duration: 10.0\n",
         );
         engine
-            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
+            .handle(Command::Action(Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None,
+            }))
             .expect("re-detect");
         poll_until_detection_finishes(&mut engine);
         assert_eq!(
@@ -4179,7 +4387,10 @@ mod tests {
 
         queue_detection(&runner, "");
         engine
-            .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
+            .handle(Command::Action(Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None,
+            }))
             .expect("detect");
         let events = poll_until_detection_finishes(&mut engine);
         assert!(
@@ -4345,7 +4556,10 @@ mod tests {
                 "silence_start: 3.0\nsilence_end: 12.0 | silence_duration: 9.0\n",
             );
             engine
-                .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
+                .handle(Command::Action(Action::DetectSilences {
+                    min_seconds: None,
+                    db_modifier: None,
+                }))
                 .expect("detect");
             poll_until_detection_finishes(&mut engine);
             engine.handle(Command::Close).expect("close");
@@ -5065,5 +5279,121 @@ mod tests {
         assert_eq!(gains[0], -12.0);
         assert!(*notch);
         assert!(has_filter_chain(&reopened, "bandreject=f=3000"));
+    }
+
+    #[test]
+    fn stamps_display_and_create_resolve_without_restart() {
+        use crate::store::SqliteJobStore;
+        use crate::style::{ResolvedFrom, StampKind};
+        use crate::timestamp::StampStyle;
+
+        let directory = tempfile::TempDir::new().expect("temp dir");
+        let path = directory.path().join("stenora.db");
+        let style_store = SqliteJobStore::open(&path).expect("style store");
+        let mut engine = Engine::with_jobs(
+            FakePlayer::new(),
+            100,
+            SharedJobStore::default(),
+            FakeClock::new(0),
+            EngineSettings::default(),
+        );
+        engine.set_style_store(Box::new(style_store));
+
+        let empty = engine
+            .handle(Command::Styles {
+                kind: StampKind::Standard,
+            })
+            .expect("styles");
+        let Event::Styles { view } = &empty[0] else {
+            panic!("expected Styles: {empty:?}");
+        };
+        assert_eq!(
+            view.resolution.resolved_from,
+            ResolvedFrom::GeneratedDefault
+        );
+
+        let custom = StampStyle {
+            prefix: "<".to_string(),
+            suffix: ">".to_string(),
+            delimiter: ":".to_string(),
+            weight: "Normal".to_string(),
+            slant: "Normal".to_string(),
+            underline: "Normal".to_string(),
+            font: String::new(),
+            fontsize: 0,
+            textcolour: String::new(),
+            bgcolour: String::new(),
+            format: 1,
+            hmformat: 0,
+            precision: 1,
+        };
+        let created = engine
+            .handle(Command::CreateStyle {
+                kind: StampKind::Standard,
+                style: custom,
+                use_now: true,
+                assign_client: None,
+            })
+            .expect("create");
+        assert!(created
+            .iter()
+            .any(|event| matches!(event, Event::StyleCreated { style_id: 1, .. })));
+        let shown = engine
+            .handle(Command::Styles {
+                kind: StampKind::Standard,
+            })
+            .expect("styles after create");
+        let Event::Styles { view } = &shown[0] else {
+            panic!("expected Styles: {shown:?}");
+        };
+        assert_eq!(view.resolution.style.prefix, "<");
+        assert_eq!(view.resolution.style_id, Some(1));
+        assert_eq!(
+            view.resolution.resolved_from,
+            ResolvedFrom::Override,
+            "use-now must point the session override at the new id"
+        );
+
+        let deleted = engine
+            .handle(Command::DeleteStyle {
+                kind: StampKind::Standard,
+                style_id: 1,
+            })
+            .expect("delete");
+        assert!(deleted
+            .iter()
+            .any(|event| matches!(event, Event::StyleDeleted { style_id: 1, .. })));
+    }
+
+    #[test]
+    fn create_without_a_store_is_a_notice_not_a_crash() {
+        let mut engine = Engine::new(FakePlayer::new(), 100);
+        let custom = StampStyle {
+            prefix: "(".to_string(),
+            suffix: ")".to_string(),
+            delimiter: ":".to_string(),
+            weight: "Normal".to_string(),
+            slant: "Normal".to_string(),
+            underline: "Normal".to_string(),
+            font: String::new(),
+            fontsize: 0,
+            textcolour: String::new(),
+            bgcolour: String::new(),
+            format: 0,
+            hmformat: 0,
+            precision: 1,
+        };
+        let events = engine
+            .handle(Command::CreateStyle {
+                kind: crate::style::StampKind::Standard,
+                style: custom,
+                use_now: true,
+                assign_client: None,
+            })
+            .expect("create without store");
+        assert!(matches!(
+            &events[0],
+            Event::Notice { message } if message.contains("no database")
+        ));
     }
 }

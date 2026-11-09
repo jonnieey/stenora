@@ -379,8 +379,8 @@ fn theme_colours_parse_common_and_unknown_names() {
 
 #[test]
 fn the_default_theme_is_the_tokyo_night_reference_palette() {
-    use ratatui::style::Color;
     use super::theme::{BG, BORDER, FG, PURPLE};
+    use ratatui::style::Color;
 
     let theme = Theme::default();
     assert_eq!(theme.accent, PURPLE);
@@ -676,8 +676,7 @@ fn palette_normal_mode_scrolls_and_esc_closes() {
     }
     assert!(!app.palette_normal);
     // Esc: insert -> palette normal. j/k scroll, i returns to insert.
-    super::handle_command_key(&mut engine, &mut app, Key::plain(KeyKind::Esc))
-        .expect("esc");
+    super::handle_command_key(&mut engine, &mut app, Key::plain(KeyKind::Esc)).expect("esc");
     assert!(app.palette_normal);
     assert_eq!(app.view.mode, Mode::Command);
     super::handle_command_key(&mut engine, &mut app, Key::char('j')).expect("j");
@@ -687,11 +686,9 @@ fn palette_normal_mode_scrolls_and_esc_closes() {
     super::handle_command_key(&mut engine, &mut app, Key::char('i')).expect("i");
     assert!(!app.palette_normal);
     // Esc twice from insert: first to normal, second closes.
-    super::handle_command_key(&mut engine, &mut app, Key::plain(KeyKind::Esc))
-        .expect("esc");
+    super::handle_command_key(&mut engine, &mut app, Key::plain(KeyKind::Esc)).expect("esc");
     assert!(app.palette_normal);
-    super::handle_command_key(&mut engine, &mut app, Key::plain(KeyKind::Esc))
-        .expect("esc");
+    super::handle_command_key(&mut engine, &mut app, Key::plain(KeyKind::Esc)).expect("esc");
     assert_eq!(app.view.mode, Mode::Normal);
     assert!(!app.palette_normal);
 }
@@ -717,9 +714,7 @@ fn the_palette_aligns_all_descriptions_in_one_column() {
         })
         .collect();
     assert!(
-        desc_columns.len() >= 2 && desc_columns
-            .iter()
-            .all(|column| *column == desc_columns[0]),
+        desc_columns.len() >= 2 && desc_columns.iter().all(|column| *column == desc_columns[0]),
         "descriptions must share a column, got {desc_columns:?}\n{screen}"
     );
 }
@@ -760,7 +755,10 @@ fn dummy_waveform_is_replaced_by_real_peaks_in_place() {
 
     let mut app = playing_app();
     let screen_before = render(&app, 100, 24);
-    assert!(screen_before.contains("█") || screen_before.contains("▁"), "{screen_before}");
+    assert!(
+        screen_before.contains("█") || screen_before.contains("▁"),
+        "{screen_before}"
+    );
 
     // Real peaks: a single loud bucket at the start, silence elsewhere.
     let mut peaks = vec![0u8; crate::peaks::BUCKET_COUNT];
@@ -829,12 +827,11 @@ fn a_rejected_file_is_reported_and_notified_instead_of_exiting() {
     player.fail_next("mpv rejected loadfile");
     let mut engine = Engine::new(player, 100);
 
-    let outcome = super::open_file(
-        &mut engine,
-        &mut app,
-        PathBuf::from("/media/notes.txt"),
+    let outcome = super::open_file(&mut engine, &mut app, PathBuf::from("/media/notes.txt"));
+    assert!(
+        outcome.is_ok(),
+        "a bad file must not close the app: {outcome:?}"
     );
-    assert!(outcome.is_ok(), "a bad file must not close the app: {outcome:?}");
     assert!(!app.quit);
     assert!(app.view.file.is_none());
     assert!(app
@@ -866,11 +863,7 @@ fn an_unavailable_notifier_is_logged_and_the_session_continues() {
     player.fail_next("mpv rejected loadfile");
     let mut engine = Engine::new(player, 100);
 
-    let outcome = super::open_file(
-        &mut engine,
-        &mut app,
-        PathBuf::from("/media/notes.txt"),
-    );
+    let outcome = super::open_file(&mut engine, &mut app, PathBuf::from("/media/notes.txt"));
     assert!(outcome.is_ok());
     assert!(app
         .view
@@ -1062,10 +1055,7 @@ fn silence_jump_indicator_shows_off_then_on_and_stays_in_sync() {
 
 /// An engine opened on `/media/interview.flac` with one registered silence,
 /// plus a TUI app that has applied its open and detection events.
-fn engine_with_one_silence() -> (
-    crate::engine::Engine<crate::player::FakePlayer>,
-    App,
-) {
+fn engine_with_one_silence() -> (crate::engine::Engine<crate::player::FakePlayer>, App) {
     use crate::action::Action;
     use crate::engine::{Command, Engine};
     use crate::player::FakePlayer;
@@ -1078,11 +1068,14 @@ fn engine_with_one_silence() -> (
             &mut self,
             _request: &crate::silence::ProcessRequest,
         ) -> Result<crate::silence::ProcessOutput, crate::silence::ProcessError> {
-            Ok(self.outputs.pop_front().unwrap_or(crate::silence::ProcessOutput {
-                status: Some(0),
-                stdout: String::new(),
-                stderr: String::new(),
-            }))
+            Ok(self
+                .outputs
+                .pop_front()
+                .unwrap_or(crate::silence::ProcessOutput {
+                    status: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                }))
         }
     }
 
@@ -1109,7 +1102,10 @@ fn engine_with_one_silence() -> (
         .expect("open");
     app.apply_events(&events);
     engine
-        .handle(Command::Action(Action::DetectSilences { min_seconds: None, db_modifier: None }))
+        .handle(Command::Action(Action::DetectSilences {
+            min_seconds: None,
+            db_modifier: None,
+        }))
         .expect("detect");
     for _ in 0..200 {
         let batch = engine.handle(Command::Poll).expect("poll");
@@ -1133,7 +1129,10 @@ fn silence_jump_indicator_syncs_with_the_command_toggle() {
 
     // The existing command drives the same engine flag the indicator shows.
     super::execute_command(&mut engine, &mut app, "silence-jump on").expect("on");
-    assert!(app.view.silence_jump, "silence-jump on turns the indicator on");
+    assert!(
+        app.view.silence_jump,
+        "silence-jump on turns the indicator on"
+    );
     let screen = render(&app, 100, 30);
     assert!(screen.contains("Silence: On"), "{screen}");
     assert_snapshot("silence-on-command-100x30.txt", &screen);
@@ -1183,8 +1182,7 @@ fn silence_jump_indicator_is_clickable_and_toggles_the_engine() {
         .find(|hit| hit.action == UiAction::ToggleSilenceJump)
         .cloned()
         .expect("silence jump indicator hit");
-    super::handle_hit(&mut engine, &mut app, hit, hit.rect.x)
-        .expect("toggle");
+    super::handle_hit(&mut engine, &mut app, hit, hit.rect.x).expect("toggle");
     assert!(app.view.silence_jump, "clicking the indicator toggles on");
     assert_snapshot("silence-on-100x30.txt", &render(&app, 100, 30));
 }
@@ -1231,6 +1229,149 @@ fn silences_table_shows_a_clear_empty_state() {
     );
     assert!(screen.contains("No silences"), "{screen}");
     assert_snapshot("silences-empty-100x30.txt", &render(&app, 100, 30));
+}
+
+fn stamped_app() -> App {
+    use crate::engine::StyleView;
+    use crate::style::{StampKind, StyleResolution};
+    use crate::timestamp::StampStyle;
+
+    let mut app = playing_app();
+    let style = StampStyle {
+        prefix: "(".to_string(),
+        suffix: ")".to_string(),
+        delimiter: ":".to_string(),
+        weight: "Normal".to_string(),
+        slant: "Normal".to_string(),
+        underline: "Normal".to_string(),
+        font: String::new(),
+        fontsize: 0,
+        textcolour: String::new(),
+        bgcolour: String::new(),
+        format: 1,
+        hmformat: 0,
+        precision: 1,
+    };
+    let resolution: StyleResolution = StyleResolution {
+        style,
+        style_type: crate::style::StyleType::Timestamp,
+        style_id: Some(2),
+        resolved_from: crate::style::ResolvedFrom::Override,
+        fallbacks: vec![],
+    };
+    app.style_views.insert(
+        StampKind::Standard,
+        StyleView {
+            kind: StampKind::Standard,
+            resolution,
+            position_ms: app.view.position_ms,
+            clients: vec![],
+        },
+    );
+    app
+}
+
+#[test]
+fn the_stamps_overlay_shows_the_resolved_format() {
+    let mut app = stamped_app();
+    app.open_stamps(crate::style::StampKind::Standard);
+    let screen = render(&app, 100, 40);
+    assert!(screen.contains("resolved_from: override"), "{screen}");
+    assert!(screen.contains("Stamp_format: 1"), "{screen}");
+    assert!(screen.contains("(00:00:00)"), "{screen}");
+    assert!(screen.contains("always HH:MM:SS"), "{screen}");
+    assert_snapshot("stamps-seeded-100x40.txt", &screen);
+
+    // The generated default renders the same shape without any rows.
+    let mut app = playing_app();
+    app.open_stamps(crate::style::StampKind::Unclear);
+    let screen = render(&app, 100, 40);
+    assert!(screen.contains("asking the engine"), "{screen}");
+
+    let mut app = playing_app();
+    let resolution = crate::style::generated_default(crate::style::StyleType::Unclear, vec![]);
+    app.style_views.insert(
+        crate::style::StampKind::Unclear,
+        crate::engine::StyleView {
+            kind: crate::style::StampKind::Unclear,
+            resolution,
+            position_ms: app.view.position_ms,
+            clients: vec![],
+        },
+    );
+    app.open_stamps(crate::style::StampKind::Unclear);
+    let screen = render(&app, 100, 40);
+    assert!(screen.contains("generated default"), "{screen}");
+    assert!(
+        screen.contains("resolved_from: generated-default"),
+        "{screen}"
+    );
+    assert!(screen.contains("[Unclear "), "{screen}");
+    assert_snapshot("stamps-generated-default-100x40.txt", &screen);
+}
+
+#[test]
+fn the_stamp_form_names_invalid_fields_and_saves_valid_ones() {
+    let mut app = stamped_app();
+    app.open_stamps(crate::style::StampKind::Standard);
+    app.open_stamp_form(crate::style::StampKind::Standard, vec![]);
+
+    let mut form = app.stamp_form.clone().expect("form");
+    form.values[2] = "::".to_string();
+    let error = form.validate().expect_err("delimiter must be 1 char");
+    assert!(error.contains("Stamp_delimiter"), "{error}");
+    let screen = render(&app, 100, 40);
+    assert!(screen.contains("Stamp_delimiter"), "{screen}");
+
+    let form = app.stamp_form.clone().expect("form");
+    let view = app.style_views[&crate::style::StampKind::Standard].clone();
+    let cloned = crate::style::stamp_style_fields(&view.resolution.style);
+    assert_eq!(form.values[10], cloned[10].1);
+}
+
+#[test]
+fn stamps_commands_complete_and_help_covers_them() {
+    use super::command::{suggestions, COMMANDS};
+    let verbs: Vec<&str> = COMMANDS.iter().map(|(verb, _)| *verb).collect();
+    assert!(verbs.contains(&"stamps"), "{verbs:?}");
+
+    let first = suggestions("stam", 4);
+    assert_eq!(first[0].value, "stamps");
+    let subs = suggestions("stamps ", 7);
+    assert!(subs.iter().any(|s| s.value == "new"), "{subs:?}");
+    assert!(subs.iter().any(|s| s.value == "delete"), "{subs:?}");
+
+    assert_eq!(
+        super::command::parse("stamps unclear", &crate::action::ActionDefaults::default())
+            .map(|c| matches!(c, super::command::UiCommand::Stamps { .. })),
+        Ok(true)
+    );
+    assert!(
+        super::command::parse("stamps delete 0", &crate::action::ActionDefaults::default()).is_ok()
+    );
+
+    let app = base_app();
+    let help = super::ui::help_line_count(&app);
+    assert!(help > 40, "help grew with stamps section, {help}");
+}
+
+#[test]
+fn stamps_keys_do_not_collide_with_the_t_and_u_timestamp_prefixes() {
+    use super::stamps::STORED_KINDS;
+    assert!(STORED_KINDS.iter().all(|kind| kind.style_type()
+        != crate::style::StyleType::Timestamp
+        || *kind == crate::style::StampKind::Standard));
+    // ':' opens the command palette; stamps is command-only (no new global
+    // bindings), so the t/u/T prefixes keep resolving as timestamp actions.
+    let app = base_app();
+    for sequence in ["t", "u", "T e"] {
+        assert!(
+            app.keymap.bindings().any(|(_, seq, action)| {
+                seq.to_string() == sequence && action.label().contains("timestamp")
+            }),
+            "prefix {sequence} must remain a timestamp action"
+        );
+    }
 }
 
 #[test]

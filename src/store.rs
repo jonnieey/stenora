@@ -17,7 +17,7 @@ use crate::domain::{
     QueueEntry, RecentEntry, Silence, StoreError, MAX_QUEUE_ENTRIES,
 };
 use crate::proto::writer::{ClientRecord, FinishedJob, InvoiceInfo, WriterData};
-use crate::style::{ClientStyle, StyleStore, StyleType};
+use crate::style::{validate_stamp_style, ClientStyle, StyleAdminStore, StyleStore, StyleType};
 use crate::timestamp::StampStyle;
 
 /// How long a read waits for a session's write lock before giving up.
@@ -132,6 +132,205 @@ impl StyleStore for SqliteStyleStore {
             Some(None) => ClientStyle::Unset,
             Some(Some(style_id)) => ClientStyle::StyleId(style_id),
         })
+    }
+}
+
+fn read_stamp_style(row: &rusqlite::Row<'_>, base: usize) -> rusqlite::Result<StampStyle> {
+    Ok(StampStyle {
+        prefix: text(row, base)?,
+        suffix: text(row, base + 1)?,
+        delimiter: text(row, base + 2)?,
+        weight: text(row, base + 3)?,
+        slant: text(row, base + 4)?,
+        underline: text(row, base + 5)?,
+        font: text(row, base + 6)?,
+        fontsize: integer(row, base + 7)?,
+        textcolour: colour(row, base + 8)?,
+        bgcolour: colour(row, base + 9)?,
+        format: ranged(row, base + 10, 3)? as u8,
+        hmformat: ranged(row, base + 11, 6)? as u8,
+        precision: ranged(row, base + 12, 3)? as u8,
+    })
+}
+
+fn style_store_error(error: rusqlite::Error) -> StoreError {
+    StoreError::new(format!("style lookup failed: {error}"))
+}
+
+impl StyleStore for SqliteJobStore {
+    fn style(
+        &self,
+        style_type: StyleType,
+        style_id: i64,
+    ) -> Result<Option<StampStyle>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT Stamp_prefix, Stamp_suffix, Stamp_delimiter, Stamp_weight, \
+                        Stamp_slant, Stamp_underline, Stamp_font, Stamp_fontsize, \
+                        Stamp_textcolour, Stamp_bgcolour, Stamp_format, Stamp_hmformat, \
+                        Precision \
+                 FROM TimeStampStyles \
+                 WHERE Style_type = ?1 AND Style_id = ?2",
+            )
+            .map_err(style_store_error)?;
+        statement
+            .query_row(rusqlite::params![style_type.as_str(), style_id], |row| {
+                read_stamp_style(row, 0)
+            })
+            .optional()
+            .map_err(style_store_error)
+    }
+
+    fn client_style(
+        &self,
+        client_id: i64,
+        style_type: StyleType,
+    ) -> Result<ClientStyle, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM Clients WHERE Client_id = ?1",
+            style_type.client_column()
+        );
+        let mut statement = self.conn.prepare_cached(&sql).map_err(style_store_error)?;
+        let row = statement
+            .query_row([client_id], |row| row.get::<_, Option<i64>>(0))
+            .optional()
+            .map_err(style_store_error)?;
+        Ok(match row {
+            None => ClientStyle::MissingClient,
+            Some(None) => ClientStyle::Unset,
+            Some(Some(style_id)) => ClientStyle::StyleId(style_id),
+        })
+    }
+}
+
+impl StyleAdminStore for SqliteJobStore {
+    fn list_styles(&self, style_type: StyleType) -> Result<Vec<(i64, StampStyle)>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT Style_id, Stamp_prefix, Stamp_suffix, Stamp_delimiter, \
+                        Stamp_weight, Stamp_slant, Stamp_underline, Stamp_font, \
+                        Stamp_fontsize, Stamp_textcolour, Stamp_bgcolour, \
+                        Stamp_format, Stamp_hmformat, Precision \
+                 FROM TimeStampStyles WHERE Style_type = ?1 ORDER BY Style_id",
+            )
+            .map_err(style_store_error)?;
+        let rows = statement
+            .query_map([style_type.as_str()], |row| {
+                Ok((row.get::<_, i64>(0)?, read_stamp_style(row, 1)?))
+            })
+            .map_err(style_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(style_store_error)?;
+        Ok(rows)
+    }
+
+    fn create_style(
+        &mut self,
+        style_type: StyleType,
+        style: &StampStyle,
+    ) -> Result<i64, StoreError> {
+        if let Err(message) = validate_stamp_style(style) {
+            return Err(StoreError::new(message));
+        }
+        let transaction = self.conn.transaction().map_err(Self::error)?;
+        let new_id: i64 = transaction
+            .query_row(
+                "SELECT COALESCE(MAX(Style_id), 0) + 1 FROM TimeStampStyles \
+                 WHERE Style_type = ?1",
+                [style_type.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(Self::error)?;
+        transaction
+            .execute(
+                "INSERT INTO TimeStampStyles \
+                    (Style_type, Style_id, Stamp_prefix, Stamp_suffix, \
+                     Stamp_delimiter, Stamp_weight, Stamp_slant, Stamp_underline, \
+                     Stamp_font, Stamp_fontsize, Stamp_textcolour, Stamp_bgcolour, \
+                     Stamp_format, Stamp_hmformat, Precision) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                rusqlite::params![
+                    style_type.as_str(),
+                    new_id,
+                    style.prefix,
+                    style.suffix,
+                    style.delimiter,
+                    style.weight,
+                    style.slant,
+                    style.underline,
+                    style.font,
+                    style.fontsize,
+                    style.textcolour.trim_matches('#'),
+                    style.bgcolour.trim_matches('#'),
+                    style.format,
+                    style.hmformat,
+                    style.precision,
+                ],
+            )
+            .map_err(Self::error)?;
+        transaction.commit().map_err(Self::error)?;
+        Ok(new_id)
+    }
+
+    fn delete_style(&mut self, style_type: StyleType, style_id: i64) -> Result<(), StoreError> {
+        if style_id <= 0 {
+            return Err(StoreError::new(
+                "cannot delete style 0 or the generated default; only custom styles (Style_id > 0) can be deleted",
+            ));
+        }
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM TimeStampStyles WHERE Style_type = ?1 AND Style_id = ?2",
+                rusqlite::params![style_type.as_str(), style_id],
+            )
+            .map_err(Self::error)?;
+        if deleted == 0 {
+            return Err(StoreError::new(format!(
+                "style {style_type} #{style_id} not found"
+            )));
+        }
+        Ok(())
+    }
+
+    fn list_clients(&self) -> Result<Vec<crate::style::ClientOption>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT Client_id, Client_name FROM Clients ORDER BY Client_id")
+            .map_err(Self::error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(crate::style::ClientOption {
+                    client_id: row.get(0)?,
+                    name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                })
+            })
+            .map_err(Self::error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Self::error)?;
+        Ok(rows)
+    }
+
+    fn assign_client_style(
+        &mut self,
+        client_id: i64,
+        style_type: StyleType,
+        style_id: i64,
+    ) -> Result<(), StoreError> {
+        let sql = format!(
+            "UPDATE Clients SET {} = ?1 WHERE Client_id = ?2",
+            style_type.client_column()
+        );
+        let updated = self
+            .conn
+            .execute(&sql, rusqlite::params![style_id, client_id])
+            .map_err(Self::error)?;
+        if updated == 0 {
+            return Err(StoreError::new(format!("client #{client_id} not found")));
+        }
+        Ok(())
     }
 }
 
@@ -1782,6 +1981,152 @@ mod tests {
 
         assert!(store.delete_job(audio).expect("delete"));
         assert!(store.sentences(audio).expect("sentences").is_empty());
+    }
+
+    fn stamp_style(prefix: &str) -> StampStyle {
+        StampStyle {
+            prefix: prefix.to_string(),
+            suffix: ")".to_string(),
+            delimiter: ":".to_string(),
+            weight: "Normal".to_string(),
+            slant: "Normal".to_string(),
+            underline: "Normal".to_string(),
+            font: String::new(),
+            fontsize: 0,
+            textcolour: String::new(),
+            bgcolour: String::new(),
+            format: 1,
+            hmformat: 0,
+            precision: 1,
+        }
+    }
+
+    #[test]
+    fn create_style_round_trips_with_next_free_ids_independent_per_type() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+
+        let first = store
+            .create_style(StyleType::Timestamp, &stamp_style("("))
+            .expect("create timestamp");
+        let unclear = store
+            .create_style(StyleType::Unclear, &stamp_style("[Unclear "))
+            .expect("create unclear");
+        let second = store
+            .create_style(StyleType::Timestamp, &stamp_style("<"))
+            .expect("create second timestamp");
+
+        assert_eq!(first, 1);
+        assert_eq!(unclear, 1, "id allocation is independent per type");
+        assert_eq!(second, 2);
+
+        let rows = store.list_styles(StyleType::Timestamp).expect("list");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, 1);
+        assert_eq!(rows[0].1.prefix, "(");
+        assert_eq!(rows[1].0, 2);
+        assert_eq!(rows[1].1.prefix, "<");
+
+        let read_back = store
+            .style(StyleType::Timestamp, 2)
+            .expect("read back")
+            .expect("row exists");
+        assert_eq!(read_back, stamp_style("<"));
+    }
+
+    #[test]
+    fn a_created_style_is_visible_to_a_separate_read_only_connection() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        // Open the protocol-style read-only store *before* the create, to
+        // pin the WAL visibility requirement without reopening the DB.
+        let reader = SqliteStyleStore::open_read_only(&path).expect("read-only store");
+
+        let new_id = store
+            .create_style(StyleType::User1, &stamp_style("(U1 "))
+            .expect("create");
+        let resolved = crate::style::resolve_style(&reader, StyleType::User1, new_id, None)
+            .expect("resolve through read-only store");
+        assert_eq!(resolved.style.prefix, "(U1 ");
+        assert_eq!(resolved.style_id, Some(new_id));
+        assert_eq!(resolved.resolved_from, crate::style::ResolvedFrom::Override);
+    }
+
+    #[test]
+    fn deleting_custom_styles_works_but_style_zero_is_untouchable() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        let zero_id = store
+            .create_style(StyleType::Timestamp, &stamp_style("z"))
+            .expect("create");
+        store
+            .delete_style(StyleType::Timestamp, zero_id)
+            .expect("delete custom");
+        assert!(store
+            .style(StyleType::Timestamp, zero_id)
+            .expect("read")
+            .is_none());
+
+        let error = store
+            .delete_style(StyleType::Timestamp, 0)
+            .expect_err("delete style 0 must fail");
+        assert!(error.to_string().contains("style 0"), "{error}");
+    }
+
+    #[test]
+    fn out_of_range_writes_are_rejected_with_the_field_name() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+
+        let mut bad = stamp_style("(");
+        bad.format = 9;
+        let error = store
+            .create_style(StyleType::Timestamp, &bad)
+            .expect_err("format out of range");
+        assert!(error.to_string().contains("Stamp_format"), "{error}");
+
+        let mut bad = stamp_style("(");
+        bad.delimiter = "::".to_string();
+        let error = store
+            .create_style(StyleType::Timestamp, &bad)
+            .expect_err("delimiter too long");
+        assert!(error.to_string().contains("Stamp_delimiter"), "{error}");
+        assert!(
+            store
+                .list_styles(StyleType::Timestamp)
+                .expect("list")
+                .is_empty(),
+            "nothing may be written when any field is invalid"
+        );
+    }
+
+    #[test]
+    fn assign_to_client_points_the_client_column_at_the_new_style() {
+        let (_directory, path) = database();
+        let mut store = SqliteJobStore::open(&path).expect("open");
+        store
+            .conn
+            .execute(
+                "INSERT INTO Clients (Client_id, Client_name) VALUES (3, 'Test Client')",
+                [],
+            )
+            .expect("client");
+        let new_id = store
+            .create_style(StyleType::Timestamp, &stamp_style("(C "))
+            .expect("create");
+        store
+            .assign_client_style(3, StyleType::Timestamp, new_id)
+            .expect("assign");
+
+        let resolved =
+            crate::style::resolve_style(&store, StyleType::Timestamp, 0, Some(3)).expect("resolve");
+        assert_eq!(resolved.style.prefix, "(C ");
+        assert_eq!(resolved.style_id, Some(new_id));
+        assert_eq!(resolved.resolved_from, crate::style::ResolvedFrom::Client);
+
+        let clients = store.list_clients().expect("clients");
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].name, "Test Client");
     }
 
     #[test]

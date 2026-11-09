@@ -19,7 +19,7 @@ use crate::engine::PlaybackState;
 use crate::keymap::Mode;
 
 use super::app::{App, Pane, UiAction, UiHit};
-use super::command::{COMMANDS, Suggestion};
+use super::command::{Suggestion, COMMANDS};
 use super::state::{GlobalTab, PaneId, UtilTab};
 use super::theme::*;
 
@@ -182,6 +182,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.browser_rect = None;
     app.help_rect = None;
     app.palette_rect = None;
+    app.stamps_rect = None;
 
     let area = f.area();
     f.render_widget(Block::default().style(base()), area);
@@ -209,6 +210,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     if app.help.is_some() {
         draw_help(f, app, area);
+    } else if app.stamp_form.is_some() {
+        draw_stamp_form(f, app, area);
+    } else if app.stamps.is_some() {
+        draw_stamps(f, app, area);
     } else if app.view.mode == Mode::Command {
         draw_palette(f, app, area);
     } else if app.view.mode == Mode::Search {
@@ -250,7 +255,10 @@ fn draw_tabs(f: &mut Frame, app: &mut App, area: Rect) {
     let mut rx = area.right().saturating_sub(1);
     let line = Line::from(vec![
         sp("vim-like: ", dim()),
-        sp(format!("{} ▾", app.view.mode.label()), bold(mode_colour(app.view.mode))),
+        sp(
+            format!("{} ▾", app.view.mode.label()),
+            bold(mode_colour(app.view.mode)),
+        ),
     ]);
     put_right(f, app, &mut rx, x, y, line, Some(UiAction::EditMode));
     rx = rx.saturating_sub(2);
@@ -392,7 +400,15 @@ fn draw_deck(f: &mut Frame, app: &mut App, area: Rect) {
             Some(UiAction::SpeedCycle),
         )
         && place(f, app, &mut x, limit, y, sep(), None)
-        && place(f, app, &mut x, limit, y, Line::from(sp("♪", fg(app.theme.blue))), None)
+        && place(
+            f,
+            app,
+            &mut x,
+            limit,
+            y,
+            Line::from(sp("♪", fg(app.theme.blue))),
+            None,
+        )
         && place(
             f,
             app,
@@ -402,7 +418,15 @@ fn draw_deck(f: &mut Frame, app: &mut App, area: Rect) {
             Line::from(slider(12, vol)),
             Some(UiAction::VolumeBar),
         )
-        && place(f, app, &mut x, limit, y, Line::from(sp(vol_txt, dim())), None)
+        && place(
+            f,
+            app,
+            &mut x,
+            limit,
+            y,
+            Line::from(sp(vol_txt, dim())),
+            None,
+        )
         && place(f, app, &mut x, limit, y, sep(), None)
         && place(
             f,
@@ -466,7 +490,11 @@ fn draw_wave(f: &mut Frame, app: &mut App, area: Rect) {
                 spans.push(sp("┃", fg(YELLOW)));
                 continue;
             }
-            let color = if c < head { app.theme.blue } else { app.theme.wave_off };
+            let color = if c < head {
+                app.theme.blue
+            } else {
+                app.theme.wave_off
+            };
             let a = amp * half;
             let lo = (half - a).max(top);
             let hi = (half + a).min(bot);
@@ -490,9 +518,9 @@ fn draw_wave(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn wave_amps(seed_text: &str, cols: usize) -> Vec<f32> {
-    let seed = seed_text
-        .bytes()
-        .fold(0u32, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte as u32));
+    let seed = seed_text.bytes().fold(0u32, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(byte as u32)
+    });
     (0..cols)
         .map(|column| {
             let x = column as f32;
@@ -524,7 +552,8 @@ fn draw_transcription(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    let both_collapsed = (!status.visible || status.collapsed) && (!recent.visible || recent.collapsed);
+    let both_collapsed =
+        (!status.visible || status.collapsed) && (!recent.visible || recent.collapsed);
     let h = if both_collapsed {
         1.min(area.height)
     } else {
@@ -684,16 +713,23 @@ fn draw_silences_table(f: &mut Frame, app: &mut App, area: Rect, focused: bool) 
     if area.height == 0 {
         return;
     }
-    let head = Line::from(sp(
-        "  silence start | silence end | Duration",
-        dim(),
-    ));
+    let head = Line::from(sp("  silence start | silence end | Duration", dim()));
     f.render_widget(
         Paragraph::new(head),
         Rect::new(area.x, area.y, area.width, 1),
     );
     if app.panels.silences.is_empty() {
-        empty_hint(f, app, Rect::new(area.x, area.y + 1, area.width, area.height.saturating_sub(1)), "No silences registered. Run silence-detect to find them.");
+        empty_hint(
+            f,
+            app,
+            Rect::new(
+                area.x,
+                area.y + 1,
+                area.width,
+                area.height.saturating_sub(1),
+            ),
+            "No silences registered. Run silence-detect to find them.",
+        );
         return;
     }
     let list = Rect::new(
@@ -711,20 +747,26 @@ fn draw_silences_table(f: &mut Frame, app: &mut App, area: Rect, focused: bool) 
         .silences
         .iter()
         .map(|silence| {
-            Line::from(vec![
-                sp(
-                    format!(
-                        "  {:>11}  {:>11}  {:>8}",
-                        silence.start_text(),
-                        silence.end_text(),
-                        silence.duration_text()
-                    ),
-                    fg(app.theme.fg),
+            Line::from(vec![sp(
+                format!(
+                    "  {:>11}  {:>11}  {:>8}",
+                    silence.start_text(),
+                    silence.end_text(),
+                    silence.duration_text()
                 ),
-            ])
+                fg(app.theme.fg),
+            )])
         })
         .collect();
-    draw_list(f, app, list, items, selected, focused, UiAction::SilenceItem);
+    draw_list(
+        f,
+        app,
+        list,
+        items,
+        selected,
+        focused,
+        UiAction::SilenceItem,
+    );
 }
 
 fn draw_status_pane(f: &mut Frame, app: &mut App, area: Rect) {
@@ -796,11 +838,7 @@ fn draw_status_pane(f: &mut Frame, app: &mut App, area: Rect) {
                     sp("State:      ", dim()),
                     sp(app.view.state_label().to_string(), fg(CYAN)),
                     sp(
-                        format!(
-                            "   {:.2}x · {}",
-                            app.view.rate,
-                            app.view.eq_label()
-                        ),
+                        format!("   {:.2}x · {}", app.view.rate, app.view.eq_label()),
                         dim(),
                     ),
                 ]),
@@ -818,8 +856,16 @@ fn draw_status_pane(f: &mut Frame, app: &mut App, area: Rect) {
                     sp(
                         format!(
                             "{} / {}",
-                            if app.pane(Pane::Status).visible { "status" } else { "—" },
-                            if app.pane(Pane::Recent).visible { "recent" } else { "—" },
+                            if app.pane(Pane::Status).visible {
+                                "status"
+                            } else {
+                                "—"
+                            },
+                            if app.pane(Pane::Recent).visible {
+                                "recent"
+                            } else {
+                                "—"
+                            },
                         ),
                         fg(app.theme.fg),
                     ),
@@ -830,25 +876,9 @@ fn draw_status_pane(f: &mut Frame, app: &mut App, area: Rect) {
             if inner.height > n + 1 {
                 let y = inner.bottom() - 1;
                 let mut x = inner.x;
-                x += put(
-                    f,
-                    app,
-                    x,
-                    y,
-                    " ? ",
-                    keycap(),
-                    Some(UiAction::ToggleHelp),
-                ) + 1;
+                x += put(f, app, x, y, " ? ", keycap(), Some(UiAction::ToggleHelp)) + 1;
                 x += put(f, app, x, y, "for help", dim(), None) + 2;
-                x += put(
-                    f,
-                    app,
-                    x,
-                    y,
-                    " : ",
-                    keycap(),
-                    Some(UiAction::OpenPalette),
-                ) + 1;
+                x += put(f, app, x, y, " : ", keycap(), Some(UiAction::OpenPalette)) + 1;
                 put(f, app, x, y, "for command menu", dim(), None);
             }
         }
@@ -878,19 +908,14 @@ fn draw_status_pane(f: &mut Frame, app: &mut App, area: Rect) {
                             sp(format!("{:>2}  ", row + 1), dim()),
                             sp(if current { "▶ " } else { "  " }, fg(BLUE)),
                             sp(format!("{status:<12} "), fg(YELLOW)),
-                            sp(entry.filename.to_string_lossy().to_string(), fg(app.theme.fg)),
+                            sp(
+                                entry.filename.to_string_lossy().to_string(),
+                                fg(app.theme.fg),
+                            ),
                         ])
                     })
                     .collect();
-                draw_list(
-                    f,
-                    app,
-                    inner,
-                    items,
-                    selected,
-                    focused,
-                    UiAction::QueueItem,
-                );
+                draw_list(f, app, inner, items, selected, focused, UiAction::QueueItem);
             }
         }
         UtilTab::Silences => {
@@ -954,7 +979,10 @@ fn draw_recent_pane(f: &mut Frame, app: &mut App, area: Rect) {
             let entry = &app.panels.recent[*index];
             let on = current.as_deref() == Some(entry.filename.to_string_lossy().as_ref());
             Line::from(vec![
-                sp(if on { "▶ " } else { "▫ " }, fg(if on { BLUE } else { DIM })),
+                sp(
+                    if on { "▶ " } else { "▫ " },
+                    fg(if on { BLUE } else { DIM }),
+                ),
                 sp(format!("{:<8} ", entry.position), dim()),
                 sp(
                     fit(&file_name(&entry.filename), w),
@@ -1011,7 +1039,10 @@ fn draw_files(f: &mut Frame, app: &mut App, area: Rect) {
         format!("  {} {:>12}  {}", fit("NAME", w), "POSITION", "STATUS"),
         dim(),
     )]);
-    f.render_widget(Paragraph::new(head), Rect::new(inner.x, inner.y, inner.width, 1));
+    f.render_widget(
+        Paragraph::new(head),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
     let items = rows
         .iter()
         .map(|row| {
@@ -1047,15 +1078,7 @@ fn draw_settings(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
     let selected = app.settings_selected.min(settings.len().saturating_sub(1));
-    draw_list(
-        f,
-        app,
-        inner,
-        items,
-        selected,
-        true,
-        UiAction::SettingItem,
-    );
+    draw_list(f, app, inner, items, selected, true, UiAction::SettingItem);
 }
 
 fn draw_about(f: &mut Frame, app: &mut App, area: Rect) {
@@ -1146,69 +1169,73 @@ fn draw_footer(f: &mut Frame, app: &mut App, area: Rect) {
             sp(format!("{icon} "), st),
             sp(
                 p.title().to_string(),
-                if s.visible {
-                    fg(app.theme.fg)
-                } else {
-                    dim()
-                },
+                if s.visible { fg(app.theme.fg) } else { dim() },
             ),
         ]);
-        if put_right(f, app, &mut rx, x, y, line, Some(UiAction::ToggleVisible(*p))) {
+        if put_right(
+            f,
+            app,
+            &mut rx,
+            x,
+            y,
+            line,
+            Some(UiAction::ToggleVisible(*p)),
+        ) {
             rx = rx.saturating_sub(2);
         }
     }
 
     // context hints in whatever room is left
     let hints: Vec<(&str, &str, Option<UiAction>)> = match app.view.mode {
-            Mode::Normal => match app.global {
-                GlobalTab::Transcription => vec![
-                    ("Space", "Play/Pause", Some(UiAction::PlayPause)),
-                    ("s", "Stop", Some(UiAction::Stop)),
-                    ("H/L", "Seek", None),
-                    ("j/k", "Move", None),
-                    ("Tab", "Pane", Some(UiAction::NextPane)),
-                    ("F1-F3", "Panes", None),
-                    (":", "Command", Some(UiAction::OpenPalette)),
-                    ("?", "Help", Some(UiAction::ToggleHelp)),
-                    ("q", "Quit", None),
-                ],
-                GlobalTab::Files => vec![
-                    ("j/k", "Move", None),
-                    ("Enter", "Open", None),
-                    ("d", "Remove", None),
-                    ("1-4", "Tabs", None),
-                    (":", "Command", Some(UiAction::OpenPalette)),
-                    ("?", "Help", Some(UiAction::ToggleHelp)),
-                ],
-                GlobalTab::Settings => vec![
-                    ("Enter", "Toggle", None),
-                    ("j/k", "Move", None),
-                    ("1-4", "Tabs", None),
-                    (":", "Command", Some(UiAction::OpenPalette)),
-                    ("?", "Help", Some(UiAction::ToggleHelp)),
-                ],
-                GlobalTab::About => vec![
-                    ("1-4", "Tabs", None),
-                    (":", "Command", Some(UiAction::OpenPalette)),
-                    ("?", "Help", Some(UiAction::ToggleHelp)),
-                    ("q", "Quit", None),
-                ],
-            },
-            Mode::Insert => vec![
-                ("Esc", "Normal", None),
-                ("^T", "Timestamp", Some(UiAction::StampLine)),
-                ("F5", "Play/Pause", Some(UiAction::PlayPause)),
+        Mode::Normal => match app.global {
+            GlobalTab::Transcription => vec![
+                ("Space", "Play/Pause", Some(UiAction::PlayPause)),
+                ("s", "Stop", Some(UiAction::Stop)),
+                ("H/L", "Seek", None),
+                ("j/k", "Move", None),
+                ("Tab", "Pane", Some(UiAction::NextPane)),
+                ("F1-F3", "Panes", None),
+                (":", "Command", Some(UiAction::OpenPalette)),
+                ("?", "Help", Some(UiAction::ToggleHelp)),
+                ("q", "Quit", None),
             ],
-            Mode::Visual => vec![("Esc", "Normal", None)],
-            Mode::Search => vec![("Enter", "Apply", None), ("Esc", "Close", None)],
-            Mode::Command => vec![
-                ("Enter", "Run", None),
-                ("Tab", "Complete", None),
-                ("Esc", "Close", None),
+            GlobalTab::Files => vec![
+                ("j/k", "Move", None),
+                ("Enter", "Open", None),
+                ("d", "Remove", None),
+                ("1-4", "Tabs", None),
+                (":", "Command", Some(UiAction::OpenPalette)),
+                ("?", "Help", Some(UiAction::ToggleHelp)),
             ],
-        };
-        let limit = rx.saturating_sub(1);
-        for (k, label, act) in hints {
+            GlobalTab::Settings => vec![
+                ("Enter", "Toggle", None),
+                ("j/k", "Move", None),
+                ("1-4", "Tabs", None),
+                (":", "Command", Some(UiAction::OpenPalette)),
+                ("?", "Help", Some(UiAction::ToggleHelp)),
+            ],
+            GlobalTab::About => vec![
+                ("1-4", "Tabs", None),
+                (":", "Command", Some(UiAction::OpenPalette)),
+                ("?", "Help", Some(UiAction::ToggleHelp)),
+                ("q", "Quit", None),
+            ],
+        },
+        Mode::Insert => vec![
+            ("Esc", "Normal", None),
+            ("^T", "Timestamp", Some(UiAction::StampLine)),
+            ("F5", "Play/Pause", Some(UiAction::PlayPause)),
+        ],
+        Mode::Visual => vec![("Esc", "Normal", None)],
+        Mode::Search => vec![("Enter", "Apply", None), ("Esc", "Close", None)],
+        Mode::Command => vec![
+            ("Enter", "Run", None),
+            ("Tab", "Complete", None),
+            ("Esc", "Close", None),
+        ],
+    };
+    let limit = rx.saturating_sub(1);
+    for (k, label, act) in hints {
         let key = Line::from(sp(format!(" {k} "), keycap()));
         let lab = Line::from(sp(label, dim()));
         let need = key.width() as u16 + 1 + lab.width() as u16 + 1;
@@ -1252,7 +1279,11 @@ fn draw_palette(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let q = app.command_text().to_string();
-    let mode = if app.palette_normal { " NORMAL " } else { " INSERT " };
+    let mode = if app.palette_normal {
+        " NORMAL "
+    } else {
+        " INSERT "
+    };
     let prefix = format!(": {mode}");
     put_line(
         f,
@@ -1405,6 +1436,70 @@ fn draw_browser(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
+fn draw_stamps(f: &mut Frame, app: &mut App, area: Rect) {
+    app.hits.clear();
+    let Some(overlay) = app.stamps.clone() else {
+        return;
+    };
+    let current_ms = app.view.position_ms;
+    let lines = match app.current_style_view() {
+        Some(view) => super::stamps::display_lines(view.kind, &view.resolution, current_ms),
+        None => vec![
+            format!("stamps: {} — asking the engine…", overlay.kind),
+            String::new(),
+            "esc close · j/k cycle kinds · n new style · d delete shown style".to_string(),
+        ],
+    };
+    let lines = {
+        let mut with_hints = lines;
+        with_hints.push(String::new());
+        with_hints.push(
+            "j/k cycle standard/unclear/unclearends/user1/user2/user3 · n new · d delete shown (custom only) · esc close"
+                .to_string(),
+        );
+        with_hints
+    };
+    let r = centered(area, 84, (lines.len() as u16 + 4).min(area.height));
+    app.stamps_rect = Some(r);
+    let title = format!("Stamps · {}", overlay.kind);
+    let inner = overlay_block(f, app, r, &title);
+    if inner.height == 0 {
+        return;
+    }
+    let scroll = overlay.scroll.min(lines.len().saturating_sub(1));
+    let visible: Vec<Line<'static>> = lines
+        .into_iter()
+        .skip(scroll)
+        .take(inner.height as usize)
+        .map(|line| Line::from(sp(line, fg(app.theme.fg))))
+        .collect();
+    f.render_widget(Paragraph::new(visible), inner);
+}
+
+fn draw_stamp_form(f: &mut Frame, app: &mut App, area: Rect) {
+    app.hits.clear();
+    let Some(form) = app.stamp_form.clone() else {
+        return;
+    };
+    let current_ms = app.view.position_ms;
+    let lines = super::stamps::form_lines(&form, current_ms);
+    let r = centered(area, 84, (lines.len() as u16 + 4).min(area.height));
+    app.stamps_rect = Some(r);
+    let title = format!("New {} style", form.style_type());
+    let inner = overlay_block(f, app, r, &title);
+    if inner.height == 0 {
+        return;
+    }
+    let scroll = app.form_scroll.min(lines.len().saturating_sub(1));
+    let visible: Vec<Line<'static>> = lines
+        .into_iter()
+        .skip(scroll)
+        .take(inner.height as usize)
+        .map(|line| Line::from(sp(line, fg(app.theme.fg))))
+        .collect();
+    f.render_widget(Paragraph::new(visible), inner);
+}
+
 fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
     app.hits.clear();
     let rows = help_lines(app);
@@ -1474,6 +1569,13 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
         body("  h or left         parent  .          toggle dotfiles".to_string()),
         body("  a                 add the selected file to the queue".to_string()),
         body("  esc or q          close".to_string()),
+        body(String::new()),
+        heading("STAMPS"),
+        body("  :stamps [kind]    show the resolved timestamp format for standard, unclear, unclearends, user1, user2 or user3".to_string()),
+        body("  :stamps new [kind] clone the resolved style and create a custom format".to_string()),
+        body("  :stamps delete ID delete a custom style (style 0 is never deletable)".to_string()),
+        body("  j/k in overlay    cycle kinds · n new · d delete shown custom style · esc close".to_string()),
+        body("  j/k in form       focus a field · i edit · enter commit/save · esc abandon · u use-now · a assign-to-client".to_string()),
         body(String::new()),
         heading("MOUSE"),
         body("  click tabs, buttons, rows and pane headers".to_string()),

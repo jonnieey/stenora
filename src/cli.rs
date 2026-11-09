@@ -699,6 +699,17 @@ fn build_runtime(config: &Config, mpv: Option<PathBuf>) -> Result<SessionRuntime
         settings,
     );
     engine.set_process_runner(crate::silence::SystemProcessRunner);
+    // The session surfaces own a read-write style store so `:stamps` can
+    // create custom formats without restarting; the protocol's separate
+    // read-only connection sees new rows through SQLite WAL (issue 27).
+    // `stenora ts` never attaches one and keeps the read-only Empty path.
+    match SqliteJobStore::open(&config.behaviour.database.path) {
+        Ok(styles) => engine.set_style_store(Box::new(styles)),
+        Err(error) => eprintln!(
+            "warning: cannot open timestamp styles at {}: {error}; generated defaults will be used",
+            config.behaviour.database.path.display()
+        ),
+    }
 
     // Equaliser presets live beside the database so a user can add, remove or
     // edit them without rebuilding the binary. The shipped table is always

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::action::{parse_action, Action, ActionDefaults};
 use crate::duration::parse_position;
+use crate::style::StampKind;
 
 use super::app::Pane;
 use super::browser::expand_path;
@@ -47,8 +48,25 @@ pub enum UiCommand {
     Mouse(Option<bool>),
     /// Show the help overlay.
     Help,
+    /// Show or create timestamp styles (`:stamps [kind]`, `:stamps new`,
+    /// `:stamps delete <id>`).
+    Stamps {
+        kind: Option<StampKind>,
+        action: StampsAction,
+    },
     /// Leave the screen.
     Quit,
+}
+
+/// The sub-action of `:stamps`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StampsAction {
+    /// Display the resolved style.
+    Show,
+    /// Clone and create a custom style.
+    New,
+    /// Delete a custom row by id.
+    Delete(i64),
 }
 
 /// A completion candidate and its short description.
@@ -74,6 +92,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("minimal", "toggle the minimal view"),
     ("queue", "add, list, remove or play the queue"),
     ("mouse", "enable, disable or toggle mouse capture"),
+    ("stamps", "show timestamp format and create custom styles"),
     ("quit", "leave the screen"),
     ("play", "start or resume playback"),
     ("pause", "pause playback"),
@@ -92,7 +111,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("volume-down", "lower volume"),
     ("mute", "toggle mute"),
     ("loop", "set, mark or clear loop points"),
-    ("silence-detect", "detect silences [min seconds] [dB modifier]"),
+    (
+        "silence-detect",
+        "detect silences [min seconds] [dB modifier]",
+    ),
     ("silences", "list registered silences"),
     ("silence-prev", "jump to the previous silence"),
     ("silence-next", "jump to the next silence"),
@@ -163,15 +185,21 @@ pub fn parse(line: &str, defaults: &ActionDefaults) -> Result<UiCommand, String>
         "tab-next" => no_args(&words, UiCommand::GlobalNext),
         "tab-previous" => no_args(&words, UiCommand::GlobalPrevious),
         "tab" | "tabs" => {
-            let target = words.get(1).ok_or("tab needs transcription, files, settings or about")?;
-            let tab = GlobalTab::parse(target)
-                .ok_or(format!("unknown tab {target:?}; use transcription, files, settings or about"))?;
+            let target = words
+                .get(1)
+                .ok_or("tab needs transcription, files, settings or about")?;
+            let tab = GlobalTab::parse(target).ok_or(format!(
+                "unknown tab {target:?}; use transcription, files, settings or about"
+            ))?;
             ok_exact(&words, 2, UiCommand::Global(tab))
         }
         "util" => {
-            let target = words.get(1).ok_or("util needs status, queue, silences or log")?;
-            let util = UtilTab::parse(target)
-                .ok_or(format!("unknown util {target:?}; use status, queue, silences or log"))?;
+            let target = words
+                .get(1)
+                .ok_or("util needs status, queue, silences or log")?;
+            let util = UtilTab::parse(target).ok_or(format!(
+                "unknown util {target:?}; use status, queue, silences or log"
+            ))?;
             ok_exact(&words, 2, UiCommand::Util(util))
         }
         "pane" => {
@@ -183,20 +211,27 @@ pub fn parse(line: &str, defaults: &ActionDefaults) -> Result<UiCommand, String>
                 Some("show") | Some("on") => UiCommand::PaneVisible(pane, Some(true)),
                 Some("hide") | Some("off") => UiCommand::PaneVisible(pane, Some(false)),
                 Some("collapse") => UiCommand::PaneCollapse(pane),
-                Some(other) => return Err(format!("unknown pane action {other:?}; use show, hide or collapse")),
+                Some(other) => {
+                    return Err(format!(
+                        "unknown pane action {other:?}; use show, hide or collapse"
+                    ))
+                }
             };
             ok_exact(&words, words.len().min(3), action)
         }
         "panes" => no_args(&words, UiCommand::ShowAllPanes),
         "minimal" => no_args(&words, UiCommand::Minimal),
         "focus" => {
-            let target = words.get(1).ok_or("focus needs status, queue, recent or log")?;
+            let target = words
+                .get(1)
+                .ok_or("focus needs status, queue, recent or log")?;
             match target.to_ascii_lowercase().as_str() {
                 "queue" => ok_exact(&words, 2, UiCommand::Focus(Pane::Status)),
                 "log" | "messages" => ok_exact(&words, 2, UiCommand::Focus(Pane::Status)),
                 _ => {
-                    let pane = PaneId::parse(target)
-                        .ok_or(format!("unknown pane {target:?}; use status, queue, recent or log"))?;
+                    let pane = PaneId::parse(target).ok_or(format!(
+                        "unknown pane {target:?}; use status, queue, recent or log"
+                    ))?;
                     ok_exact(&words, 2, UiCommand::Focus(pane))
                 }
             }
@@ -215,6 +250,7 @@ pub fn parse(line: &str, defaults: &ActionDefaults) -> Result<UiCommand, String>
             };
             ok_exact(&words, 2, UiCommand::Mouse(mode))
         }
+        "stamps" => parse_stamps(&words),
         "queue" => parse_queue(&words),
         "delete" => {
             let path = if words.len() > 1 {
@@ -233,6 +269,74 @@ pub fn parse(line: &str, defaults: &ActionDefaults) -> Result<UiCommand, String>
             parse_action(line, defaults)
                 .map(|action| UiCommand::Actions(vec![action]))
                 .map_err(|error| error.to_string())
+        }
+    }
+}
+
+fn parse_stamps_kind(word: &str) -> Result<StampKind, String> {
+    StampKind::parse_word(word).ok_or_else(|| {
+        format!(
+            "unknown stamp kind {word:?}; use standard, unclear, unclearends, user1, user2 or user3"
+        )
+    })
+}
+
+fn parse_stamps(words: &[String]) -> Result<UiCommand, String> {
+    if words.len() == 1 {
+        return Ok(UiCommand::Stamps {
+            kind: None,
+            action: StampsAction::Show,
+        });
+    }
+    let subcommand = words[1].to_ascii_lowercase();
+    match subcommand.as_str() {
+        "new" => {
+            let kind = if words.len() > 2 {
+                Some(parse_stamps_kind(&words[2])?)
+            } else {
+                None
+            };
+            if words.len() > 3 {
+                return Err("stamps new takes at most one argument (the kind)".to_string());
+            }
+            Ok(UiCommand::Stamps {
+                kind,
+                action: StampsAction::New,
+            })
+        }
+        "delete" => {
+            let Some(id_word) = words.get(2) else {
+                return Err("stamps delete needs a style id, e.g. :stamps delete 3".to_string());
+            };
+            let id = id_word
+                .parse::<i64>()
+                .map_err(|_| format!("stamps delete id must be a whole number, got {id_word:?}"))?;
+            // Ids are only unique per Style_type, so an explicit kind is
+            // supported: `:stamps delete 3 unclear`. Without one, the
+            // TUI falls back to the open overlay's kind (or Standard).
+            let kind = if words.len() > 3 {
+                Some(parse_stamps_kind(&words[3])?)
+            } else {
+                None
+            };
+            if words.len() > 4 {
+                return Err("stamps delete takes at most two arguments (id, kind)".to_string());
+            }
+            Ok(UiCommand::Stamps {
+                kind,
+                action: StampsAction::Delete(id),
+            })
+        }
+        other => {
+            // `:stamps <kind>` shows that kind.
+            let kind = parse_stamps_kind(other)?;
+            if words.len() > 2 {
+                return Err("stamps takes at most one argument (the kind)".to_string());
+            }
+            Ok(UiCommand::Stamps {
+                kind: Some(kind),
+                action: StampsAction::Show,
+            })
         }
     }
 }
@@ -418,10 +522,7 @@ pub fn suggestions(line: &str, cursor: usize) -> Vec<Suggestion> {
         ),
         "pane" if words.len() == 1 => matching(
             token,
-            &[
-                ("status", "status pane"),
-                ("recent", "recent pane"),
-            ],
+            &[("status", "status pane"), ("recent", "recent pane")],
         ),
         "pane" if words.len() == 2 => matching(
             token,
@@ -438,6 +539,34 @@ pub fn suggestions(line: &str, cursor: usize) -> Vec<Suggestion> {
                 ("on", "capture mouse events"),
                 ("off", "restore terminal text selection"),
                 ("toggle", "flip mouse capture"),
+            ],
+        ),
+        "stamps" if words.len() == 1 => matching(
+            token,
+            &[
+                ("new", "clone the resolved style and create a custom format"),
+                ("delete", "delete a custom style by id"),
+                ("standard", "standard (Timestamp) timestamps"),
+                ("unclear", "unclear timestamps"),
+                ("unclearends", "unclear-ends timestamps"),
+                ("user1", "user1 timestamps"),
+                ("user2", "user2 timestamps"),
+                ("user3", "user3 timestamps"),
+                ("bookmark", "bookmark timestamps (Timestamp alias)"),
+                ("comment", "comment timestamps (Timestamp alias)"),
+                ("table", "table timestamps (Timestamp alias)"),
+                ("on-screen-display", "OSD timestamps (Timestamp alias)"),
+            ],
+        ),
+        "stamps" if words.len() == 2 && words[1] == "new" => matching(
+            token,
+            &[
+                ("standard", "standard (Timestamp) timestamps"),
+                ("unclear", "unclear timestamps"),
+                ("unclearends", "unclear-ends timestamps"),
+                ("user1", "user1 timestamps"),
+                ("user2", "user2 timestamps"),
+                ("user3", "user3 timestamps"),
             ],
         ),
         "open" | "edit" | "browse" | "files" | "delete" => path_suggestions(token),

@@ -8,11 +8,14 @@ mod app;
 mod browser;
 mod command;
 mod input;
+mod stamps;
 mod state;
 #[cfg(test)]
 mod tests;
 mod theme;
 mod ui;
+
+pub use stamps::{StampForm, StampsOverlay};
 
 use std::io::{self, Stdout};
 use std::panic;
@@ -21,8 +24,8 @@ use std::time::Duration;
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event as TerminalEvent, KeyEvent,
-    KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
+    self, DisableMouseCapture, EnableMouseCapture, Event as TerminalEvent, KeyEvent, KeyEventKind,
+    MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -267,6 +270,14 @@ fn handle_input<P: Player, S: JobStore, C: Clock>(
         handle_help_key(app, key);
         return Ok(());
     }
+    if app.stamp_form.is_some() {
+        handle_stamp_form_key(engine, app, key)?;
+        return Ok(());
+    }
+    if app.stamps.is_some() {
+        handle_stamps_key(engine, app, key)?;
+        return Ok(());
+    }
     if app.browser.is_some() {
         handle_browser_key(engine, app, key)?;
         return Ok(());
@@ -391,7 +402,9 @@ fn dispatch_action<P: Player, S: JobStore, C: Clock>(
     app.note_action(action.name());
     match engine.handle(Command::Action(action)) {
         Ok(events) => {
-            let opened_file = events.iter().any(|event| matches!(event, crate::engine::Event::File { .. }));
+            let opened_file = events
+                .iter()
+                .any(|event| matches!(event, crate::engine::Event::File { .. }));
             app.apply_events(&events);
             // Recent entries change when a job opens or finalises; asking for
             // the list is cheap and keeps the pane current.
@@ -412,10 +425,7 @@ fn dispatch_action<P: Player, S: JobStore, C: Clock>(
 /// Populate the silences table for the loaded file without spamming the log:
 /// only `Silences` events are applied, so an empty set stays empty and no
 /// "no silences" notice is shown on every open.
-fn refresh_silences<P: Player, S: JobStore, C: Clock>(
-    engine: &mut Engine<P, S, C>,
-    app: &mut App,
-) {
+fn refresh_silences<P: Player, S: JobStore, C: Clock>(engine: &mut Engine<P, S, C>, app: &mut App) {
     if app.view.file.is_none() {
         return;
     }
@@ -498,11 +508,7 @@ fn activate_pane<P: Player, S: JobStore, C: Clock>(
                 if let Some(silence) = app.selected_silence() {
                     let index = app.panels.silences_selected + 1;
                     dispatch_action(engine, app, Action::JumpToSilence { index })?;
-                    app.report(format!(
-                        "silence {} at {}",
-                        index,
-                        silence.start_text()
-                    ));
+                    app.report(format!("silence {} at {}", index, silence.start_text()));
                 } else {
                     app.report("the silences list is empty".to_string());
                 }
@@ -532,7 +538,13 @@ fn remove_selected<P: Player, S: JobStore, C: Clock>(
     match app.global {
         GlobalTab::Files => {
             if let Some(row) = app.selected_file() {
-                dispatch_action(engine, app, Action::QueueRemove { path: Some(row.path) })?;
+                dispatch_action(
+                    engine,
+                    app,
+                    Action::QueueRemove {
+                        path: Some(row.path),
+                    },
+                )?;
             } else {
                 app.report("there is no file selected".to_string());
             }
@@ -610,10 +622,9 @@ fn handle_command_key<P: Player, S: JobStore, C: Clock>(
     // Up/down (and lexi-tui's Ctrl+J/K, Ctrl+N/P) walk the completion list
     // while it is showing; Tab completes in the editor. Plain j/k type into
     // the query in insert mode, exactly as in lexi-tui's key_palette.
-    let down = key.kind == KeyKind::Down
-        || (key.ctrl && matches!(key.kind, KeyKind::Char('j' | 'n')));
-    let up = key.kind == KeyKind::Up
-        || (key.ctrl && matches!(key.kind, KeyKind::Char('k' | 'p')));
+    let down =
+        key.kind == KeyKind::Down || (key.ctrl && matches!(key.kind, KeyKind::Char('j' | 'n')));
+    let up = key.kind == KeyKind::Up || (key.ctrl && matches!(key.kind, KeyKind::Char('k' | 'p')));
     if down && !app.command_suggestions.is_empty() {
         app.palette_move(1);
         return Ok(());
@@ -677,6 +688,50 @@ fn execute_command<P: Player, S: JobStore, C: Clock>(
         UiCommand::Help => {
             if app.help.is_none() {
                 app.toggle_help();
+            }
+        }
+        UiCommand::Stamps { kind, action } => {
+            use command::StampsAction;
+            let explicit_kind = kind;
+            let kind = kind
+                .or_else(|| app.stamps.as_ref().map(|overlay| overlay.kind))
+                .unwrap_or(crate::style::StampKind::Standard);
+            match action {
+                StampsAction::Show => {
+                    app.open_stamps(kind);
+                    request_styles(engine, app, kind)?;
+                }
+                StampsAction::New => {
+                    app.open_stamps(kind);
+                    request_styles(engine, app, kind)?;
+                    let clients = app
+                        .style_views
+                        .get(&kind)
+                        .map(|view| {
+                            view.clients
+                                .iter()
+                                .map(|c| (c.client_id, c.name.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    app.open_stamp_form(kind, clients);
+                }
+                StampsAction::Delete(id) => {
+                    // An explicit kind always wins; without one, the open
+                    // overlay's kind (already resolved into `kind` above).
+                    let current = explicit_kind.unwrap_or(kind);
+                    match engine.handle(Command::DeleteStyle {
+                        kind: current,
+                        style_id: id,
+                    }) {
+                        Ok(events) => {
+                            app.apply_events(&events);
+                            app.open_stamps(current);
+                            request_styles(engine, app, current)?;
+                        }
+                        Err(error) => app.report_error(error.to_string()),
+                    }
+                }
             }
         }
         UiCommand::Quit => app.quit = true,
@@ -750,6 +805,241 @@ fn handle_browser_key<P: Player, S: JobStore, C: Clock>(
     Ok(())
 }
 
+fn handle_stamps_key<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+    key: Key,
+) -> Result<(), TuiError> {
+    let plain = !key.ctrl && !key.alt;
+    match key.kind {
+        KeyKind::Esc => app.close_stamps(),
+        KeyKind::Char('q') if plain => app.close_stamps(),
+        KeyKind::Char('j') if plain => {
+            if let Some(kind) = app.cycle_stamps(true) {
+                request_styles(engine, app, kind)?;
+            }
+        }
+        KeyKind::Char('k') if plain => {
+            if let Some(kind) = app.cycle_stamps(false) {
+                request_styles(engine, app, kind)?;
+            }
+        }
+        KeyKind::Down => stamps_scroll(app, 1),
+        KeyKind::Up => stamps_scroll(app, -1),
+        KeyKind::PageDown => stamps_scroll(app, PAGE_ROWS as isize),
+        KeyKind::PageUp => stamps_scroll(app, -(PAGE_ROWS as isize)),
+        KeyKind::Char('n') if plain => {
+            let kind = app
+                .stamps
+                .as_ref()
+                .map(|o| o.kind)
+                .unwrap_or(crate::style::StampKind::Standard);
+            // Ensure the clone source is fresh before opening the form.
+            request_styles(engine, app, kind)?;
+            let clients = app
+                .style_views
+                .get(&kind)
+                .map(|view| {
+                    view.clients
+                        .iter()
+                        .map(|c| (c.client_id, c.name.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            app.open_stamp_form(kind, clients);
+        }
+        KeyKind::Char('d') if plain => {
+            let Some(kind) = app.stamps.as_ref().map(|o| o.kind) else {
+                return Ok(());
+            };
+            let Some(view) = app.style_views.get(&kind).cloned() else {
+                app.report("stamps: the style is still loading".to_string());
+                return Ok(());
+            };
+            let Some(id) = view.resolution.style_id else {
+                app.report("cannot delete the generated default".to_string());
+                return Ok(());
+            };
+            match engine.handle(Command::DeleteStyle { kind, style_id: id }) {
+                Ok(events) => app.apply_events(&events),
+                Err(error) => app.report_error(error.to_string()),
+            }
+        }
+        KeyKind::Char('g') | KeyKind::Home if plain => {
+            if let Some(overlay) = app.stamps.as_mut() {
+                overlay.scroll = 0;
+            }
+            app.dirty = true;
+        }
+        KeyKind::Char('G') | KeyKind::End if plain => {
+            if let Some(overlay) = app.stamps.as_mut() {
+                overlay.scroll = usize::MAX;
+            }
+            app.dirty = true;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn stamps_scroll(app: &mut App, delta: isize) {
+    if let Some(overlay) = app.stamps.as_mut() {
+        let next = overlay.scroll as isize + delta;
+        overlay.scroll = next.clamp(0, 10_000) as usize;
+        app.dirty = true;
+    }
+}
+
+fn handle_stamp_form_key<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+    key: Key,
+) -> Result<(), TuiError> {
+    let plain = !key.ctrl && !key.alt;
+    let editing = app.stamp_form.as_ref().is_some_and(|form| form.editing);
+    if editing {
+        match key.kind {
+            KeyKind::Esc => {
+                if let Some(form) = app.stamp_form.as_mut() {
+                    form.cancel_edit();
+                }
+                app.dirty = true;
+            }
+            KeyKind::Enter => {
+                if let Some(form) = app.stamp_form.as_mut() {
+                    form.commit_edit();
+                }
+                app.dirty = true;
+            }
+            KeyKind::Backspace => {
+                if let Some(form) = app.stamp_form.as_mut() {
+                    form.edit_buffer.pop();
+                }
+                app.dirty = true;
+            }
+            KeyKind::Char(character) if plain => {
+                if let Some(form) = app.stamp_form.as_mut() {
+                    form.edit_buffer.push(character);
+                }
+                app.dirty = true;
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+    match key.kind {
+        KeyKind::Esc => {
+            app.stamp_form = None;
+            app.dirty = true;
+        }
+        KeyKind::Char('j') if plain => {
+            if let Some(form) = app.stamp_form.as_mut() {
+                form.move_focus(1);
+            }
+            app.dirty = true;
+        }
+        KeyKind::Char('k') if plain => {
+            if let Some(form) = app.stamp_form.as_mut() {
+                form.move_focus(-1);
+            }
+            app.dirty = true;
+        }
+        KeyKind::Down => {
+            if let Some(form) = app.stamp_form.as_mut() {
+                form.move_focus(1);
+            }
+            app.dirty = true;
+        }
+        KeyKind::Up => {
+            if let Some(form) = app.stamp_form.as_mut() {
+                form.move_focus(-1);
+            }
+            app.dirty = true;
+        }
+        KeyKind::Char('i') | KeyKind::Enter => {
+            if key.kind == KeyKind::Enter {
+                save_stamp_form(engine, app)?;
+            } else if let Some(form) = app.stamp_form.as_mut() {
+                form.begin_edit();
+                app.dirty = true;
+            }
+        }
+        KeyKind::Char(' ') if plain => {
+            if let Some(form) = app.stamp_form.as_mut() {
+                form.cycle_reference_value();
+            }
+            app.dirty = true;
+        }
+        KeyKind::Char('u') if plain => {
+            if let Some(form) = app.stamp_form.as_mut() {
+                form.use_now = !form.use_now;
+            }
+            app.dirty = true;
+        }
+        KeyKind::Char('a') if plain => {
+            if let Some(form) = app.stamp_form.as_mut() {
+                form.cycle_client();
+            }
+            app.dirty = true;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn save_stamp_form<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+) -> Result<(), TuiError> {
+    let Some(form) = app.stamp_form.clone() else {
+        return Ok(());
+    };
+    match form.validate() {
+        Ok(style) => {
+            let command = Command::CreateStyle {
+                kind: form.kind,
+                style,
+                use_now: form.use_now,
+                assign_client: form.assign_client,
+            };
+            match engine.handle(command) {
+                Ok(events) => {
+                    app.apply_events(&events);
+                    let failed = events.iter().any(|event| matches!(
+                        event,
+                        crate::engine::Event::Notice { message } if message.starts_with("create style refused") || message.starts_with("assign to client refused")
+                    ));
+                    if !failed {
+                        // Return to the display surface showing the new row.
+                        app.stamp_form = None;
+                        app.open_stamps(form.kind);
+                    }
+                }
+                Err(error) => app.report_error(error.to_string()),
+            }
+        }
+        Err(message) => {
+            if let Some(form) = app.stamp_form.as_mut() {
+                form.error = Some(message);
+            }
+            app.dirty = true;
+        }
+    }
+    Ok(())
+}
+
+fn request_styles<P: Player, S: JobStore, C: Clock>(
+    engine: &mut Engine<P, S, C>,
+    app: &mut App,
+    kind: crate::style::StampKind,
+) -> Result<(), TuiError> {
+    match engine.handle(Command::Styles { kind }) {
+        Ok(events) => app.apply_events(&events),
+        Err(error) => app.report_error(error.to_string()),
+    }
+    Ok(())
+}
+
 fn handle_help_key(app: &mut App, key: Key) {
     match key.kind {
         KeyKind::Esc => app.toggle_help(),
@@ -789,7 +1079,8 @@ fn handle_mouse<P: Player, S: JobStore, C: Clock>(
     }
     if app.view.mode == Mode::Command {
         if let Some(rect) = app.palette_rect {
-            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && contains(rect, x, y) {
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && contains(rect, x, y)
+            {
                 click_palette(app, rect, y);
                 return Ok(());
             }
@@ -819,10 +1110,7 @@ fn contains(rect: Rect, x: u16, y: u16) -> bool {
 }
 
 fn hit_at(app: &App, x: u16, y: u16) -> Option<&app::UiHit> {
-    app.hits
-        .iter()
-        .rev()
-        .find(|hit| contains(hit.rect, x, y))
+    app.hits.iter().rev().find(|hit| contains(hit.rect, x, y))
 }
 
 fn handle_hit<P: Player, S: JobStore, C: Clock>(
@@ -847,17 +1135,19 @@ fn handle_hit<P: Player, S: JobStore, C: Clock>(
         UiAction::SpeedCycle => cycle_rate(engine, app)?,
         UiAction::SeekBar => seek_from_rect(engine, app, hit.rect, column)?,
         UiAction::VolumeBar => set_volume_from_rect(app, hit.rect, column),
-        UiAction::ToggleLoop => dispatch_action(engine, app, if app.view.loop_start_ms.is_some() {
-            Action::ClearLoop
-        } else {
-            Action::InstantLoop {
-                seconds: crate::time::Secs::new(10.0),
-            }
-        })?,
+        UiAction::ToggleLoop => dispatch_action(
+            engine,
+            app,
+            if app.view.loop_start_ms.is_some() {
+                Action::ClearLoop
+            } else {
+                Action::InstantLoop {
+                    seconds: crate::time::Secs::new(10.0),
+                }
+            },
+        )?,
         UiAction::CycleEq => cycle_eq(engine, app)?,
-        UiAction::ToggleSilenceJump => {
-            dispatch_action(engine, app, Action::ToggleSilenceJump)?
-        }
+        UiAction::ToggleSilenceJump => dispatch_action(engine, app, Action::ToggleSilenceJump)?,
         UiAction::ToggleVisible(pane) => app.toggle_pane_visible(pane),
         UiAction::ToggleCollapse(pane) => app.toggle_pane_collapse(pane),
         UiAction::ShowAllPanes => app.show_all_panes(),

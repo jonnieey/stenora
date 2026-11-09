@@ -366,6 +366,24 @@ fn render_interactive(event: &Event) -> Result<(), SessionError> {
         Event::Ended { reason } => format!("ended: {reason}"),
         Event::Error { message } => format!("error: {message}"),
         Event::Notice { message } => format!("notice: {message}"),
+        Event::Styles { view } => format!(
+            "style {} {} #{} ({})",
+            view.kind,
+            view.resolution.style_type,
+            view.resolution
+                .style_id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "generated".to_string()),
+            view.resolution.resolved_from.as_str()
+        ),
+        Event::StyleCreated {
+            style_type,
+            style_id,
+        } => format!("created {style_type} style {style_id}"),
+        Event::StyleDeleted {
+            style_type,
+            style_id,
+        } => format!("deleted {style_type} style {style_id}"),
         Event::Status { status } => status_line(status),
     };
     write_line(&line)

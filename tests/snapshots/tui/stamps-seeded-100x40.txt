@@ -1,0 +1,40 @@
+  1 Tran╭ Stamps · standard ───────────────────────────────────────────────────────────────╮ORMAL ▾
+────────│ Style_type: Timestamp  Style_id: #2  kind: standard                              │────────
+╭───────│ resolved_from: override                                                          │───────╮
+│ ▤ inte│                                                                                  │       │
+│  ▶   ▮│ Fields (schema order):                                                           │  2.6% │
+│▁  ┃   │   Stamp_prefix: (                                                                │   ▁▃▅▆│
+│█▇▆┃▃▃▃│   Stamp_suffix: )                                                                │▃▄▇████│
+│▇  ┃   │   Stamp_delimiter: :                                                             │   ▇▅▃▂│
+╰───────│   Stamp_weight: Normal                                                           │───────╯
+╭─ ⓘ Sta│   Stamp_slant: Normal                                                            │ ◉  ▾ ─╮
+│ Mode: │   Stamp_underline: Normal                                                        │       │
+│ State:│   Stamp_font:                                                                    │       │
+│ Extens│   Stamp_fontsize: 0                                                              │       │
+│ Messag│   Stamp_textcolour:                                                              │       │
+│       │   Stamp_bgcolour:                                                                │       │
+│ Panes:│   Stamp_format: 1                                                                │       │
+│       │   Stamp_hmformat: 0                                                              │       │
+│       │   Precision: 1                                                                   │       │
+│       │ format=1 (always HH:MM:SS) · hmformat=0 (no tenths) · precision=1                │       │
+│       │                                                                                  │       │
+│       │ Preview:                                                                         │       │
+│       │   current (01:33.250): (00:01:33)                                                │       │
+│       │   00:00: (00:00:00)                                                              │       │
+│       │   1:02:03.456: (01:02:03)                                                        │       │
+│       │ stamp_string:                                                                    │       │
+│       │   (00:01:33)                                                                     │       │
+│       │   Normal                                                                         │       │
+│       │   Normal                                                                         │       │
+│       │   Normal                                                                         │       │
+│       │   TextColour                                                                     │       │
+│       │                                                                                  │       │
+│       │   TextBgColour                                                                   │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │ j/k cycle standard/unclear/unclearends/user1/user2/user3 · n new · d delete show │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│  ?  fo╰──────────────────────────────────────────────────────────────────────────────────╯       │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
+  NORMAL    Space  Play/Pause   s  Stop   H/L  Seek   j/k  Move         ◉ Status  ◉ Recent  ● Ready

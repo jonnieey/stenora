@@ -13,15 +13,17 @@ use std::sync::Arc;
 
 use crate::action::ActionDefaults;
 use crate::config::LayoutConfig;
-use crate::notify::{NoopNotifier, Notifier};
 use crate::domain::{QueueEntry, RecentEntry, Silence};
-use crate::engine::{Event, PlaybackState, QueueOrder, Status};
+use crate::engine::{Event, PlaybackState, QueueOrder, Status, StyleView};
 use crate::keymap::{Key, KeyResult, KeySession, Keymap, Mode};
+use crate::notify::{NoopNotifier, Notifier};
+use crate::style::{StampKind, StyleResolution};
 use crate::time::Millis;
 
 use super::browser::{BrowserActivation, FileBrowser};
 use super::command::{self, Suggestion};
 use super::input::{InputEdit, TextInput};
+use super::stamps::{StampForm, StampsOverlay};
 use super::state::{GlobalTab, PaneId, PaneState, UtilTab};
 use super::theme::Theme;
 
@@ -355,6 +357,11 @@ pub struct App {
     pub browser_rect: Option<Rect>,
     pub help_rect: Option<Rect>,
     pub palette_rect: Option<Rect>,
+    pub stamps: Option<StampsOverlay>,
+    pub style_views: std::collections::HashMap<StampKind, StyleView>,
+    pub stamp_form: Option<StampForm>,
+    pub stamps_rect: Option<Rect>,
+    pub form_scroll: usize,
 }
 
 impl App {
@@ -413,6 +420,11 @@ impl App {
             browser_rect: None,
             help_rect: None,
             palette_rect: None,
+            stamps: None,
+            style_views: std::collections::HashMap::new(),
+            stamp_form: None,
+            stamps_rect: None,
+            form_scroll: 0,
         }
     }
 
@@ -640,6 +652,36 @@ impl App {
                 self.push_message(message.clone());
             }
             Event::Status { status } => self.apply_status(status),
+            Event::Styles { view } => {
+                self.style_views.insert(view.kind, view.clone());
+                // The overlay's kind tracks the view the engine just sent,
+                // so after create/delete the new row is what is shown.
+                if self.stamps.is_none() {
+                    self.stamps = Some(StampsOverlay::new(view.kind));
+                }
+                self.push_message(format!(
+                    "style {} {} #{} ({})",
+                    view.kind,
+                    view.resolution.style_type,
+                    view.resolution
+                        .style_id
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| "generated".to_string()),
+                    view.resolution.resolved_from.as_str()
+                ));
+            }
+            Event::StyleCreated {
+                style_type,
+                style_id,
+            } => {
+                self.push_message(format!("created {style_type} style {style_id}"));
+            }
+            Event::StyleDeleted {
+                style_type,
+                style_id,
+            } => {
+                self.push_message(format!("deleted {style_type} style {style_id}"));
+            }
         }
         self.dirty = true;
     }
@@ -674,9 +716,7 @@ impl App {
         let message = message.into();
         self.push_message(message.clone());
         if let Err(error) = self.notifier.notify("Stenora", &message) {
-            self.push_message(format!(
-                "desktop notification unavailable: {error}"
-            ));
+            self.push_message(format!("desktop notification unavailable: {error}"));
         }
     }
 
@@ -1126,7 +1166,11 @@ impl App {
                 self.layout.show_which_key = !self.layout.show_which_key;
                 self.push_message(format!(
                     "which-key hints: {}",
-                    if self.layout.show_which_key { "on" } else { "off" }
+                    if self.layout.show_which_key {
+                        "on"
+                    } else {
+                        "off"
+                    }
                 ));
             }
             SettingId::Mouse => self.request_mouse(None),
@@ -1563,6 +1607,59 @@ impl App {
         } else {
             "Silence: Off"
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Stamps overlay and creation form
+    // ------------------------------------------------------------------
+
+    /// Open the stamps overlay for one kind.
+    pub fn open_stamps(&mut self, kind: StampKind) {
+        self.stamps = Some(StampsOverlay::new(kind));
+        self.dirty = true;
+    }
+
+    /// Close the stamps overlay (and abandon any open form with it).
+    pub fn close_stamps(&mut self) {
+        self.stamps = None;
+        self.stamp_form = None;
+        self.dirty = true;
+    }
+
+    /// The view for the overlay's current kind, when the engine has sent it.
+    pub fn current_style_view(&self) -> Option<&StyleView> {
+        self.stamps
+            .as_ref()
+            .and_then(|overlay| self.style_views.get(&overlay.kind))
+    }
+
+    /// The resolved style for a kind, when cached.
+    pub fn cached_resolution(&self, kind: StampKind) -> Option<&StyleResolution> {
+        self.style_views.get(&kind).map(|view| &view.resolution)
+    }
+
+    /// Cycle the overlay through kinds and ask the engine for the new kind.
+    /// Returns the kind to request, if the overlay is open.
+    pub fn cycle_stamps(&mut self, forward: bool) -> Option<StampKind> {
+        self.stamps.as_mut()?.cycle(forward);
+        self.dirty = true;
+        self.stamps.as_ref().map(|overlay| overlay.kind)
+    }
+
+    /// Start the clone-and-edit form for the overlay's kind. When the
+    /// engine has not answered yet, the generated default is cloned.
+    pub fn open_stamp_form(&mut self, kind: StampKind, clients: Vec<(i64, String)>) {
+        let resolution = self
+            .style_views
+            .get(&kind)
+            .map(|view| view.resolution.clone());
+        let resolution = match resolution {
+            Some(resolution) => resolution,
+            None => crate::style::generated_default(kind.style_type(), Vec::new()),
+        };
+        self.stamp_form = Some(StampForm::from_resolution(kind, &resolution, clients));
+        self.form_scroll = 0;
+        self.dirty = true;
     }
 
     fn push_message(&mut self, message: String) {
