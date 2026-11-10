@@ -15,6 +15,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
+use crate::domain::total_silence_text;
 use crate::engine::PlaybackState;
 use crate::keymap::Mode;
 
@@ -719,19 +720,35 @@ fn empty_hint(f: &mut Frame, app: &mut App, area: Rect, text: &str) {
     put(f, app, area.x + 1, area.y, text, dim(), None);
 }
 
-/// The registered silences as a table: header plus one row per silence.
-/// Rows show `HH:MM:SS`-style start/end (via `Silence::start_text`) and the
-/// raw duration in seconds to three decimals, as in the TODO example
-/// (`01:00:26  01:00:32  8.222`). Selection and scrolling work like the
-/// queue/recent lists: `j/k` move, `Enter` seeks to the row.
+/// The registered silences as a table: a total-duration line, the header and
+/// one row per silence. Rows show `HH:MM:SS`-style start/end (via
+/// `Silence::start_text`) and the raw duration in seconds to three decimals,
+/// as in the TODO example (`01:00:26  01:00:32  8.222`). The top line sums the
+/// Duration column so the whole gap length is visible at a glance. Selection
+/// and scrolling work like the queue/recent lists: `j/k` move, `Enter` seeks
+/// to the row.
 fn draw_silences_table(f: &mut Frame, app: &mut App, area: Rect, focused: bool) {
     if area.height == 0 {
+        return;
+    }
+    put_line(
+        f,
+        app,
+        area.x,
+        area.y,
+        Line::from(vec![
+            sp("  Total silence duration: ", dim()),
+            sp(total_silence_text(&app.panels.silences), fg(app.theme.fg)),
+        ]),
+        None,
+    );
+    if area.height == 1 {
         return;
     }
     let head = Line::from(sp("  silence start | silence end | Duration", dim()));
     f.render_widget(
         Paragraph::new(head),
-        Rect::new(area.x, area.y, area.width, 1),
+        Rect::new(area.x, area.y + 1, area.width, 1),
     );
     if app.panels.silences.is_empty() {
         empty_hint(
@@ -739,9 +756,9 @@ fn draw_silences_table(f: &mut Frame, app: &mut App, area: Rect, focused: bool) 
             app,
             Rect::new(
                 area.x,
-                area.y + 1,
+                area.y + 2,
                 area.width,
-                area.height.saturating_sub(1),
+                area.height.saturating_sub(2),
             ),
             "No silences registered. Run silence-detect to find them.",
         );
@@ -749,9 +766,9 @@ fn draw_silences_table(f: &mut Frame, app: &mut App, area: Rect, focused: bool) 
     }
     let list = Rect::new(
         area.x,
-        area.y + 1,
+        area.y + 2,
         area.width,
-        area.height.saturating_sub(1),
+        area.height.saturating_sub(2),
     );
     let selected = app
         .panels

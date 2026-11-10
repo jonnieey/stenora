@@ -1302,6 +1302,11 @@ fn silences_table_renders_the_reference_columns_and_rows() {
     assert!(screen.contains("8.222"), "{screen}");
     assert!(screen.contains("02:02:18"), "{screen}");
     assert!(screen.contains("02:02:21"), "{screen}");
+    // The top line sums the Duration column (8.222 + 7.333) as `HH:MM:SS`.
+    assert!(
+        screen.contains("Total silence duration: 00:00:15"),
+        "{screen}"
+    );
     // Keyboard navigation moves like the queue pane.
     assert_eq!(app.panels.silences_selected, 0);
     app.nav(1);
@@ -1323,6 +1328,10 @@ fn silences_table_shows_a_clear_empty_state() {
         "{screen}"
     );
     assert!(screen.contains("No silences"), "{screen}");
+    assert!(
+        screen.contains("Total silence duration: 00:00:00"),
+        "{screen}"
+    );
     assert_snapshot("silences-empty-100x30.txt", &render(&app, 100, 30));
 }
 

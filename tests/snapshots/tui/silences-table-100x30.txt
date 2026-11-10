@@ -8,10 +8,10 @@
 │▇  ┃                       ▇▇▆▆▅▂▃▄▆▇      ▇▆▃▂▁▁▂▃▆▇                          ▇▇▇▇▇▇         ▇▅▃▂│
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ ⓘ Status ─ ☰ Queue (0) ─ ◑ Silences (2) ─ ◷ Log (5) ────╮╭─ ◷ Recent Files ────────────── ◉  ▾ ─╮
-│   silence start | silence end | Duration                 ││  No recent files.                    │
+│   Total silence duration: 00:00:15                       ││  No recent files.                    │
+│   silence start | silence end | Duration                 ││                                      │
 │      01:00:26     01:00:32     8.222                     ││                                      │
 │      02:02:18     02:02:21     7.333                     ││                                      │
-│                                                          ││                                      │
 │                                                          ││                                      │
 │                                                          ││                                      │
 │                                                          ││                                      │

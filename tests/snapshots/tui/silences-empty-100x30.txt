@@ -8,9 +8,9 @@
 │▇  ┃                       ▇▇▆▆▅▂▃▄▆▇      ▇▆▃▂▁▁▂▃▆▇                          ▇▇▇▇▇▇         ▇▅▃▂│
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ ⓘ Status ─ ☰ Queue (0) ─ ◑ Silences (0) ─ ◷ Log (4) ────╮╭─ ◷ Recent Files ────────────── ◉  ▾ ─╮
-│   silence start | silence end | Duration                 ││  No recent files.                    │
+│   Total silence duration: 00:00:00                       ││  No recent files.                    │
+│   silence start | silence end | Duration                 ││                                      │
 │  No silences registered. Run silence-detect to find them.││                                      │
-│                                                          ││                                      │
 │                                                          ││                                      │
 │                                                          ││                                      │
 │                                                          ││                                      │

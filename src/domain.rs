@@ -269,6 +269,23 @@ impl Silence {
     }
 }
 
+/// The summed raw duration of `silences` as a whole-second clock
+/// (`HH:MM:SS`), always showing the hour field.
+pub fn total_silence_text(silences: &[Silence]) -> String {
+    // Fold from a positive zero: `f64`'s `Sum` identity is `-0.0`, and a
+    // negative total would underflow the unsigned conversion.
+    let total_ms: f64 = silences
+        .iter()
+        .fold(0.0, |total, silence| total + silence.duration_ms);
+    let seconds = (total_ms / 1000.0).max(0.0) as u64;
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        (seconds / 60) % 60,
+        seconds % 60
+    )
+}
+
 /// The reference limits the job queue to 98 entries because its file menu
 /// assigns one wxWidgets id per entry.
 pub const MAX_QUEUE_ENTRIES: usize = 98;
@@ -682,6 +699,20 @@ mod tests {
         let at_the_start = Silence::new(1_000.0, 2_000.0, 5_000.0);
         assert_eq!(at_the_start.jump_target(), Millis::new(1_000.0));
         assert_eq!(at_the_start.duration_text(), "5.000");
+    }
+
+    #[test]
+    fn the_silence_total_sums_the_raw_durations() {
+        let silences = [
+            Silence::new(3_626_000.0, 3_632_000.0, 8_222.0),
+            Silence::new(7_338_000.0, 7_341_000.0, 7_333.469),
+        ];
+        assert_eq!(total_silence_text(&silences), "00:00:15");
+        assert_eq!(
+            total_silence_text(&[Silence::new(0.0, 0.0, 3_725_000.0)]),
+            "01:02:05"
+        );
+        assert_eq!(total_silence_text(&[]), "00:00:00");
     }
 
     #[test]
