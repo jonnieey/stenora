@@ -56,6 +56,8 @@ const LEGACY_COLUMNS: &[(&str, &str, &str)] = &[
 /// A read-only view of the legacy `TimeStampStyles` and `Clients` tables.
 pub struct SqliteStyleStore {
     conn: Connection,
+    /// Pre-v7 databases store legacy hmformat 0-6 (now 1-7); shift on read.
+    legacy_hmformat: bool,
 }
 
 impl SqliteStyleStore {
@@ -65,7 +67,13 @@ impl SqliteStyleStore {
         conn.busy_timeout(BUSY_TIMEOUT).map_err(|error| {
             StoreError::new(format!("cannot configure {}: {error}", path.display()))
         })?;
-        Ok(Self { conn })
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap_or(0);
+        Ok(Self {
+            conn,
+            legacy_hmformat: version < 7,
+        })
     }
 
     fn prepare_error(error: rusqlite::Error) -> StoreError {
@@ -91,23 +99,10 @@ impl StyleStore for SqliteStyleStore {
             )
             .map_err(Self::prepare_error)?;
 
+        let legacy_hmformat = self.legacy_hmformat;
         statement
             .query_row(rusqlite::params![style_type.as_str(), style_id], |row| {
-                Ok(StampStyle {
-                    prefix: text(row, 0)?,
-                    suffix: text(row, 1)?,
-                    delimiter: text(row, 2)?,
-                    weight: text(row, 3)?,
-                    slant: text(row, 4)?,
-                    underline: text(row, 5)?,
-                    font: text(row, 6)?,
-                    fontsize: integer(row, 7)?,
-                    textcolour: colour(row, 8)?,
-                    bgcolour: colour(row, 9)?,
-                    format: ranged(row, 10, 3)? as u8,
-                    hmformat: ranged(row, 11, 7)? as u8,
-                    precision: ranged(row, 12, 3)? as u8,
-                })
+                read_stamp_style(row, 0, legacy_hmformat)
             })
             .optional()
             .map_err(Self::prepare_error)
@@ -141,7 +136,15 @@ impl StyleStore for SqliteStyleStore {
     }
 }
 
-fn read_stamp_style(row: &rusqlite::Row<'_>, base: usize) -> rusqlite::Result<StampStyle> {
+fn read_stamp_style(
+    row: &rusqlite::Row<'_>,
+    base: usize,
+    legacy_hmformat: bool,
+) -> rusqlite::Result<StampStyle> {
+    let mut hmformat = ranged(row, base + 11, 7)? as u8;
+    if legacy_hmformat && hmformat <= 6 {
+        hmformat += 1;
+    }
     Ok(StampStyle {
         prefix: text(row, base)?,
         suffix: text(row, base + 1)?,
@@ -154,7 +157,7 @@ fn read_stamp_style(row: &rusqlite::Row<'_>, base: usize) -> rusqlite::Result<St
         textcolour: colour(row, base + 8)?,
         bgcolour: colour(row, base + 9)?,
         format: ranged(row, base + 10, 3)? as u8,
-        hmformat: ranged(row, base + 11, 7)? as u8,
+        hmformat,
         precision: ranged(row, base + 12, 3)? as u8,
     })
 }
@@ -180,9 +183,10 @@ impl StyleStore for SqliteJobStore {
                  WHERE Style_type = ?1 AND Style_id = ?2",
             )
             .map_err(style_store_error)?;
+        let legacy_hmformat = self.legacy_hmformat;
         statement
             .query_row(rusqlite::params![style_type.as_str(), style_id], |row| {
-                read_stamp_style(row, 0)
+                read_stamp_style(row, 0, legacy_hmformat)
             })
             .optional()
             .map_err(style_store_error)
@@ -222,9 +226,10 @@ impl StyleAdminStore for SqliteJobStore {
                  FROM TimeStampStyles WHERE Style_type = ?1 ORDER BY Style_id",
             )
             .map_err(style_store_error)?;
+        let legacy_hmformat = self.legacy_hmformat;
         let rows = statement
             .query_map([style_type.as_str()], |row| {
-                Ok((row.get::<_, i64>(0)?, read_stamp_style(row, 1)?))
+                Ok((row.get::<_, i64>(0)?, read_stamp_style(row, 1, legacy_hmformat)?))
             })
             .map_err(style_store_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -508,6 +513,8 @@ impl SqliteJobStore {
 #[derive(Debug)]
 pub struct SqliteJobStore {
     conn: Connection,
+    /// Pre-v7 databases store legacy hmformat 0-6 (now 1-7); shift on read.
+    legacy_hmformat: bool,
 }
 
 impl SqliteJobStore {
@@ -563,7 +570,10 @@ impl SqliteJobStore {
 
         migrate(&mut conn)?;
         ensure_invoice_row(&conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            legacy_hmformat: false,
+        })
     }
 
     /// Open an existing database for inspection without migrating or writing
@@ -575,7 +585,13 @@ impl SqliteJobStore {
         conn.busy_timeout(BUSY_TIMEOUT).map_err(|error| {
             StoreError::new(format!("cannot configure {}: {error}", path.display()))
         })?;
-        Ok(Self { conn })
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap_or(0);
+        Ok(Self {
+            conn,
+            legacy_hmformat: version < 7,
+        })
     }
 
     fn configure_error(error: rusqlite::Error) -> StoreError {
@@ -1424,6 +1440,16 @@ fn apply_schema_v7(transaction: &Connection) -> Result<(), StoreError> {
         )
         .map_err(SqliteJobStore::error)?;
     if has_styles == 0 {
+        return Ok(());
+    }
+    let has_hmformat: i64 = transaction
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('TimeStampStyles') WHERE name = 'Stamp_hmformat'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(SqliteJobStore::error)?;
+    if has_hmformat == 0 {
         return Ok(());
     }
     transaction
@@ -2975,7 +3001,7 @@ mod tests {
             entry.client_id = client;
             store.record_recent(&entry, 10).expect("recent");
         }
-        let mut other = Job::new(PathBuf::from("/media/other.flac"));
+        let other = Job::new(PathBuf::from("/media/other.flac"));
         store.save_job(&other).expect("other job");
         let mut other_recent = RecentEntry::new(Path::new("/media/other.flac"), "00:00");
         other_recent.client_id = 0;

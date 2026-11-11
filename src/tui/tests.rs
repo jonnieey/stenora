@@ -1952,7 +1952,7 @@ fn client_assign_palette_and_c_key_cycle_assign_and_unassign() {
 #[test]
 fn reopening_via_recent_restores_the_recorded_client() {
     use crate::engine::{Command, Engine, EngineSettings};
-    use crate::player::{FakePlayer, PlayerEvent};
+    use crate::player::FakePlayer;
     use crate::store::SqliteJobStore;
     use crate::time::Millis;
 

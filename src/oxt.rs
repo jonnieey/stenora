@@ -45,7 +45,6 @@ impl std::error::Error for OxtError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn writes_the_embedded_package() {

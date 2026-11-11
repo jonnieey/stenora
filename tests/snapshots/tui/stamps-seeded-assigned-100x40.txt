@@ -18,7 +18,7 @@
 │       │   Text colour [ e.g. #FFFFFF ▾ ] |   Background  [ e.g. #000000 ▾ ]              │       │
 │       │                                                                                  │       │
 │       │ TIME FORMAT                                                                      │       │
-│       │   Format      [ 1 ▾ ] |   H:M format  [ 0 ▾ ]                                    │       │
+│       │   Format      [ 1 ▾ ] |   H:M format  [ 1 ▾ ]                                    │       │
 │       │   Precision   [ 1 ]                                                              │       │
 │       │                                                                                  │       │
 │       │ SAVE                                                                             │       │

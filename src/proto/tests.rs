@@ -86,8 +86,8 @@ fn seeded_database() -> (TempDir, SqliteStyleStore, SqliteJobStore) {
         .expect("seed");
     drop(connection);
 
-    let styles = SqliteStyleStore::open_read_only(&path).expect("style store");
     let data = SqliteJobStore::open(&path).expect("writer data");
+    let styles = SqliteStyleStore::open_read_only(&path).expect("style store");
     (directory, styles, data)
 }
 
