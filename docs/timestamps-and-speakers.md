@@ -63,6 +63,7 @@ stenora ts --at 2:00 --type user1 --json
 ## Formatting rules
 
 - `precision` (0–3 decimals) controls fractional seconds; `time_display` `H` (hours) vs `M` (minutes-only/resume minute form) controls whether the hour appears in `format_hms`/`calc_Timestamp` output (see `timestamps` in [Configuration](configuration.md)).
+- `Stamp_hmformat` `0` omits the time component entirely and renders only `prefix + suffix` (so a style like prefix `[?`, suffix `]` produces `[?]`). `Stamp_format`, `precision` and the delimiter do not apply in that case. Values `1`–`7` correspond to the legacy `0`–`6` formats (shifted by one).
 - `Time_stamp` in the database is carried through unchanged and never drives behaviour — it is dead in the reference.
 - The padded prefix for large hours (e.g. `01:00:00`) is exactly as the golden table pins it.
 

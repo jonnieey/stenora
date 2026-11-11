@@ -30,7 +30,7 @@ use crate::timestamp::StampStyle;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The schema version this build understands.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA_V1: &str = include_str!("schema.sql");
 const SCHEMA_V2: &str = include_str!("schema_v2.sql");
@@ -38,6 +38,7 @@ const SCHEMA_V3: &str = include_str!("schema_v3.sql");
 const SCHEMA_V4: &str = include_str!("schema_v4.sql");
 const SCHEMA_V5: &str = include_str!("schema_v5.sql");
 const SCHEMA_V6: &str = include_str!("schema_v6.sql");
+const SCHEMA_V7: &str = include_str!("schema_v7.sql");
 
 /// Columns the reference adds with `ALTER TABLE` on older databases. A fresh
 /// database already has them; this keeps a 6.0/8.0-era file readable.
@@ -104,7 +105,7 @@ impl StyleStore for SqliteStyleStore {
                     textcolour: colour(row, 8)?,
                     bgcolour: colour(row, 9)?,
                     format: ranged(row, 10, 3)? as u8,
-                    hmformat: ranged(row, 11, 6)? as u8,
+                    hmformat: ranged(row, 11, 7)? as u8,
                     precision: ranged(row, 12, 3)? as u8,
                 })
             })
@@ -153,7 +154,7 @@ fn read_stamp_style(row: &rusqlite::Row<'_>, base: usize) -> rusqlite::Result<St
         textcolour: colour(row, base + 8)?,
         bgcolour: colour(row, base + 9)?,
         format: ranged(row, base + 10, 3)? as u8,
-        hmformat: ranged(row, base + 11, 6)? as u8,
+        hmformat: ranged(row, base + 11, 7)? as u8,
         precision: ranged(row, base + 12, 3)? as u8,
     })
 }
@@ -1336,6 +1337,9 @@ fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     if version < 6 {
         apply_schema_v6(&transaction)?;
     }
+    if version < 7 {
+        apply_schema_v7(&transaction)?;
+    }
     transaction
         .pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(SqliteJobStore::error)?;
@@ -1406,6 +1410,24 @@ fn apply_schema_v6(transaction: &Connection) -> Result<(), StoreError> {
     }
     transaction
         .execute_batch(SCHEMA_V6)
+        .map_err(SqliteJobStore::error)?;
+    Ok(())
+}
+
+/// Renumber `Stamp_hmformat`: 0 now means "no time" and legacy 0-6 become 1-7.
+fn apply_schema_v7(transaction: &Connection) -> Result<(), StoreError> {
+    let has_styles: i64 = transaction
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'TimeStampStyles'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(SqliteJobStore::error)?;
+    if has_styles == 0 {
+        return Ok(());
+    }
+    transaction
+        .execute_batch(SCHEMA_V7)
         .map_err(SqliteJobStore::error)?;
     Ok(())
 }
@@ -2429,7 +2451,7 @@ mod tests {
             textcolour: String::new(),
             bgcolour: String::new(),
             format: 1,
-            hmformat: 0,
+            hmformat: 1,
             precision: 1,
         }
     }

@@ -6,10 +6,12 @@
 //! * Time is milliseconds. The precision used for tenths and below is a
 //!   property of the style (`Precision`), not of the clock.
 //! * Formatting reproduces the reference decision tree exactly, including the
-//!   subtleties: `hmformat` 4/5 (SubRip/WebVTT subtitles) always render
-//!   milliseconds and ignore `Precision`; `hmformat` 6 renders total seconds
+//!   subtleties: `hmformat` 0 omits the time component entirely (prefix +
+//!   suffix only); `hmformat` 5/6 (SubRip/WebVTT subtitles) always render
+//!   milliseconds and ignore `Precision`; `hmformat` 7 renders total seconds
 //!   with a style-dependent field width; the collapse-to-minutes rule keys off
-//!   `hours > 0`, not "100 minutes".
+//!   `hours > 0`, not "100 minutes". Values 1-7 correspond to the legacy 0-6
+//!   formats shifted by one.
 //! * Python's `%#` alternate form is a zero-padded fixed-precision `f64` whose
 //!   decimal point is always present; the integer conversions accept integral
 //!   floats and truncate.
@@ -37,9 +39,10 @@ pub struct StampStyle {
     /// `Stamp_format` 0-3: 0 default (collapse to minutes), 1 full hh:mm:ss,
     /// 2 hours digit unshortened, 3 collapse-to-minutes with unshortened hours.
     pub format: u8,
-    /// `Stamp_hmformat` 0-6.
+    /// `Stamp_hmformat` 0-7 (0 omits the time component; 1-7 are the legacy
+    /// 0-6 formats shifted by one).
     pub hmformat: u8,
-    /// `Precision` 0-3: decimals of a second when `hmformat > 1`.
+    /// `Precision` 0-3: decimals of a second when `hmformat > 2`.
     pub precision: u8,
 }
 
@@ -104,8 +107,52 @@ pub fn format_timestamp(position: Millis, style: &StampStyle) -> Stamp {
     let hm = style.hmformat;
     let fmt = style.format;
     let precision = style.precision;
-    let inc_tenths = hm > 1;
-    let subtitle_format = hm == 4 || hm == 5;
+
+    // `hmformat` 0 omits the time component entirely; 1-7 map to the legacy
+    // 0-6 formats (shifted by one) so migrated rows render byte-for-byte.
+    if hm == 0 {
+        let time_stamp = format!("{}{}", style.prefix, style.suffix);
+        let stamp_string = if style.font.is_empty() {
+            format!(
+                "{ts}\n{weight}\n{slant}\n{underline}\nTextColour\n{fc}\nTextBgColour\n{bgc}\n",
+                ts = time_stamp,
+                weight = style.weight,
+                slant = style.slant,
+                underline = style.underline,
+                fc = style.textcolour,
+                bgc = style.bgcolour,
+            )
+        } else {
+            format!(
+                "{ts}\n{weight}\n{slant}\n{underline}\nFont\n{font}\nSize\n{size}\nTextColour\n{fc}\nTextBgColour\n{bgc}\n",
+                ts = time_stamp,
+                weight = style.weight,
+                slant = style.slant,
+                underline = style.underline,
+                font = style.font,
+                size = style.fontsize,
+                fc = style.textcolour,
+                bgc = style.bgcolour,
+            )
+        };
+        return Stamp {
+            timestamp: time_stamp,
+            prefix: style.prefix.clone(),
+            suffix: style.suffix.clone(),
+            delimiter: style.delimiter.clone(),
+            weight: style.weight.clone(),
+            slant: style.slant.clone(),
+            underline: style.underline.clone(),
+            font: style.font.clone(),
+            fontsize: style.fontsize,
+            textcolour: style.textcolour.clone(),
+            bgcolour: style.bgcolour.clone(),
+            stamp_string,
+        };
+    }
+
+    let subtitle_format = matches!(hm, 5 | 6);
+    let inc_tenths = hm >= 3;
 
     let sec = if !inc_tenths {
         ctime.trunc()
@@ -118,8 +165,6 @@ pub fn format_timestamp(position: Millis, style: &StampStyle) -> Stamp {
     let (m0, s) = divmod(sec, 60.0);
     let (h, m) = divmod(m0, 60.0);
 
-    // The reference computes sec_format here, forces "%#06.3f" for subtitles,
-    // and overrides it entirely inside the hmformat == 6 branch.
     // !inc_tenths: "%02d" (integer seconds, no fraction, precision ignored).
     // inc_tenths at precision 0: "%#02d" (alternate form adds no digits).
     // Both collapse to (width 2, 0 decimals).
@@ -145,7 +190,7 @@ pub fn format_timestamp(position: Millis, style: &StampStyle) -> Stamp {
         }
     };
 
-    let hours_minutes_seconds = hm == 0 || hm == 2 || hm > 3;
+    let hours_minutes_seconds = matches!(hm, 1 | 3 | 5 | 6 | 7);
     let mut time_stamp = String::new();
 
     // Full "hh:mm:ss" rendering shared by the collapse-with-hours and the
@@ -213,7 +258,7 @@ pub fn format_timestamp(position: Millis, style: &StampStyle) -> Stamp {
         };
     }
 
-    if hm == 1 || hm == 3 {
+    if hm == 2 || hm == 4 {
         let mm = h * 60.0 + m;
         time_stamp = match fmt {
             0 => format!(
@@ -243,7 +288,7 @@ pub fn format_timestamp(position: Millis, style: &StampStyle) -> Stamp {
         };
     }
 
-    if hm == 6 {
+    if hm == 7 {
         // Seconds-only total; overrides the hours/minutes rendering above.
         let (hwidth, hprec) = match precision {
             0 => (2, 0), // "%#02d"
@@ -259,7 +304,7 @@ pub fn format_timestamp(position: Millis, style: &StampStyle) -> Stamp {
         time_stamp = format!("{p}{s}{sf}", p = style.prefix, sf = style.suffix);
     }
 
-    if subtitle_format && hm == 4 {
+    if hm == 5 {
         if let Some(idx) = time_stamp.rfind('.') {
             time_stamp = format!("{},{}", &time_stamp[..idx], &time_stamp[idx + 1..]);
         }
@@ -330,20 +375,21 @@ mod tests {
 
     #[test]
     fn zero_position_minutes_collapse() {
-        assert_eq!(
-            format_timestamp(Millis::ZERO, &style(0, 0, 1)).timestamp,
-            "(00:00)"
-        );
+        // Legacy hmformat 0-6 are now 1-7.
         assert_eq!(
             format_timestamp(Millis::ZERO, &style(1, 0, 1)).timestamp,
             "(00:00)"
         );
         assert_eq!(
             format_timestamp(Millis::ZERO, &style(2, 0, 1)).timestamp,
+            "(00:00)"
+        );
+        assert_eq!(
+            format_timestamp(Millis::ZERO, &style(3, 0, 1)).timestamp,
             "(00:00.0)"
         );
         assert_eq!(
-            format_timestamp(Millis::ZERO, &style(6, 0, 3)).timestamp,
+            format_timestamp(Millis::ZERO, &style(7, 0, 3)).timestamp,
             "(0000.000)"
         );
     }
@@ -352,23 +398,24 @@ mod tests {
     fn exact_minute_boundary() {
         // 2:00 exactly, hours>format rules apply at the boundary.
         assert_eq!(
-            format_timestamp(Millis::new(120_000.0), &style(0, 0, 1)).timestamp,
+            format_timestamp(Millis::new(120_000.0), &style(1, 0, 1)).timestamp,
             "(02:00)"
         );
         assert_eq!(
-            format_timestamp(Millis::new(120_000.0), &style(0, 1, 1)).timestamp,
+            format_timestamp(Millis::new(120_000.0), &style(1, 1, 1)).timestamp,
             "(00:02:00)"
         );
     }
 
     #[test]
     fn subrip_uses_comma_webvtt_keeps_period() {
+        // Legacy subtitle hmformat 4/5 are now 5/6.
         assert_eq!(
-            format_timestamp(Millis::new(1_234.0), &style(4, 0, 0)).timestamp,
+            format_timestamp(Millis::new(1_234.0), &style(5, 0, 0)).timestamp,
             "(00:01,234)"
         );
         assert_eq!(
-            format_timestamp(Millis::new(1_234.0), &style(5, 0, 0)).timestamp,
+            format_timestamp(Millis::new(1_234.0), &style(6, 0, 0)).timestamp,
             "(00:01.234)"
         );
     }
@@ -386,5 +433,24 @@ mod tests {
         assert_eq!(stamp.fontsize, 0);
         assert_eq!(stamp.textcolour, "");
         assert_eq!(stamp.bgcolour, "");
+    }
+
+    #[test]
+    fn hmformat_none_omits_the_time_component() {
+        let mut s = style(0, 0, 1);
+        s.prefix = "[?".into();
+        s.suffix = "]".into();
+        assert_eq!(format_timestamp(Millis::ZERO, &s).timestamp, "[?]");
+        assert_eq!(
+            format_timestamp(Millis::new(3_723_456.0), &s).timestamp,
+            "[?]"
+        );
+        let mut empty_time = style(0, 0, 1);
+        empty_time.prefix = "[".into();
+        empty_time.suffix = "]".into();
+        assert_eq!(
+            format_timestamp(Millis::new(120_000.0), &empty_time).timestamp,
+            "[]"
+        );
     }
 }

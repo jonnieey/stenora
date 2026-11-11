@@ -268,9 +268,9 @@ pub fn validate_stamp_style(style: &StampStyle) -> Result<(), String> {
     if style.format > 3 {
         return Err(format!("Stamp_format must be 0-3, got {}", style.format));
     }
-    if style.hmformat > 6 {
+    if style.hmformat > 7 {
         return Err(format!(
-            "Stamp_hmformat must be 0-6, got {}",
+            "Stamp_hmformat must be 0-7, got {}",
             style.hmformat
         ));
     }
@@ -304,18 +304,19 @@ pub fn style_summary(style: &StampStyle) -> String {
         _ => "collapse with unshortened hours",
     };
     let hm_label = match style.hmformat {
-        0 => "no tenths",
-        1 => "minutes total, no tenths",
-        2 => "tenths",
-        3 => "minutes total, tenths",
-        4 => "subrip ms (comma)",
-        5 => "webvtt ms",
+        0 => "no time",
+        1 => "no tenths",
+        2 => "minutes total, no tenths",
+        3 => "tenths",
+        4 => "minutes total, tenths",
+        5 => "subrip ms (comma)",
+        6 => "webvtt ms",
         _ => "total seconds",
     };
-    let precision_note = if matches!(style.hmformat, 4 | 5) {
-        " (precision ignored: hmformat 4/5 always renders ms)"
-    } else {
-        ""
+    let precision_note = match style.hmformat {
+        0 => " (format/precision/delimiter ignored: time omitted)",
+        5 | 6 => " (precision ignored: hmformat 5/6 always renders ms)",
+        _ => "",
     };
     format!(
         "format={} ({}) · hmformat={} ({}) · precision={}{}",
@@ -655,7 +656,7 @@ pub fn generated_default(style_type: StyleType, fallbacks: Vec<Fallback>) -> Sty
             textcolour: String::new(),
             bgcolour: String::new(),
             format: 0,
-            hmformat: 0,
+            hmformat: 1,
             precision: 1,
         },
         style_type,
@@ -694,7 +695,7 @@ mod tests {
                     textcolour: String::new(),
                     bgcolour: String::new(),
                     format: 0,
-                    hmformat: 0,
+                    hmformat: 1,
                     precision: 1,
                 },
             );
@@ -869,7 +870,7 @@ mod tests {
         assert_eq!(resolved.style.font, "");
         assert_eq!(resolved.style.fontsize, 0);
         assert_eq!(resolved.style.format, 0);
-        assert_eq!(resolved.style.hmformat, 0);
+        assert_eq!(resolved.style.hmformat, 1);
         assert_eq!(resolved.style.precision, 1);
         assert_eq!(
             resolved.fallbacks,

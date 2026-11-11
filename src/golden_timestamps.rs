@@ -37,6 +37,7 @@ fn formatter_matches_python_golden_table() {
 
     let mut failures = Vec::new();
     for case in cases {
+        let legacy_hmformat = case["hmformat"].as_u64().unwrap() as u8;
         let style = StampStyle {
             prefix: case["prefix"].as_str().unwrap().to_string(),
             suffix: case["suffix"].as_str().unwrap().to_string(),
@@ -49,7 +50,8 @@ fn formatter_matches_python_golden_table() {
             textcolour: case["textcolour"].as_str().unwrap().to_string(),
             bgcolour: case["bgcolour"].as_str().unwrap().to_string(),
             format: case["format"].as_u64().unwrap() as u8,
-            hmformat: case["hmformat"].as_u64().unwrap() as u8,
+            // `hmformat` 0 now means "no time"; legacy 0-6 are shifted to 1-7.
+            hmformat: legacy_hmformat + 1,
             precision: case["precision"].as_u64().unwrap() as u8,
         };
 

@@ -262,7 +262,7 @@ impl StampForm {
     }
 
     /// Cycle the reference values for the focused enum field
-    /// (weight/slant/underline, Format 0–3, H:M format 0–6), the common
+    /// (weight/slant/underline, Format 0–3, H:M format 0–7), the common
     /// colours for the colour fields (8/9), or the Save toggle (`Use now`
     /// at [`SAVE_FOCUS_START`], `Assign to` at [`SAVE_FOCUS_START`] + 1) when a
     /// Save stop is focused.
@@ -273,7 +273,7 @@ impl StampForm {
             5 => &["Normal", "Underline"],
             8 | 9 => &COLOUR_PRESETS,
             10 => &["0", "1", "2", "3"],
-            11 => &["0", "1", "2", "3", "4", "5", "6"],
+            11 => &["0", "1", "2", "3", "4", "5", "6", "7"],
             focus if focus == SAVE_FOCUS_START => {
                 self.use_now = !self.use_now;
                 self.error = None;
@@ -345,7 +345,7 @@ fn parse_values(values: &[String; 13]) -> Result<StampStyle, String> {
         format: u8::try_from(number(10)?)
             .map_err(|_| format!("Stamp_format must be 0-3, got {:?}", values[10]))?,
         hmformat: u8::try_from(number(11)?)
-            .map_err(|_| format!("Stamp_hmformat must be 0-6, got {:?}", values[11]))?,
+            .map_err(|_| format!("Stamp_hmformat must be 0-7, got {:?}", values[11]))?,
         precision: u8::try_from(number(12)?)
             .map_err(|_| format!("Precision must be 0-3, got {:?}", values[12]))?,
     })
@@ -653,7 +653,7 @@ mod tests {
             textcolour: String::new(),
             bgcolour: String::new(),
             format: 0,
-            hmformat: 0,
+            hmformat: 1,
             precision: 1,
         }
     }
@@ -871,7 +871,7 @@ mod tests {
         form.cycle_reference_value();
         assert_eq!(form.values[3], "Normal");
 
-        // Format cycles 0-3, H:M format cycles 0-6.
+        // Format cycles 0-3, H:M format cycles 0-7.
         form.focus = 10;
         form.values[10] = "0".to_string();
         for want in ["1", "2", "3", "0"] {
@@ -880,7 +880,7 @@ mod tests {
         }
         form.focus = 11;
         form.values[11] = "0".to_string();
-        for want in ["1", "2", "3", "4", "5", "6", "0"] {
+        for want in ["1", "2", "3", "4", "5", "6", "7", "0"] {
             form.cycle_reference_value();
             assert_eq!(form.values[11], want, "H:M format cycle");
         }

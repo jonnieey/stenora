@@ -5644,7 +5644,7 @@ mod tests {
             textcolour: String::new(),
             bgcolour: String::new(),
             format: 1,
-            hmformat: 0,
+            hmformat: 1,
             precision: 1,
         };
         let created = engine
@@ -5886,7 +5886,7 @@ mod tests {
             textcolour: String::new(),
             bgcolour: String::new(),
             format: 0,
-            hmformat: 0,
+            hmformat: 1,
             precision: 1,
         };
         let events = engine

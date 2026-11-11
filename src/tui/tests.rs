@@ -1353,7 +1353,7 @@ fn stamped_app() -> App {
         textcolour: String::new(),
         bgcolour: String::new(),
         format: 1,
-        hmformat: 0,
+        hmformat: 1,
         precision: 1,
     };
     let resolution: StyleResolution = StyleResolution {

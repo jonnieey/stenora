@@ -67,7 +67,7 @@ fn style(prefix: &str, weight: &str, slant: &str) -> StampStyle {
         textcolour: String::new(),
         bgcolour: String::new(),
         format: 0,
-        hmformat: 0,
+        hmformat: 1,
         precision: 1,
     }
 }
