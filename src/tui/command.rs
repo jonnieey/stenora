@@ -111,8 +111,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pause", "pause playback"),
     ("play-pause", "toggle playback"),
     ("stop", "stop and unload"),
-    ("seek", "seek to a position, e.g. seek 12:30"),
-    ("jump", "jump by an offset, e.g. jump -4"),
+    ("seek", "seek to seconds, time, or %, e.g. seek 12:30"),
+    ("jump", "jump by seconds or %, e.g. jump -4"),
     ("back", "jump back"),
     ("forward", "jump forward"),
     ("rate", "set the playback rate"),
@@ -287,6 +287,11 @@ pub fn parse(line: &str, defaults: &ActionDefaults) -> Result<UiCommand, String>
             if words.len() == 1 {
                 if let Ok(position) = parse_position(&verb) {
                     return Ok(UiCommand::Actions(vec![Action::Seek { position }]));
+                }
+                if let Ok(percent) = crate::duration::parse_percent(&verb) {
+                    if let crate::duration::Percent::Absolute(percent) = percent {
+                        return Ok(UiCommand::Actions(vec![Action::SeekPercent { percent }]));
+                    }
                 }
             }
             parse_action(line, defaults)
@@ -764,6 +769,18 @@ mod tests {
             UiCommand::Actions(vec![Action::Seek {
                 position: crate::time::Millis::new(62_000.0)
             }])
+        );
+        assert_eq!(
+            parse("50%", &defaults()).expect("bare percent"),
+            UiCommand::Actions(vec![Action::SeekPercent { percent: 50.0 }])
+        );
+        assert_eq!(
+            parse("seek +25%", &defaults()).expect("seek percent"),
+            UiCommand::Actions(vec![Action::JumpPercent { percent: 25.0 }])
+        );
+        assert_eq!(
+            parse("jump 25%", &defaults()).expect("jump percent"),
+            UiCommand::Actions(vec![Action::JumpPercent { percent: 25.0 }])
         );
     }
 

@@ -543,8 +543,8 @@ fn help_text(defaults: &ActionDefaults) -> String {
     [
         "commands:",
         "  play | pause | play-pause | stop",
-        "  seek POSITION              absolute seek, e.g. `seek 1:02:03.5`",
-        "  jump OFFSET                relative jump, e.g. `jump -4`",
+        "  seek POSITION|PERCENT      absolute/relative seek, e.g. `seek 1:02:03.5`, `seek 50%`, `seek +25%`",
+        "  jump OFFSET|PERCENT        relative jump, e.g. `jump -4`, `jump 25%`",
         "  back [SECONDS] | forward [SECONDS]",
         rate_line.as_str(),
         "  faster | slower | normal",

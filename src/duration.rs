@@ -5,6 +5,9 @@
 //! `s` suffix; `ms` is only valid on a plain number, because `1:02ms` has no
 //! sensible reading.
 //!
+//! Percentages (`50%`, `+25%`, `-12.5%`) are parsed separately as a fraction
+//! of the loaded file's duration.
+//!
 //! A leading decimal point (`.5`) is rejected: the documented shape always has
 //! a whole-second field, so callers write `0.5`.
 
@@ -42,6 +45,64 @@ pub fn parse_position(input: &str) -> Result<Millis, DurationError> {
 /// Parse a signed timecode offset.
 pub fn parse_offset(input: &str) -> Result<Millis, DurationError> {
     parse(input, true)
+}
+
+/// A percentage, either absolute or relative to the current position.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Percent {
+    /// `50%` — an absolute fraction of the file duration.
+    Absolute(f64),
+    /// `+25%` / `-25%` — a signed fraction of the file duration.
+    Relative(f64),
+}
+
+/// Parse a percentage value.
+///
+/// Accepts `50%`, `12.5%`, `0%`, `100%`, `+25%` and `-25%`. The grammar is
+/// strict: a leading decimal point, colons, suffixes other than `%`, and
+/// scientific notation are rejected.
+pub fn parse_percent(input: &str) -> Result<Percent, DurationError> {
+    let raw = input.trim();
+    let body = raw
+        .strip_suffix('%')
+        .ok_or_else(|| DurationError::new("percentage must end with `%`"))?;
+    if body.is_empty() {
+        return Err(DurationError::new("percentage must contain a number"));
+    }
+
+    let (relative, sign, number) = match body.as_bytes()[0] {
+        b'+' => (true, 1.0, &body[1..]),
+        b'-' => (true, -1.0, &body[1..]),
+        _ => (false, 1.0, body),
+    };
+    if number.is_empty() {
+        return Err(DurationError::new("percentage must contain a number"));
+    }
+    if number.contains(':') {
+        return Err(DurationError::new(
+            "percentage cannot be combined with an hh:mm:ss duration",
+        ));
+    }
+
+    let (whole, fraction) = split_fraction(number)?;
+    let value = whole as f64
+        + if fraction.is_empty() {
+            0.0
+        } else {
+            format!("0.{fraction}")
+                .parse::<f64>()
+                .map_err(|_| DurationError::new("invalid percentage"))?
+        };
+    if !value.is_finite() {
+        return Err(DurationError::new("percentage is too large"));
+    }
+    let value = sign * value;
+
+    if relative {
+        Ok(Percent::Relative(value))
+    } else {
+        Ok(Percent::Absolute(value))
+    }
 }
 
 fn parse(input: &str, allow_sign: bool) -> Result<Millis, DurationError> {
@@ -295,5 +356,26 @@ mod tests {
     fn minutes_above_59_are_only_allowed_without_an_hour_field() {
         assert_eq!(ms("90:00"), 5_400_000.0);
         assert!(parse_position("1:90:00").is_err());
+    }
+
+    #[test]
+    fn parses_percentages() {
+        assert_eq!(parse_percent("50%"), Ok(Percent::Absolute(50.0)));
+        assert_eq!(parse_percent("12.5%"), Ok(Percent::Absolute(12.5)));
+        assert_eq!(parse_percent("0%"), Ok(Percent::Absolute(0.0)));
+        assert_eq!(parse_percent("100%"), Ok(Percent::Absolute(100.0)));
+        assert_eq!(parse_percent("+25%"), Ok(Percent::Relative(25.0)));
+        assert_eq!(parse_percent("-25%"), Ok(Percent::Relative(-25.0)));
+        assert_eq!(parse_percent("-12.5%"), Ok(Percent::Relative(-12.5)));
+    }
+
+    #[test]
+    fn rejects_invalid_percentages() {
+        for input in ["", "%", "+%", "-%", ".5%", "50 %", "1e2%", "1:02%", "50"] {
+            assert!(
+                parse_percent(input).is_err(),
+                "expected {input:?} to be rejected"
+            );
+        }
     }
 }

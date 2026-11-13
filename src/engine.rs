@@ -1217,7 +1217,8 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
         self.store.save_job(&record)?;
         let mut recent = RecentEntry::new(&record.audio_file, "00:00");
         recent.client_id = record.client_id;
-        self.store.record_recent(&recent, self.settings.recent_max)?;
+        self.store
+            .record_recent(&recent, self.settings.recent_max)?;
         if let Some(session) = self.job.as_mut() {
             session.persisted = true;
         }
@@ -1295,7 +1296,8 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 format_resume(position, self.settings.resume_display),
             );
             recent.client_id = record.client_id;
-            self.store.record_recent(&recent, self.settings.recent_max)?;
+            self.store
+                .record_recent(&recent, self.settings.recent_max)?;
         }
 
         let session = self.job.as_mut().expect("checked above");
@@ -1322,7 +1324,9 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             Action::Seek { position } => self.seek(position),
             Action::SeekStart => self.seek(Millis::ZERO),
             Action::SeekEnd => self.seek_end(),
+            Action::SeekPercent { percent } => self.seek_percent(percent),
             Action::Jump { by } => self.jump(by),
+            Action::JumpPercent { percent } => self.jump_percent(percent),
             Action::StepFrame { forward } => self.step_frame(forward),
             Action::SetRate { rate } => self.set_rate(rate),
             Action::AdjustRate { delta } => self.set_rate(self.rate + delta),
@@ -1470,6 +1474,37 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
                 self.ensure_loaded()?;
                 Ok(vec![Event::Notice {
                     message: "cannot seek to the end: the file length is not known yet".to_string(),
+                }])
+            }
+        }
+    }
+
+    /// Seek to an absolute percentage of the known duration.
+    fn seek_percent(&mut self, percent: f64) -> Result<Vec<Event>, EngineError> {
+        match self.duration {
+            Some(duration) => {
+                let target = Millis::new(duration.as_f64() * percent / 100.0);
+                self.seek(target)
+            }
+            None => {
+                self.ensure_loaded()?;
+                Ok(vec![Event::Notice {
+                    message: "cannot seek by percentage: the file length is not known yet"
+                        .to_string(),
+                }])
+            }
+        }
+    }
+
+    /// Jump by a signed percentage of the known duration.
+    fn jump_percent(&mut self, percent: f64) -> Result<Vec<Event>, EngineError> {
+        match self.duration {
+            Some(duration) => self.jump(Secs::new(duration.as_secs().as_f64() * percent / 100.0)),
+            None => {
+                self.ensure_loaded()?;
+                Ok(vec![Event::Notice {
+                    message: "cannot jump by percentage: the file length is not known yet"
+                        .to_string(),
                 }])
             }
         }
@@ -3313,6 +3348,61 @@ mod tests {
     }
 
     #[test]
+    fn percentage_seek_and_jump_use_the_known_duration() {
+        let mut engine = opened();
+
+        let at_half = engine
+            .handle(Command::Action(Action::SeekPercent { percent: 50.0 }))
+            .expect("seek percent");
+        assert_eq!(positions(&at_half), vec![3_000.0]);
+
+        let clamped = engine
+            .handle(Command::Action(Action::SeekPercent { percent: 150.0 }))
+            .expect("seek percent clamp");
+        assert_eq!(positions(&clamped), vec![6_000.0]);
+
+        let forward = engine
+            .handle(Command::Action(Action::JumpPercent { percent: -25.0 }))
+            .expect("jump percent");
+        assert_eq!(positions(&forward), vec![4_500.0]);
+
+        let back = engine
+            .handle(Command::Action(Action::JumpPercent { percent: 25.0 }))
+            .expect("jump percent");
+        assert_eq!(positions(&back), vec![6_000.0]);
+    }
+
+    #[test]
+    fn percentage_seek_without_duration_is_a_notice() {
+        let mut engine = engine();
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+
+        let events = engine
+            .handle(Command::Action(Action::SeekPercent { percent: 50.0 }))
+            .expect("seek percent");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Notice { message } if message.contains("length is not known")
+            )),
+            "{events:?}"
+        );
+
+        let events = engine
+            .handle(Command::Action(Action::JumpPercent { percent: 25.0 }))
+            .expect("jump percent");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Notice { message } if message.contains("length is not known")
+            )),
+            "{events:?}"
+        );
+    }
+
+    #[test]
     fn rate_volume_and_mute_are_reported() {
         let mut engine = opened();
 
@@ -4037,7 +4127,11 @@ mod tests {
         let mut job = Job::new(PathBuf::from("/media/tone.flac"));
         job.client_id = 7;
         job.status = JobStatus::InProgress;
-        store.0.borrow_mut().jobs.insert(job.audio_file.clone(), job);
+        store
+            .0
+            .borrow_mut()
+            .jobs
+            .insert(job.audio_file.clone(), job);
         let mut engine = tracked(&store, &clock, 50);
         engine
             .handle(Command::Open(PathBuf::from("/media/tone.flac")))

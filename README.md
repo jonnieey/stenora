@@ -1,35 +1,24 @@
 # Stenora
 
-Stenora is a single, cross-platform Rust binary that replaces the legacy transcription driver while keeping the workflow: keyboard-first TUI, USB foot
-pedal control, byte-compatible LibreOffice extension protocol, and the
-timestamp conventions the existing documents rely on.
+Stenora is a keyboard-first audio transcription tool written in Rust. It provides a terminal interface (TUI), local playback through mpv, USB foot-pedal support on Linux, silence detection and navigation, an equaliser, job/queue management, and a byte-compatible protocol for controlling playback and inserting timestamps from LibreOffice Writer.
 
-This repository is in its **early implementation** phase: the timestamp
-formatter, configuration, style resolution, `ts --at`, local playback with
-mpv (`play` and `serve`), silence detection and navigation, the 15-band
-equaliser and its filters, the Linux foot
-pedal, the job/recent database, the job queue and batch play-through, and the
-complete 8.6.0 LibreOffice protocol are implemented, including document
-linking, loading by linked name,
-speaker/phrase insertion, pedal enumeration, invoice/client reads and the
-shortcut state, and the keyboard-first terminal interface (`stenora tui`) with
-its configurable, modal vim and classic keymaps, queue, recent and log panes,
-keyboard file browser, command line and help overlay. The Python
-implementation's behaviour is pinned by committed artefacts so later tickets
-can be verified against them rather than against memory.
+Stenora is inspired by and designed for workflow compatibility with [FS3 (footswitch3)](https://sourceforge.net/projects/footswitch3/) by RolfofSaxony. This project gives credit to FS3 as an important reference for its transcription workflow, pedal-driven control model, and LibreOffice integration approach.
+
+This repository is in active development. Implemented features include the timestamp formatter and `ts --at`, configuration files, style resolution, local playback (`play` and `serve`), silence detection/navigation/reduction, the 15-band equaliser and filters, Linux foot-pedal input, the job/recent database, the job queue and batch play-through, the LibreOffice protocol (document linking/loading, speaker/phrase insertion, pedal enumeration, invoice/client reads, shortcut state, and more), and the keyboard-first TUI (`stenora tui`) with configurable vim/classic keymaps, queue/recent/log panes, a file browser, command line, and help overlay. Behaviour is pinned by committed fixtures and tests so changes can be verified against known outputs.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `src/` | Rust library and binary — formatter, config, action vocabulary, session engine, mpv adapter |
-| `fixtures/timestamp-golden.json` | Timestamp golden table, generated from the never-committed Python sources (see `docs/notes/timestamp-golden.md`) |
-| `fixtures/db/` | Synthetic legacy-schema database fixture (`schema.sql`, `seed.sql`) — no personal data |
+| `src/` | Rust library and binary — formatter, config, action vocabulary, session engine, mpv adapter, TUI, protocol, store |
+| `fixtures/timestamp-golden.json` | Timestamp golden table used to pin formatter behaviour |
+| `fixtures/db/` | Synthetic database fixture (`schema.sql`, `seed.sql`) — no personal data |
 | `fixtures/media/` | Synthetic tone corpus for the feature-gated real-playback tests |
+| `extension/` | LibreOffice extension package and macro sources |
 | `docs/adr/` | Architecture decision records |
-| `docs/notes/` | Reference notes: 8.1.0 → 8.6.0 delta, reference traps, golden-table provenance, `ts` command, playback latency, equaliser conversion |
-| `LICENSE` | GNU GPL v3 or later (inherited from the legacy transcription driver) |
-| `copyright` | The inherited copyright notice and provenance note |
+| `docs/notes/` | Reference notes: behaviour deltas, traps, golden-table provenance, latency, equaliser notes |
+| `LICENSE` | GNU General Public License v3.0 or later |
+| `copyright` | Copyright and provenance notes |
 
 ## Checking a timestamp
 
@@ -67,9 +56,7 @@ configuration directory (Linux: `$XDG_CONFIG_HOME/stenora` or
 | `keybind.toml` | Key sequences, pedal bindings, macro hotkeys and the keymap preset |
 | `tui.toml` | Theme, colours and layout |
 
-All three are created on first run as commented skeletons. Defaults are the
-the legacy 8.6.0 in-code fallbacks, not the stale packaged reference configuration file; the
-legacy ConfigObj file is never read. The database defaults to `stenora.db` in
+All three are created on first run as commented skeletons. Defaults come from Stenora's built-in fallbacks. The database defaults to `stenora.db` in
 the per-OS data directory and can be changed with `database.path`.
 
 ```sh
@@ -103,8 +90,8 @@ pedal and later protocol handlers cannot drift apart:
 
 ```text
 play | pause | play-pause | stop
-seek POSITION              e.g. `seek 1:02:03.5`
-jump OFFSET                e.g. `jump -4`
+seek POSITION|PERCENT     e.g. `seek 1:02:03.5`, `seek 50%`, `seek +25%`
+jump OFFSET|PERCENT        e.g. `jump -4`, `jump 25%`
 back [SECONDS] | forward [SECONDS]
 rate SPEED                 e.g. `rate 1.5`; `rate +0.10` steps
 faster | slower | normal
@@ -212,8 +199,8 @@ rows are opened with `enter`; `d` removes the selected queue entry. Opening a
 recent entry seeks to its saved resume position.
 
 `:` opens the command line when an action has no comfortable binding. It
-accepts every playback spelling (`:rate 1.5`, `:seek 12:30`, `:jump -4`), a
-bare position (`:12:30`), and screen commands: `open`, `browse`, `recent`,
+accepts every playback spelling (`:rate 1.5`, `:seek 12:30`, `:seek 50%`, `:jump -4`), a
+bare position or percentage (`:12:30`, `:50%`), and screen commands: `open`, `browse`, `recent`,
 `focus queue|recent|log`, `mouse on|off|toggle`,
 `queue add|list|remove|clear|next|prev|play|random`, `delete-job`, and `quit`. `Tab` completes command names,
 queue subcommands and file paths; `Up`/`Down` walk the history; quoted arguments
@@ -233,7 +220,7 @@ then `silencedetect` at `mean - db_modifier` dB with minimum `min_seconds`.
 When omitted, the values come from `config.toml` (`silence.min_duration_seconds`
 2–120 and `silence.db_modifier` −8–5, mirroring the reference `TestSilence`
 dialog). Each gap is stored per
-job in the legacy `silence` table with its start, end, jump point and duration.
+job in the `silence` table with its start, end, jump point and duration.
 As in the reference, a start is moved one second forward and an end one second
 back so words at either edge are not cut, and re-running detection replaces the
 previous rows instead of appending.
@@ -256,7 +243,7 @@ ffmpeg and sox are runtime dependencies of the silence commands.
 
 The 15-band equaliser and the high-pass, low-pass and notch filters are built
 as one mpv `af` chain. The 23 shipped `.pre` presets are converted to
-`assets/eq/presets.toml` and load by name; add your own TOML (or legacy `.pre`)
+`assets/eq/presets.toml` and load by name; add your own TOML (or `.pre`)
 preset in `<data dir>/eq/`. A missing or malformed preset degrades to `Default`
 with a warning instead of stopping the session.
 
@@ -357,17 +344,16 @@ messages.
 
 ## Job records and the database
 
-Opening a file creates or updates its row in the legacy `Stenora` table. Start and
+Opening a file creates or updates its row in the `Stenora` table. Start and
 last dates use the local day; the file length becomes `Run_time`; pauses,
 forward jumps, backward jumps and work time are accumulated in every session.
 A new job is `loaded` (status 0) until its first play, then `in progress`
 (status 1); finished (2) and invoiced (3) jobs are never moved backwards. Work
 time is monotonic, so a system clock change cannot corrupt it.
 
-The reference's `Recent` list is kept too, with the position where the file was
+A `Recent` list is kept too, with the position where the file was
 last stopped (`MM:SS` or `HH:MM:SS`). `playback.max_recent` controls how many
-entries survive; oldest entries are dropped first. As in the reference, a file
-may have several resume points in the list.
+entries survive; oldest entries are dropped first. A file may have several resume points in the list.
 
 Inspect the database without starting playback:
 
@@ -384,18 +370,17 @@ stenora db list --database /path/to/old.db
 an absent row is a normal answer, not a database failure.
 
 The database lives at `database.path`, defaulting to `stenora.db` in the
-per-OS data directory. A fresh database is created with the legacy 8.6.0
-table and column names and `PRAGMA user_version = 2`. A playback session
-pointed at an older database upgrades it in place (the reference's historical
-`ALTER TABLE` columns); `db list`, `db show` and `ts` open an existing database
-read-only and never rewrite it, so a legacy file can be inspected safely.
-WAL mode and a busy timeout let those commands read the database while a
-session is writing it. `Time_stamp` is carried through unchanged and never
-drives behaviour: it is dead in the reference.
+per-OS data directory. A fresh database is created with the expected table and
+column names and `PRAGMA user_version = 2`. A playback session pointed at an
+older compatible database upgrades it in place; `db list`, `db show` and `ts`
+open an existing database read-only and never rewrite it, so an older file can
+be inspected safely. WAL mode and a busy timeout let those commands read the
+database while a session is writing it. `Time_stamp` is carried through
+unchanged and never drives behaviour.
 
 ## Job queue
 
-The legacy `Queue` table drives batch work. Add files, inspect the queue with
+The `Queue` table drives batch work. Add files, inspect the queue with
 each file's job status, and move through it from the keyboard or the foot
 pedal:
 
@@ -410,7 +395,7 @@ stenora queue clear
 `queue add` stores the file in the same `file://`/plain-path spelling its `Stenora`
 row uses, so an entry that has been played shows `in-progress`, `finished` or
 `invoiced`; an entry with no job row shows `unplayed`. Adding the same file
-twice is a no-op, and the queue is capped at the reference's 98 entries. The
+twice is a no-op, and the queue is capped at 98 entries. The
 queue lives in SQLite, so it survives restarts and is visible to a stateless
 command while a session is open.
 
@@ -425,8 +410,8 @@ the end of the queue the session reports it, clears play-through and stays
 usable; the next forward step starts from the beginning.
 
 `queue-remove` takes effect immediately. `mark` (or `mark-finished`) removes
-the current job from the queue, as in the reference. `delete-job` removes the
-job record, and the legacy cascade also removes its queue entry, recent rows,
+the current job from the queue. `delete-job` removes the
+job record, and the database cascade also removes its queue entry, recent rows,
 silences and bookmarks. `stenora db delete FILE` performs the same cascade
 from a stateless command, and an absent row is reported without an error.
 
@@ -456,13 +441,12 @@ latency budgets recorded in `docs/notes/playback-latency.md`.
 
 ## Licence
 
-GPL-3.0-or-later, file `LICENSE` in the repository root, inherited from
-the legacy transcription driver. This repository contains no copied source code from the legacy transcription driver;
-the Python sources stay reference-only and uncommitted. Implementations are
-behaviourally derived — the timestamp formatter, for example, reproduces the
-reference's exact output, pinned by a golden table generated by executing the
-reference code itself (see `docs/notes/timestamp-golden.md`). See `copyright`
-for the inherited notice and the compatibility anchors.
+Stenora is free software licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [`LICENSE`](LICENSE) for the full license text and [`copyright`](copyright) for copyright and provenance notes.
+
+## Credits
+
+- **[FS3 (footswitch3)](https://sourceforge.net/projects/footswitch3/)** by RolfofSaxony — credited as a key reference and inspiration for Stenora's transcription workflow, foot-pedal model, and LibreOffice integration.
+- Committed fixtures and tests in this repository pin expected behaviour; see `docs/notes/timestamp-golden.md` and the `fixtures/` directory for provenance details.
 
 ## Documentation
 

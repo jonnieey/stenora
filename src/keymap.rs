@@ -1073,6 +1073,7 @@ pub fn repeat_action(action: Action, count: u32) -> Vec<Action> {
     let repeatable = matches!(
         &action,
         Action::Jump { .. }
+            | Action::JumpPercent { .. }
             | Action::StepFrame { .. }
             | Action::AdjustRate { .. }
             | Action::AdjustVolume { .. }

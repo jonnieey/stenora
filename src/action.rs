@@ -8,7 +8,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::duration::{parse_offset, parse_position};
+use crate::duration::{parse_offset, parse_percent, parse_position, Percent};
 use crate::eq::{EqFilter, MAX_GAIN_DB, MIN_GAIN_DB};
 use crate::time::{Millis, Secs};
 
@@ -44,8 +44,12 @@ pub enum Action {
     SeekStart,
     /// Seek to the end of the file.
     SeekEnd,
+    /// Seek to an absolute percentage of the file duration.
+    SeekPercent { percent: f64 },
     /// Jump by a signed offset from the current position.
     Jump { by: Secs },
+    /// Jump by a signed percentage of the file duration.
+    JumpPercent { percent: f64 },
     /// Step one video frame forward or backward (25 fps fallback).
     StepFrame { forward: bool },
     /// Set an absolute rate.
@@ -147,7 +151,9 @@ impl Action {
             Self::Seek { .. } => "seek",
             Self::SeekStart => "seek-start",
             Self::SeekEnd => "seek-end",
+            Self::SeekPercent { .. } => "seek",
             Self::Jump { .. } => "jump",
+            Self::JumpPercent { .. } => "jump",
             Self::StepFrame { .. } => "step-frame",
             Self::SetRate { rate } if *rate == 1.0 => "reset-rate",
             Self::SetRate { .. } => "set-rate",
@@ -273,19 +279,10 @@ pub fn parse_action(line: &str, defaults: &ActionDefaults) -> Result<Action, Act
         "pause" => no_args(&verb, &args, Action::Pause),
         "play-pause" | "toggle" | "pp" => no_args(&verb, &args, Action::PlayPause),
         "stop" => no_args(&verb, &args, Action::Stop),
-        "seek" | "goto" => {
-            let value = one_arg(&verb, &args)?;
-            Ok(Action::Seek {
-                position: parse_position(value).map_err(ActionParseError::from)?,
-            })
-        }
+        "seek" | "goto" => parse_seek(&verb, &args),
         "seek-start" | "start" => no_args(&verb, &args, Action::SeekStart),
         "seek-end" | "end" => no_args(&verb, &args, Action::SeekEnd),
-        "jump" => {
-            let value = one_arg(&verb, &args)?;
-            let by = parse_offset(value).map_err(ActionParseError::from)?;
-            Ok(Action::Jump { by: by.as_secs() })
-        }
+        "jump" => parse_jump(&verb, &args),
         "back" | "jump-back" => jump_relative(&verb, &args, -1.0, defaults.jump),
         "forward" | "jump-forward" => jump_relative(&verb, &args, 1.0, defaults.jump),
         "long-jump-back" | "long-back" => jump_relative(&verb, &args, -1.0, defaults.long_jump),
@@ -449,6 +446,35 @@ fn one_arg<'a>(verb: &str, args: &'a [&str]) -> Result<&'a str, ActionParseError
             "{verb} takes exactly one value"
         ))),
     }
+}
+
+fn parse_seek(verb: &str, args: &[&str]) -> Result<Action, ActionParseError> {
+    let value = one_arg(verb, args)?;
+    if value.ends_with('%') {
+        return match parse_percent(value).map_err(ActionParseError::from)? {
+            Percent::Absolute(percent) => Ok(Action::SeekPercent { percent }),
+            Percent::Relative(percent) => Ok(Action::JumpPercent { percent }),
+        };
+    }
+    if value.starts_with('+') || value.starts_with('-') {
+        let by = parse_offset(value).map_err(ActionParseError::from)?;
+        return Ok(Action::Jump { by: by.as_secs() });
+    }
+    Ok(Action::Seek {
+        position: parse_position(value).map_err(ActionParseError::from)?,
+    })
+}
+
+fn parse_jump(verb: &str, args: &[&str]) -> Result<Action, ActionParseError> {
+    let value = one_arg(verb, args)?;
+    if value.ends_with('%') {
+        let percent = match parse_percent(value).map_err(ActionParseError::from)? {
+            Percent::Absolute(percent) | Percent::Relative(percent) => percent,
+        };
+        return Ok(Action::JumpPercent { percent });
+    }
+    let by = parse_offset(value).map_err(ActionParseError::from)?;
+    Ok(Action::Jump { by: by.as_secs() })
 }
 
 fn jump_relative(
@@ -842,6 +868,34 @@ mod tests {
     }
 
     #[test]
+    fn parses_relative_and_percentage_seeks() {
+        assert_eq!(
+            action("seek +200"),
+            Action::Jump {
+                by: Secs::new(200.0)
+            }
+        );
+        assert_eq!(
+            action("seek -200"),
+            Action::Jump {
+                by: Secs::new(-200.0)
+            }
+        );
+        assert_eq!(
+            action("seek +1:02:22"),
+            Action::Jump {
+                by: Secs::new(3_742.0)
+            }
+        );
+        assert_eq!(action("seek 50%"), Action::SeekPercent { percent: 50.0 });
+        assert_eq!(action("seek 12.5%"), Action::SeekPercent { percent: 12.5 });
+        assert_eq!(action("seek +25%"), Action::JumpPercent { percent: 25.0 });
+        assert_eq!(action("seek -25%"), Action::JumpPercent { percent: -25.0 });
+        assert_eq!(action("jump 25%"), Action::JumpPercent { percent: 25.0 });
+        assert_eq!(action("jump -25%"), Action::JumpPercent { percent: -25.0 });
+    }
+
+    #[test]
     fn parses_long_jumps_frame_steps_and_seek_edges() {
         assert_eq!(
             action("long-jump-back"),
@@ -879,10 +933,30 @@ mod tests {
         assert_eq!(action("speed 0.75"), Action::SetRate { rate: 0.75 });
         assert_eq!(action("rate +0.25"), Action::AdjustRate { delta: 0.25 });
         assert_eq!(action("rate -0.5"), Action::AdjustRate { delta: -0.5 });
-        assert_eq!(action("faster"), Action::AdjustRate { delta: DEFAULT_RATE_STEP });
-        assert_eq!(action("slower"), Action::AdjustRate { delta: -DEFAULT_RATE_STEP });
-        assert_eq!(action("speed-up"), Action::AdjustRate { delta: DEFAULT_RATE_STEP });
-        assert_eq!(action("speed-down"), Action::AdjustRate { delta: -DEFAULT_RATE_STEP });
+        assert_eq!(
+            action("faster"),
+            Action::AdjustRate {
+                delta: DEFAULT_RATE_STEP
+            }
+        );
+        assert_eq!(
+            action("slower"),
+            Action::AdjustRate {
+                delta: -DEFAULT_RATE_STEP
+            }
+        );
+        assert_eq!(
+            action("speed-up"),
+            Action::AdjustRate {
+                delta: DEFAULT_RATE_STEP
+            }
+        );
+        assert_eq!(
+            action("speed-down"),
+            Action::AdjustRate {
+                delta: -DEFAULT_RATE_STEP
+            }
+        );
         assert_eq!(action("normal"), Action::SetRate { rate: 1.0 });
         assert_eq!(action("reset-speed"), Action::SetRate { rate: 1.0 });
     }
@@ -926,22 +1000,37 @@ mod tests {
     fn silence_detect_takes_optional_length_and_modifier() {
         assert_eq!(
             action("silence-detect"),
-            Action::DetectSilences { min_seconds: None, db_modifier: None }
+            Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None
+            }
         );
         assert_eq!(
             action("silence-detect 3"),
-            Action::DetectSilences { min_seconds: Some(3), db_modifier: None }
+            Action::DetectSilences {
+                min_seconds: Some(3),
+                db_modifier: None
+            }
         );
         assert_eq!(
             action("silence-detect 3 -5"),
-            Action::DetectSilences { min_seconds: Some(3), db_modifier: Some(-5) }
+            Action::DetectSilences {
+                min_seconds: Some(3),
+                db_modifier: Some(-5)
+            }
         );
     }
 
     #[test]
     fn silence_detect_rejects_out_of_range_values() {
-        for bad in ["silence-detect 1", "silence-detect 121", "silence-detect 5 -9",
-                    "silence-detect 5 6", "silence-detect nope", "silence-detect 5 -3 extra"] {
+        for bad in [
+            "silence-detect 1",
+            "silence-detect 121",
+            "silence-detect 5 -9",
+            "silence-detect 5 6",
+            "silence-detect nope",
+            "silence-detect 5 -3 extra",
+        ] {
             assert!(action_result(bad).is_err(), "expected error for {bad:?}");
         }
     }
@@ -950,11 +1039,17 @@ mod tests {
     fn parses_silence_commands() {
         assert_eq!(
             action("silence-detect"),
-            Action::DetectSilences { min_seconds: None, db_modifier: None }
+            Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None
+            }
         );
         assert_eq!(
             action("detect-silences"),
-            Action::DetectSilences { min_seconds: None, db_modifier: None }
+            Action::DetectSilences {
+                min_seconds: None,
+                db_modifier: None
+            }
         );
         assert_eq!(action("silences"), Action::ListSilences);
         assert_eq!(action("silence-list"), Action::ListSilences);

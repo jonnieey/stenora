@@ -1821,7 +1821,7 @@ fn help_lines(app: &App) -> Vec<Line<'static>> {
     }
     lines.push(body(String::new()));
     lines.push(hint(
-        "  A bare position is a seek: :12:30. Quotes keep paths with spaces: :open \"a file.flac\"."
+        "  Bare position/% seeks: :12:30, :50%. Quotes keep paths with spaces: :open \"a file.flac\"."
             .to_string(),
     ));
     lines

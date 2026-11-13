@@ -651,11 +651,20 @@ fn help_search_filters_and_highlights() {
     assert!(filtered > 0);
 
     let screen = render(&app, 100, 40);
-    assert!(screen.contains("timestamp"), "search bar shows query\n{screen}");
-    assert!(screen.contains("match"), "search bar shows match count\n{screen}");
+    assert!(
+        screen.contains("timestamp"),
+        "search bar shows query\n{screen}"
+    );
+    assert!(
+        screen.contains("match"),
+        "search bar shows match count\n{screen}"
+    );
     // A matching line survives; an unrelated section heading does not.
     assert!(screen.contains("Timestamp") || screen.contains("timestamp"));
-    assert!(!screen.contains("FILE BROWSER"), "unrelated heading filtered\n{screen}");
+    assert!(
+        !screen.contains("FILE BROWSER"),
+        "unrelated heading filtered\n{screen}"
+    );
 }
 
 #[test]
@@ -673,7 +682,10 @@ fn help_search_enter_applies_and_esc_clears_then_closes() {
     assert!(!app.help_searching());
     assert_eq!(app.help_search_query(), "mouse");
     let screen = render(&app, 100, 40);
-    assert!(screen.contains("mouse capture"), "filtered line visible\n{screen}");
+    assert!(
+        screen.contains("mouse capture"),
+        "filtered line visible\n{screen}"
+    );
     // Esc clears the filter first, help stays open.
     super::handle_help_key(&mut app, Key::plain(KeyKind::Esc));
     assert!(app.help.is_some());
@@ -978,6 +990,9 @@ fn command_parsing_covers_actions_not_bound_to_keys() {
     let cases = [
         ("rate 1.5", "set-rate"),
         ("seek 12:30", "seek"),
+        ("seek 50%", "seek"),
+        ("seek +25%", "jump"),
+        ("jump 25%", "jump"),
         ("silence-goto 3", "silence-goto"),
         ("queue random", "queue-random"),
         ("delete-job /media/a.flac", "delete-job"),
@@ -2024,7 +2039,9 @@ fn reopening_via_recent_restores_the_recorded_client() {
     super::activate_pane(&mut reopened, &mut app).expect("activate recent");
 
     assert_eq!(
-        reopened.current_job_settings().map(|settings| settings.client_id),
+        reopened
+            .current_job_settings()
+            .map(|settings| settings.client_id),
         Some(1),
         "resume must set the job's client from the recent row"
     );
@@ -2041,5 +2058,8 @@ fn reopening_via_recent_restores_the_recorded_client() {
     };
     assert_eq!(view.client.as_ref().map(|client| client.client_id), Some(1));
     app.apply_event(&styles[0].clone());
-    assert_eq!(app.current_client.as_ref().map(|client| client.client_id), Some(1));
+    assert_eq!(
+        app.current_client.as_ref().map(|client| client.client_id),
+        Some(1)
+    );
 }
