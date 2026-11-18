@@ -51,9 +51,7 @@ pub fn fingerprint(path: &Path) -> Option<FileFingerprint> {
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| {
-            duration.as_secs() as i64 * 1_000_000_000 + duration.subsec_nanos() as i64
-        })
+        .map(|duration| duration.as_secs() as i64 * 1_000_000_000 + duration.subsec_nanos() as i64)
         .unwrap_or(0);
     Some(FileFingerprint {
         size: metadata.len() as i64,
@@ -92,7 +90,11 @@ pub fn fold_samples(samples: &[f32], total_samples: usize, buckets: usize) -> Ve
     for (index, sample) in samples.iter().enumerate() {
         let bucket = (index as u64 * buckets as u64) / total_samples as u64;
         let bucket = (bucket as usize).min(buckets - 1);
-        let value = if sample.is_finite() { *sample as f64 } else { 0.0 };
+        let value = if sample.is_finite() {
+            *sample as f64
+        } else {
+            0.0
+        };
         sumsq[bucket] += value * value;
         counts[bucket] += 1;
     }
@@ -106,7 +108,11 @@ fn rms(samples: &[f32]) -> f32 {
     let sumsq: f64 = samples
         .iter()
         .map(|sample| {
-            let value = if sample.is_finite() { *sample as f64 } else { 0.0 };
+            let value = if sample.is_finite() {
+                *sample as f64
+            } else {
+                0.0
+            };
             value * value
         })
         .sum();
@@ -154,7 +160,11 @@ impl Bucketizer {
         for sample in samples {
             let bucket = ((self.index * buckets) / self.total_samples) as usize;
             let bucket = bucket.min(self.sumsq.len() - 1);
-            let value = if sample.is_finite() { *sample as f64 } else { 0.0 };
+            let value = if sample.is_finite() {
+                *sample as f64
+            } else {
+                0.0
+            };
             self.sumsq[bucket] += value * value;
             self.counts[bucket] += 1;
             self.index += 1;

@@ -1,4 +1,7 @@
-//! Stenora — cross-platform transcription driver.
+//! Stenora — keyboard-first audio transcription tool.
+//!
+//! Inspired by [FS3 (footswitch3)](https://sourceforge.net/projects/footswitch3/)
+//! for its transcription workflow and LibreOffice integration model.
 //!
 //! The library contains the timestamp formatter and style resolution, the
 //! typed configuration, the playback action vocabulary, the session engine
@@ -11,8 +14,6 @@
 //! and a help overlay.
 
 pub mod action;
-pub mod notify;
-pub mod oxt;
 pub mod cli;
 pub mod clock;
 pub mod config;
@@ -21,8 +22,10 @@ pub mod duration;
 pub mod engine;
 pub mod eq;
 pub mod keymap;
-pub mod pedal;
+pub mod notify;
+pub mod oxt;
 pub mod peaks;
+pub mod pedal;
 pub mod player;
 pub mod proto;
 pub mod session;

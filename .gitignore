@@ -18,4 +18,5 @@ FS3_NON_DEBIAN/
 .agents/
 AGENTS.md
 docs/agents/
+docs/adr/
 skills-lock.json

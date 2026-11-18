@@ -1,10 +1,10 @@
 //! SQLite-backed style lookup, job records and the recent-file list.
 //!
-//! The schema keeps the legacy transcription driver table and column names so an old database
-//! remains readable. A fresh database is created with the steady-state 8.6.0
-//! layout and `PRAGMA user_version = 2`; later tickets add migrations in
-//! version order. WAL mode and a busy timeout let a stateless CLI command read
-//! the database while a session is writing it.
+//! The schema keeps FS3-compatible table and column names so an older database
+//! remains readable. A fresh database is created with the current layout and
+//! `PRAGMA user_version = 2`; migrations are applied in version order. WAL mode
+//! and a busy timeout let a stateless CLI command read the database while a
+//! session is writing it.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -229,7 +229,10 @@ impl StyleAdminStore for SqliteJobStore {
         let legacy_hmformat = self.legacy_hmformat;
         let rows = statement
             .query_map([style_type.as_str()], |row| {
-                Ok((row.get::<_, i64>(0)?, read_stamp_style(row, 1, legacy_hmformat)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    read_stamp_style(row, 1, legacy_hmformat)?,
+                ))
             })
             .map_err(style_store_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -297,9 +300,7 @@ impl StyleAdminStore for SqliteJobStore {
         let transaction = self.conn.transaction().map_err(Self::error)?;
         let column = style_type.client_column();
         let sql = format!("UPDATE Clients SET {column} = 0 WHERE {column} = ?1");
-        transaction
-            .execute(&sql, [style_id])
-            .map_err(Self::error)?;
+        transaction.execute(&sql, [style_id]).map_err(Self::error)?;
         let deleted = transaction
             .execute(
                 "DELETE FROM TimeStampStyles WHERE Style_type = ?1 AND Style_id = ?2",
@@ -2948,7 +2949,10 @@ mod tests {
         assert_eq!(entries[0].client_id, 0, "old recents resume with no client");
         // The old job row is untouched: it still points at client 1, but the
         // recent does not recompute it at read time.
-        let job = store.job(Path::new("/old/job.mp3")).expect("job").expect("exists");
+        let job = store
+            .job(Path::new("/old/job.mp3"))
+            .expect("job")
+            .expect("exists");
         assert_eq!(job.client_id, 1);
     }
 
@@ -3005,14 +3009,20 @@ mod tests {
         store.save_job(&other).expect("other job");
         let mut other_recent = RecentEntry::new(Path::new("/media/other.flac"), "00:00");
         other_recent.client_id = 0;
-        store.record_recent(&other_recent, 10).expect("other recent");
+        store
+            .record_recent(&other_recent, 10)
+            .expect("other recent");
 
         let (detached_jobs, detached_recents) = store.delete_client(client).expect("delete");
         assert_eq!(detached_jobs, 2);
         assert_eq!(detached_recents, 2);
         for audio in ["/media/one.flac", "/media/two.flac"] {
             assert_eq!(
-                store.job(Path::new(audio)).expect("job").expect("exists").client_id,
+                store
+                    .job(Path::new(audio))
+                    .expect("job")
+                    .expect("exists")
+                    .client_id,
                 0
             );
         }
@@ -3032,13 +3042,8 @@ mod tests {
         store
             .assign_client_style(client, StyleType::Timestamp, style_id)
             .expect("assign");
-        let before = crate::style::resolve_style(
-            &store,
-            StyleType::Timestamp,
-            0,
-            Some(client),
-        )
-        .expect("resolve before");
+        let before = crate::style::resolve_style(&store, StyleType::Timestamp, 0, Some(client))
+            .expect("resolve before");
         assert_eq!(before.style_id, Some(style_id));
 
         store
@@ -3055,20 +3060,19 @@ mod tests {
             .expect("client column");
         assert_eq!(column, 0, "deleting a style resets the client column to 0");
 
-        let after = crate::style::resolve_style(
-            &store,
-            StyleType::Timestamp,
-            0,
-            Some(client),
-        )
-        .expect("resolve after");
-        assert_eq!(after.resolved_from, crate::style::ResolvedFrom::GeneratedDefault);
-        assert!(after.fallbacks.iter().any(|fallback| matches!(
-            fallback,
-            crate::style::Fallback::ClientStyleMissing {
-                style_id: 0,
-                ..
-            }
-        )), "the reset resolves through the silent fallback path: {:?}", after.fallbacks);
+        let after = crate::style::resolve_style(&store, StyleType::Timestamp, 0, Some(client))
+            .expect("resolve after");
+        assert_eq!(
+            after.resolved_from,
+            crate::style::ResolvedFrom::GeneratedDefault
+        );
+        assert!(
+            after.fallbacks.iter().any(|fallback| matches!(
+                fallback,
+                crate::style::Fallback::ClientStyleMissing { style_id: 0, .. }
+            )),
+            "the reset resolves through the silent fallback path: {:?}",
+            after.fallbacks
+        );
     }
 }

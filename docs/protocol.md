@@ -1,19 +1,19 @@
 # LibreOffice extension ↔ session protocol
 
 **What this is:** the byte-level contract between the LibreOffice extension
-(`stenora.oxt`, 8.6.0) and the legacy transcription driver session process, so Stenora
-can serve the 55 shipped macros **unchanged**. Derived mechanically —
-never from prose or memory — by extracting the reference handler with
-`ast.get_source_segment` and executing it against a mocked
-GStreamer/wx/database context (see `fixtures/protocol/README.md`). Every
-expectation cites the macro (`macros/<file>:<line>`) and/or the reference
-branch it came from.
+(`stenora.oxt`, 8.6.0) and the FS3 (footswitch3) 8.6.0 session process, so
+Stenora can serve the 55 shipped macros **unchanged**. Derived mechanically —
+never from prose or memory — by extracting the reference handler and executing
+it against a mocked GStreamer/wx/database context (see
+`fixtures/protocol/README.md`). Every expectation cites the macro
+(`macros/<file>:<line>`) and/or the reference branch it came from.
 
-**Port target:** the legacy transcription driver **8.6.0** (`reference/.../reference.py`, sha256
-`831da70bed50b938cea69d734d95479b6a26bcb764cf7b49d387eb66f89619a2`).
-The 8.1.0 deltas are listed in §8; nothing in this document is asserted
-about any other version. The Python sources are reference-only and are not
-committed.
+**Port target:** FS3 **8.6.0** (`reference/usr/share/stenora/reference.py`,
+sha256 `831da70bed50b938cea69d734d95479b6a26bcb764cf7b49d387eb66f89619a2`).
+The 8.1.0 deltas are listed in §8; nothing in this document is asserted about
+any other version. Reference sources are not committed to this repository.
+
+FS3 (footswitch3) by RolfofSaxony: <https://sourceforge.net/projects/footswitch3/>.
 
 **Byte notation:** `\n` below is a single `0x0A`. No `0x0D` appears anywhere
 in the protocol. All payloads are UTF-8 (both directions; decode failures

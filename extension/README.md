@@ -22,10 +22,11 @@ and embedded in the `stenora` binary. Generate it to any path:
 stenora generate-oxt /tmp/stenora.oxt
 ```
 
-No legacy installation is required. The package contains the original
-macro library (menus, toolbars, accelerators and message strings renamed
-from Footswitch to Stenora) plus the three Stenora macros below. See the
-`COPYRIGHT` file inside the package for provenance and licensing.
+No separate FS3 installation is required. The package contains the full macro
+library (menus, toolbars, accelerators and message strings adapted for Stenora)
+plus the three Stenora macros below. Credit: [FS3 (footswitch3)](https://sourceforge.net/projects/footswitch3/)
+by RolfofSaxony. See the `COPYRIGHT` file inside the package for provenance
+and licensing details.
 
 The committed `stenora.oxt` is the source of truth for the package: if you
 edit `extension/macros/*.py`, update those entries inside

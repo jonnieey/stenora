@@ -1,10 +1,10 @@
 //! Persistent job records and the recent-file list.
 //!
-//! The names and meanings follow the legacy transcription driver schema (`Stenora`, `Recent`), so
-//! old databases stay readable and the `stenora db` commands can inspect them.
-//! Only the fields Stenora actually maintains are modelled; the legacy
-//! `Time_stamp` column is carried through unchanged because it is dead in the
-//! reference and must not drive any behaviour.
+//! Table and column names follow the existing Stenora/FS3-compatible schema
+//! (`Stenora`, `Recent`) so older databases stay readable and `stenora db`
+//! commands can inspect them. Only the fields Stenora actively maintains are
+//! modelled; the `Time_stamp` column is carried through unchanged because it
+//! does not drive behaviour.
 //!
 //! The engine reaches persistence only through [`JobStore`], keeping
 //! [`crate::engine`] free of I/O.

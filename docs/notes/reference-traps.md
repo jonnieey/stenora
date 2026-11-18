@@ -1,7 +1,8 @@
 # Reference traps worth committing to memory
 
-Things in the legacy transcription driver reference that look meaningful but are not, or look
-wrong but are deliberate. Recorded so nobody rediscovers them mid-ticket.
+Things in the FS3 (footswitch3) reference behaviour that look meaningful but
+are not, or look wrong but are deliberate. Recorded so nobody rediscovers them
+mid-ticket. Credit: [FS3 (footswitch3)](https://sourceforge.net/projects/footswitch3/) by RolfofSaxony.
 
 ## `Stenora.Time_stamp` — the dead column
 

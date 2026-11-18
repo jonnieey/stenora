@@ -29,7 +29,10 @@ pub fn generate_oxt(output: &Path) -> Result<(), OxtError> {
 /// A failure while generating an `.oxt`.
 #[derive(Debug)]
 pub enum OxtError {
-    Io { path: PathBuf, source: std::io::Error },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 impl fmt::Display for OxtError {

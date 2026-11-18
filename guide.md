@@ -5,9 +5,8 @@ the release-packaging ticket. It covers monitored logging, sentence storage,
 search-and-seek, shortcut expansion, key tracking, focus changes, and the
 no-extension case.
 
-The reference Python implementation and its `.oxt` are intentionally **not**
-committed to this repository. You need an existing `stenora.oxt` to
-overlay; the build script copies every original entry unchanged.
+You do not need a separate FS3 installation or `.oxt`. Stenora can generate a
+standalone extension package from the embedded `extension/stenora.oxt`.
 
 ## 1. Prerequisites
 

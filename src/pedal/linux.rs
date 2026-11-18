@@ -28,8 +28,8 @@ use super::{
 /// The reference's sentinel for "no pedal configured".
 pub const NO_DEVICE: &str = "/dev/input/eventx";
 
-/// The supported-device list, vendored from the legacy transcription driver distribution so
-/// a clean checkout and a release build carry it.
+/// The supported-device list, vendored so a clean checkout and a release
+/// build carry it.
 const KNOWN_PEDALS: &str = include_str!("known_hid_footpedals.txt");
 
 /// One device found under `/dev/input`.

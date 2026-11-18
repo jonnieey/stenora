@@ -197,7 +197,11 @@ fn legacy_configobj_is_neither_read_nor_required() {
     std::fs::create_dir_all(home.dir.path().join(".config").join("stenora"))
         .expect("legacy config dir");
     std::fs::write(
-        home.dir.path().join(".config").join("stenora").join("stenora.cfg"),
+        home.dir
+            .path()
+            .join(".config")
+            .join("stenora")
+            .join("stenora.cfg"),
         "[control]\nJUMP_LENGTH = 99\n",
     )
     .expect("legacy config");

@@ -12,7 +12,7 @@
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use super::theme::{btn, dim, fg, sel, FIELD_ACCENT, DIM, SELECTED, bold};
+use super::theme::{bold, btn, dim, fg, sel, DIM, FIELD_ACCENT, SELECTED};
 use crate::style::{
     stamp_style_fields, validate_stamp_style, StampKind, StyleResolution, StyleType,
     STAMP_FIELD_NAMES,
@@ -42,19 +42,8 @@ pub const FRIENDLY_LABELS: [&str; 13] = [
 /// and Background). The leading empty value is "no colour"; any custom hex
 /// is still editable directly and the first `space` moves it to `#FFFFFF`.
 pub const COLOUR_PRESETS: [&str; 13] = [
-    "",
-    "#FFFFFF",
-    "#000000",
-    "#FF0000",
-    "#FFA500",
-    "#FFFF00",
-    "#00FF00",
-    "#00FFFF",
-    "#0000FF",
-    "#FF00FF",
-    "#808080",
-    "#800080",
-    "#FFC0CB",
+    "", "#FFFFFF", "#000000", "#FF0000", "#FFA500", "#FFFF00", "#00FF00", "#00FFFF", "#0000FF",
+    "#FF00FF", "#808080", "#800080", "#FFC0CB",
 ];
 
 /// Dim placeholder text shown inside `[ ]` when a text field is empty.
@@ -446,7 +435,11 @@ fn field_spans(form: &StampForm, index: usize) -> Vec<Span<'static>> {
             spans.push(Span::styled("[ ".to_string(), bracket_style));
             spans.push(Span::styled(value, box_style));
             spans.push(Span::styled(
-                if is_colour_field(index) { " ▾ ]".to_string() } else { " ]".to_string() },
+                if is_colour_field(index) {
+                    " ▾ ]".to_string()
+                } else {
+                    " ]".to_string()
+                },
                 box_style,
             ));
         }
@@ -514,22 +507,10 @@ fn save_spans(form: &StampForm, is_use_now: bool) -> Vec<Span<'static>> {
 /// with no cross-group pairing (e.g. never `Font [] | Format []`).
 fn groups() -> Vec<(String, Vec<Vec<usize>>)> {
     vec![
-        (
-            "TEXT".to_string(),
-            vec![vec![0, 1], vec![2]],
-        ),
-        (
-            "STYLE".to_string(),
-            vec![vec![3, 4], vec![5, 6], vec![7]],
-        ),
-        (
-            "COLOURS".to_string(),
-            vec![vec![8, 9]],
-        ),
-        (
-            "TIME FORMAT".to_string(),
-            vec![vec![10, 11], vec![12]],
-        ),
+        ("TEXT".to_string(), vec![vec![0, 1], vec![2]]),
+        ("STYLE".to_string(), vec![vec![3, 4], vec![5, 6], vec![7]]),
+        ("COLOURS".to_string(), vec![vec![8, 9]]),
+        ("TIME FORMAT".to_string(), vec![vec![10, 11], vec![12]]),
         (
             "SAVE".to_string(),
             vec![vec![SAVE_FOCUS_START, SAVE_FOCUS_START + 1]],
@@ -615,7 +596,10 @@ pub fn form_lines(form: &StampForm, current_ms: f64) -> Vec<Line<'static>> {
             }
             Line::from(spans)
         }
-        Err(_) => Line::from(Span::styled("Preview: unavailable".to_string(), fg(Color::Yellow))),
+        Err(_) => Line::from(Span::styled(
+            "Preview: unavailable".to_string(),
+            fg(Color::Yellow),
+        )),
     };
     out.push(preview_line);
     out
@@ -633,7 +617,6 @@ fn colour(value: &str) -> Option<Color> {
     let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
     Some(Color::Rgb(r, g, b))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -702,7 +685,8 @@ mod tests {
         );
         // No cross-group pairing: `Font` row holds no `Format`.
         assert!(
-            !text.lines()
+            !text
+                .lines()
                 .any(|line| line.contains("Font") && line.contains("Format")),
             "{text}"
         );
@@ -722,8 +706,14 @@ mod tests {
         assert!(text.contains("[ e.g. #000000 ▾ ]"), "{text}");
         assert!(text.contains("[ Normal ▾ ]"), "{text}");
         assert!(text.contains("[ 0 ▾ ]"), "{text}");
-        assert!(text.contains("space cycles ▾ fields · u/a on Save fields"), "{text}");
-        assert!(text.contains("[ on ▾ ]") || text.contains("[ off ▾ ]"), "{text}");
+        assert!(
+            text.contains("space cycles ▾ fields · u/a on Save fields"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[ on ▾ ]") || text.contains("[ off ▾ ]"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -781,7 +771,10 @@ mod tests {
         let mut form = form();
         form.error = Some("Stamp_delimiter must be exactly 1 character".to_string());
         let text = joined(&form, 0.0);
-        assert!(text.contains("error: Delimiter must be exactly 1 character"), "{text}");
+        assert!(
+            text.contains("error: Delimiter must be exactly 1 character"),
+            "{text}"
+        );
         assert!(!text.contains("Stamp_delimiter"), "{text}");
     }
 
@@ -834,10 +827,22 @@ mod tests {
                 break;
             }
         }
-        assert!(seen.contains(&"#FFFFFF".to_string()), "should cycle white: {seen:?}");
-        assert!(seen.contains(&"#000000".to_string()), "should cycle black: {seen:?}");
-        assert!(seen.contains(&"#FF0000".to_string()), "should cycle red: {seen:?}");
-        assert!(seen.contains(&"#0000FF".to_string()), "should cycle blue: {seen:?}");
+        assert!(
+            seen.contains(&"#FFFFFF".to_string()),
+            "should cycle white: {seen:?}"
+        );
+        assert!(
+            seen.contains(&"#000000".to_string()),
+            "should cycle black: {seen:?}"
+        );
+        assert!(
+            seen.contains(&"#FF0000".to_string()),
+            "should cycle red: {seen:?}"
+        );
+        assert!(
+            seen.contains(&"#0000FF".to_string()),
+            "should cycle blue: {seen:?}"
+        );
         assert_eq!(form.values[8], "", "cycle must wrap back to empty");
 
         form.focus = 9; // Background

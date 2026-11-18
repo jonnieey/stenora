@@ -478,7 +478,11 @@ fn resume_client_from_recent<P: Player, S: JobStore, C: Clock>(
     if let Ok(events) = engine.handle(Command::Clients) {
         app.apply_events(&events);
     }
-    let exists = recorded != 0 && app.clients.iter().any(|client| client.client_id == recorded);
+    let exists = recorded != 0
+        && app
+            .clients
+            .iter()
+            .any(|client| client.client_id == recorded);
     let current = engine
         .current_job_settings()
         .map(|settings| settings.client_id)

@@ -56,10 +56,7 @@ impl FileBrowser {
     /// Open at the parent of the current file, else `start_dir` (the
     /// Writer document's folder when launched via LibreOffice's `StStart`),
     /// else the working directory, else the home directory.
-    pub fn for_current_file_starting_at(
-        file: Option<&Path>,
-        start_dir: Option<&Path>,
-    ) -> Self {
+    pub fn for_current_file_starting_at(file: Option<&Path>, start_dir: Option<&Path>) -> Self {
         let directory = file
             .and_then(Path::parent)
             .filter(|parent| parent.is_dir())

@@ -1,6 +1,8 @@
 # Getting started
 
-Stenora is a single, cross-platform Rust binary for keyboard-first transcription. It plays audio through [mpv](https://mpv.io/), listens to a USB foot pedal and a LibreOffice extension, and keeps the legacy job database and timestamp conventions the existing documents rely on.
+Stenora is a single, cross-platform Rust binary for keyboard-first transcription. It plays audio through [mpv](https://mpv.io/), works with a USB foot pedal and a LibreOffice extension, and supports job database and timestamp conventions compatible with existing FS3-style transcription workflows.
+
+Credit: [FS3 (footswitch3)](https://sourceforge.net/projects/footswitch3/) by RolfofSaxony is a key reference for this project.
 
 This page is the shortest path from a fresh checkout to a playing file. Everything here assumes Linux; the binary itself is portable, but the foot pedal backend and the `ffmpeg`/`sox` helpers described later are Linux-oriented.
 

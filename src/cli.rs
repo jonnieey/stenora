@@ -32,7 +32,7 @@ use crate::time::{Millis, Secs};
 use crate::timestamp::format_timestamp;
 use crate::tui::{self, TuiError, TuiOptions};
 
-/// Stenora — cross-platform transcription driver.
+/// Stenora — keyboard-first audio transcription tool.
 #[derive(Debug, Parser)]
 #[command(name = "stenora", version, about, long_about = None)]
 pub struct Cli {
