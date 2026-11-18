@@ -669,6 +669,9 @@ impl App {
                     Millis::new(*from_ms).format_clock(),
                     Millis::new(*to_ms).format_clock()
                 ));
+                if let Err(error) = self.notifier.notify("Stenora", "jumped silence") {
+                    self.push_message(format!("desktop notification unavailable: {error}"));
+                }
             }
             Event::Ended { reason } => {
                 self.push_message(format!("ended: {reason}"));
