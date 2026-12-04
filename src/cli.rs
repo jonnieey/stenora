@@ -980,6 +980,7 @@ fn build_runtime(config: &Config, mpv: Option<PathBuf>) -> Result<SessionRuntime
         silence_min_seconds: config.behaviour.silence.min_duration_seconds,
         silence_db_modifier: config.behaviour.silence.db_modifier,
         silence_reduce_max_seconds: config.behaviour.silence.reduce_max_seconds,
+        pause_jump_seconds: config.behaviour.playback.pause_jump_seconds,
     };
     let mut engine = Engine::with_jobs(
         player,

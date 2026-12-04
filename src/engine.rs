@@ -330,6 +330,9 @@ pub struct EngineSettings {
     pub silence_db_modifier: i64,
     /// `silence.reduce_max_seconds`, the default cap for a reduced copy.
     pub silence_reduce_max_seconds: f64,
+    /// `playback.pause_jump_seconds`: rewind this far on resume so the user
+    /// hears a bit of context before continuing.
+    pub pause_jump_seconds: f64,
 }
 
 impl Default for EngineSettings {
@@ -340,6 +343,7 @@ impl Default for EngineSettings {
             silence_min_seconds: 5,
             silence_db_modifier: -3,
             silence_reduce_max_seconds: 0.5,
+            pause_jump_seconds: 2.0,
         }
     }
 }
@@ -1383,6 +1387,12 @@ impl<P: Player, S: JobStore, C: Clock> Engine<P, S, C> {
             PlaybackState::Stopped | PlaybackState::Ended | PlaybackState::Idle
         ) {
             return self.start_file(&path);
+        }
+
+        if self.state == PlaybackState::Paused && self.settings.pause_jump_seconds > 0.0 {
+            let rewind = Secs::new(self.settings.pause_jump_seconds).as_millis().as_f64();
+            let target = Millis::new((self.position.as_f64() - rewind).max(0.0));
+            events.extend(self.seek(target)?);
         }
 
         self.player.execute(PlayerCommand::SetPause(false))?;
@@ -3300,6 +3310,104 @@ mod tests {
             .expect("replay after stop");
         assert!(states(&replayed).contains(&PlaybackState::Playing));
         assert_eq!(positions(&replayed), vec![0.0]);
+    }
+
+    #[test]
+    fn resuming_after_pause_rewinds_by_pause_jump() {
+        let mut engine = Engine::with_jobs(
+            FakePlayer::new(),
+            100,
+            NoopJobStore,
+            SystemClock::new(),
+            EngineSettings {
+                pause_jump_seconds: 3.0,
+                ..EngineSettings::default()
+            },
+        );
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::Seek {
+                position: Millis::new(10_000.0),
+            }))
+            .expect("seek");
+        engine
+            .handle(Command::Action(Action::Pause))
+            .expect("pause");
+
+        let resumed = engine
+            .handle(Command::Action(Action::Play))
+            .expect("resume");
+
+        assert_eq!(states(&resumed), vec![PlaybackState::Playing]);
+        assert_eq!(positions(&resumed), vec![7_000.0]);
+        assert_eq!(engine.status().position_ms, 7_000.0);
+    }
+
+    #[test]
+    fn pause_jump_does_not_rewind_before_start() {
+        let mut engine = Engine::with_jobs(
+            FakePlayer::new(),
+            100,
+            NoopJobStore,
+            SystemClock::new(),
+            EngineSettings {
+                pause_jump_seconds: 3.0,
+                ..EngineSettings::default()
+            },
+        );
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::Seek {
+                position: Millis::new(1_000.0),
+            }))
+            .expect("seek");
+        engine
+            .handle(Command::Action(Action::Pause))
+            .expect("pause");
+
+        let resumed = engine
+            .handle(Command::Action(Action::Play))
+            .expect("resume");
+
+        assert_eq!(positions(&resumed), vec![0.0]);
+        assert_eq!(engine.status().position_ms, 0.0);
+    }
+
+    #[test]
+    fn pause_jump_can_be_disabled() {
+        let mut engine = Engine::with_jobs(
+            FakePlayer::new(),
+            100,
+            NoopJobStore,
+            SystemClock::new(),
+            EngineSettings {
+                pause_jump_seconds: 0.0,
+                ..EngineSettings::default()
+            },
+        );
+        engine
+            .handle(Command::Open(PathBuf::from("/media/tone.flac")))
+            .expect("open");
+        engine
+            .handle(Command::Action(Action::Seek {
+                position: Millis::new(10_000.0),
+            }))
+            .expect("seek");
+        engine
+            .handle(Command::Action(Action::Pause))
+            .expect("pause");
+
+        let resumed = engine
+            .handle(Command::Action(Action::Play))
+            .expect("resume");
+
+        assert_eq!(states(&resumed), vec![PlaybackState::Playing]);
+        assert!(positions(&resumed).is_empty());
+        assert_eq!(engine.status().position_ms, 10_000.0);
     }
 
     #[test]
